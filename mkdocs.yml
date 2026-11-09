@@ -1,0 +1,6 @@
+site_name: bb_remediate
+docs_dir: docs
+theme:
+  name: material
+nav:
+  - Home: index.md
