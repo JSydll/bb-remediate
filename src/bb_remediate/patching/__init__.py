@@ -1,6 +1,15 @@
 from typing import Protocol, runtime_checkable
 
+from bb_remediate import PackageRemediationTask
+
 
 @runtime_checkable
 class UpstreamPatcher(Protocol):
-    """Interface for finding and applying existing patches from upstream sources."""
+    """Protocol for applying existing upstream patches."""
+
+    def patch(self, task: PackageRemediationTask) -> None:
+        """Find and apply suitable patches.
+
+        Args:
+            task: Package task to patch.
+        """

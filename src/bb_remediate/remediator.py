@@ -7,7 +7,19 @@ from bb_remediate.workspace.workspace_manager import WorkspaceManager
 
 
 class Remediator:
-    """Central orchestrator to assess unhandled vulnerabilities and trigger their patching if found required in the remediation strategy."""
+    """Coordinates assessment and patching for one product.
+
+    Args:
+        config: Product workflow configuration.
+        workspace_manager: Branch and workspace manager.
+        assessment_engine: Assessment coordinator.
+        patch_engine: Patch strategy dispatcher.
+        bitbake: Image build adapter.
+        pr_backend: Pull request adapter.
+
+    Note:
+        Prepares assessment proposals and patches approved pending records.
+    """
 
     def __init__(
         self,
@@ -20,11 +32,23 @@ class Remediator:
     ) -> None:
         pass
 
-    def assess() -> None:
-        """Runs the AssessmentAgent with as much parallelization as configured in the WorkflowConfig.
-        For each remediation task, sets up an asssessment feature branch containing the resulting remediation record that will be reviewed by human developers."""
+    def assess(self) -> bool:
+        """Assess findings and prepare review branches.
 
-    def patch() -> None:
-        """Executes suitable patchers for all confirmed but pending remediation records.
-        Sets up the patching feature branches for the corresponding remediation tasks. Patchers will implement and perform package-scoped builds there.
-        Waits for tasks to finish then picks the feature branch to the staging branch and runs a full build."""
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
+
+    def patch(self) -> bool:
+        """Patch approved pending records and run build gates.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
+
+    def run(self) -> bool:
+        """Run assessment followed by patching.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """

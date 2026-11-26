@@ -1,6 +1,22 @@
 from typing import Protocol, runtime_checkable
 
+from bb_remediate import PackageRemediationTask
+
 
 @runtime_checkable
 class AssessmentAgent(Protocol):
-    pass
+    """Protocol for assessing package vulnerability findings.
+
+    Implementations add remediation records to the supplied task.
+    """
+
+    def assess(self, task: PackageRemediationTask) -> bool:
+        """Assess a package task.
+
+        Args:
+            task: Package and vulnerability findings.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
+        ...

@@ -1,23 +1,54 @@
+from bb_remediate import PackageRemediationTask
 from bb_remediate.patching import UpstreamPatcher
 
 
-class OePatcher(UpstreamPatcher):
-    """Finds existing patches in upstream layers or related distros and allows apply them on the local metadata using devtool."""
+class OpenEmbeddedPatcher(UpstreamPatcher):
+    """Finds and applies upstream metadata patches to a package task."""
+
+    def patch(self, task: PackageRemediationTask) -> bool:
+        """Apply suitable upstream metadata patches.
+
+        Args:
+            task: Package task to patch.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
 
 
 class CveMetadataExtractor:
-    """Adapter for the cve-metadata-extractor.
+    """Adapts the cve-metadata-extractor.
 
-    Finds fix commits for CVEs by querying multiple public sources and writes a single cve-metadata.json that the cve-agent can consume.
+    Prepares CVE fix metadata for cve-agent.
 
-    See [docs](https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-metadata-extractor.md).
+    See:
+        https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-metadata-extractor.md
     """
+
+    def extract(self, task: PackageRemediationTask) -> bool:
+        """Prepare CVE metadata for a package task.
+
+        Args:
+            task: Package task containing CVE findings.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
 
 
 class CveAgent:
-    """Adapter for the cve-agent.
+    """Adapts the AI-assisted cve-agent backporting workflow.
 
-    Orchestrates CVE backporting with AI assistance, using the cve-corrector in a subprocess.
-
-    See [docs](https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-agent.md).
+    See:
+        https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-agent.md
     """
+
+    def patch(self, task: PackageRemediationTask) -> bool:
+        """Backport CVE fixes for a package task.
+
+        Args:
+            task: Package task containing CVE findings.
+
+        Returns:
+            ``True`` on success, otherwise ``False``.
+        """
