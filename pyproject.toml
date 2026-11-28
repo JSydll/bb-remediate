@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bb_remediate"
-version = "0.1.0"
+dynamic = ["version"]
 description = "A workflow-as-code implementation for automated vulnerability remediation in bitbake-based embedded Linux projects."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -20,6 +20,9 @@ docs = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bb_remediate"]
+
+[tool.hatch.version]
+path = "src/bb_remediate/_version.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
