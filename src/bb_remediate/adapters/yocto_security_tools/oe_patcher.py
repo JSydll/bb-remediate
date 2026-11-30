@@ -3,7 +3,11 @@ from bb_remediate.patching import UpstreamPatcher
 
 
 class OpenEmbeddedPatcher(UpstreamPatcher):
-    """Finds and applies upstream metadata patches to a package task."""
+    """Finds and applies upstream metadata patches to a package task.
+    
+    Makes use of the CveMetadataExtractor and CveAgent to discover and then apply
+    suitable upstream patches.
+    """
 
     def patch(self, task: PackageRemediationTask) -> bool:
         """Apply suitable upstream metadata patches.
