@@ -18,6 +18,7 @@ class RemediationRecord:
         threat_model_context: Product threat-model context.
         strategy: Proposed remediation strategy.
         severity: Assessed severity.
+        assessment_status: Marker for unmerged but processed records.
         source_path: Optional record source path.
     """
 
@@ -33,6 +34,7 @@ class RemediationRecord:
     strategy: str
     severity: str
     source_path: Path | None = None
+    assessment_status: str | None = None
 
 
 @dataclass

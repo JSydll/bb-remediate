@@ -7,7 +7,9 @@ from bb_remediate import PackageRemediationTask
 class AssessmentAgent(Protocol):
     """Protocol for assessing package vulnerability findings.
 
-    Implementations add remediation records to the supplied task.
+    Implementations add remediation records to the supplied task. An
+    ``AssessmentEngine`` may invoke an agent concurrently for separate package
+    tasks, according to its configured subprocess limit.
     """
 
     def assess(self, task: PackageRemediationTask) -> bool:
