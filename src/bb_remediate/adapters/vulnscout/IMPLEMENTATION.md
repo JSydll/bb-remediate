@@ -36,11 +36,18 @@ VulnScout’s built-in assessment queue and CLI are effectively serial:
 Use one worker per independent cache:
 
 - A `VulnScoutWorker` instance represents one worker cache.
-- Calls for the same `worker_id` are serialized across processes; different
-  IDs use separate caches and can process different packages concurrently.
+- The worker's non-blocking lock rejects concurrent calls for the same
+  `worker_id`; different IDs use separate caches and can process packages
+  concurrently.
+- The `VulnScoutWorkerFactory` creates a bounded pool of
+  `WorkflowConfig.max_workers` workers. Package tasks lease an available
+  worker and block when the pool is fully occupied; workers are returned after
+  each task, including failures.
 - Each package job sends its CVEs together to one CLI invocation, which
   processes them sequentially.
-- Partition work by variant or CVE batch so workers do not overlap the same pending `(variant, package, CVE)` target.
+- The pool reuses workers across packages. Avoid submitting duplicate
+  `(variant, package, CVE)` targets concurrently, even though their worker
+  caches are isolated.
 - Each worker fetches its own assessment records through its private API and
   atomically saves the combined report in its results directory.
 
@@ -190,7 +197,8 @@ image.
 
 The adapter lifecycle is:
 
-1. Prepare one `VulnScoutWorker` per worker ID; the ID selects its persistent
+1. Construct one `VulnScoutWorkerFactory` for the workflow. It owns
+   `max_workers` workers with stable IDs; each ID selects its persistent
    private cache.
 2. Before the first assessment, the worker imports `WorkflowConfig.sbom_path`
    to create the project and variant in its VulnScout database. It then imports
@@ -204,11 +212,27 @@ The adapter lifecycle is:
    starting the API or invoking the AI assessment.
 4. The adapter starts the worker-local API, runs the CLI, fetches the generated
    assessment objects, and atomically persists the combined JSON result.
-5. Different worker IDs may run concurrently; one ID is serialized so its
-   SQLite database is never shared by concurrent jobs.
+5. `AssessmentEngine` invokes the single-package agent for separate tasks in a
+   thread pool limited by `WorkflowConfig.max_workers`. The agent leases a
+   free worker from its factory for each task. Each pool worker has a separate
+   persistent cache, and no SQLite database is shared by concurrent jobs.
+
+The agent maps the returned assessment IDs to the report's CVE identifiers.
+It stores the returned status (`affected`, `not_affected`, or
+`under_investigation`) in each remediation record's `assessment_status` field;
+this is an assessment result, distinct from the original SBOM finding. Records
+for `not_affected` and `under_investigation` findings remain present so the
+assessment history is not lost, but no remediation strategy is selected for
+them. For every status, the adapter adds available justification, status notes,
+workaround, and response details to the recommendation rationale and copies
+`impact_statement` to the threat-model context. A known
+`first_fixed_version` selects the `upstream` strategy for affected findings;
+when no fixed version is known, it selects `code`. Malformed or incomplete
+VulnScout results raise an error instead of silently producing incomplete
+records.
 
 ```python
-from bb_remediate.adapters.vulnscout.vulnscout_worker import VulnScoutWorker
+from bb_remediate.adapters.vulnscout.worker import VulnScoutWorker
 
 worker = VulnScoutWorker(config, worker_id="package-worker-1")
 result = worker.run_assessment(
@@ -223,3 +247,9 @@ Use one cache per worker, a pinned image or digest, explicit product/revision
 scope, and no concurrent access to any shared SQLite database. Worker history
 aggregation or import into a canonical database remains a separate serial
 operation.
+
+For regular workflow operation, construct a `VulnScoutAgent` with the workflow
+configuration and pass it to `AssessmentEngine`. The engine parallelizes
+independent package tasks up to `max_workers`; the agent's factory
+provides the same number of reusable workers and waits when all are occupied.
+Callers do not need to manage worker IDs themselves.

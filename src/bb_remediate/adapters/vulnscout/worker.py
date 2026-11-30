@@ -71,8 +71,8 @@ class VulnScoutWorker:
 
     ``worker_id`` selects a private cache, config, and results directory below
     ``WorkflowConfig.state_dir``. Different IDs can run concurrently because
-    they never mount the same SQLite database. Calls using the same ID are
-    serialized across threads and processes.
+    they never mount the same SQLite database. A lock rejects concurrent use
+    of the same ID across threads or processes.
 
     For an assessment job, a temporary daemon container reuses this worker's
     cache. Its REST API is started on container-local loopback only. The package

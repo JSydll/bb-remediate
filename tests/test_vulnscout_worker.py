@@ -48,7 +48,7 @@ def test_prepare_provisions_private_config_and_run_scoped_worker(
     secret = "secret'\\value"
     monkeypatch.setenv("TEST_AI_KEY", secret)
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: "/usr/bin/docker",
     )
     sbom = tmp_path / "sbom.spdx.json"
@@ -60,7 +60,7 @@ def test_prepare_provisions_private_config_and_run_scoped_worker(
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.subprocess.run", run
+        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
     )
     runner = VulnScoutWorker(make_config(tmp_path))
     runner.prepare()
@@ -91,7 +91,7 @@ def test_prepare_fails_when_shared_provider_credential_is_missing(
     """Given an unset credential, prepare fails before looking up the container runtime."""
     monkeypatch.delenv("TEST_AI_KEY", raising=False)
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: pytest.fail("runtime lookup should not happen"),
     )
     runner = VulnScoutWorker(make_config(tmp_path))
@@ -106,7 +106,7 @@ def test_prepare_requires_the_matching_custom_image(
     """Given a missing version-matched image, prepare reports how to build it."""
     monkeypatch.setenv("TEST_AI_KEY", "not-a-real-secret")
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: "/usr/bin/docker",
     )
     calls: list[list[str]] = []
@@ -118,7 +118,7 @@ def test_prepare_requires_the_matching_custom_image(
         )
 
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.subprocess.run", run
+        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
     )
     with pytest.raises(RuntimeError, match="make vulnscout-image"):
         VulnScoutWorker(make_config(tmp_path)).prepare()
@@ -139,11 +139,11 @@ def test_runner_rejects_concurrent_access_to_persistent_cache(
     """Given two runners sharing a cache, nested concurrent access is rejected."""
     monkeypatch.setenv("TEST_AI_KEY", "not-a-real-secret")
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: "/usr/bin/docker",
     )
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.subprocess.run",
+        "bb_remediate.adapters.vulnscout.worker.subprocess.run",
         lambda command, **kwargs: subprocess.CompletedProcess(
             command, 0, stdout="", stderr=""
         ),
@@ -159,7 +159,7 @@ def test_runner_rejects_concurrent_access_to_persistent_cache(
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.subprocess.run", run
+        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
     )
     with pytest.raises(RuntimeError, match="already in use"):
         first.execute(["--version"])
@@ -195,7 +195,7 @@ def test_local_provider_requires_a_container_reachable_endpoint(
 ) -> None:
     """Given a local provider endpoint unreachable from the container, prepare rejects it."""
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: pytest.fail("runtime lookup should not happen"),
     )
     config = make_config(
@@ -217,7 +217,7 @@ def test_assessment_runs_with_private_api_and_persists_enriched_result(
     """Given a valid assessment, run_assessment collects private-API details and persists the result."""
     monkeypatch.setenv("TEST_AI_KEY", "not-a-real-secret")
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.shutil.which",
+        "bb_remediate.adapters.vulnscout.worker.shutil.which",
         lambda _: "/usr/bin/docker",
     )
     config = make_config(tmp_path)
@@ -313,7 +313,7 @@ def test_assessment_runs_with_private_api_and_persists_enriched_result(
         pytest.fail(f"Unexpected container command: {command}")
 
     monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.vulnscout_worker.subprocess.run",
+        "bb_remediate.adapters.vulnscout.worker.subprocess.run",
         run,
     )
     result = runner.run_assessment(

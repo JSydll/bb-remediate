@@ -35,7 +35,7 @@ class WorkflowConfig:
         remediation_records_dir: Record directory.
         main_branch: Source branch.
         staging_branch: Integration branch.
-        max_subprocesses: Subprocess concurrency limit.
+        max_workers: Subprocess concurrency limit.
         product_name: Product identity used by external assessment tools.
         product_variant: Product revision identity used by external assessment tools.
         state_dir: Persistent workflow state directory.
@@ -52,7 +52,7 @@ class WorkflowConfig:
     remediation_records_dir: Path = Path("remediation-records")
     main_branch: str = "main"
     staging_branch: str = "bb-remediate/staging"
-    max_subprocesses: int = 1
+    max_workers: int = 1
     product_name: str = ""
     product_variant: str = ""
     state_dir: Path = Path(".bb-remediate")
