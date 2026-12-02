@@ -87,7 +87,7 @@ class PatchEngine:
                 records=records,
                 feature_branch=task.feature_branch,
             )
-            
+
             patcher = (
                 self.upstream_patcher if strategy == "upstream" else self.code_patcher
             )
@@ -98,7 +98,7 @@ class PatchEngine:
                     task.name,
                 )
                 return False
-            
+
         return True
 
     def patch_layer(
