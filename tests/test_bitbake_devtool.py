@@ -2,7 +2,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bb_remediate.workspace.bitbake_devtool import BitbakeDevtool
+from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
 
 
 @pytest.mark.parametrize("returncode, expected", [(0, True), (1, False)])

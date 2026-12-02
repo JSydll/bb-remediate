@@ -8,6 +8,8 @@ from bb_remediate import (
     RemediationTaskVisitor,
     get_ordered_patch_tasks,
 )
+from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
@@ -16,9 +18,7 @@ from bb_remediate.patching.patch_scheduler import (
 )
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
-from bb_remediate.workspace.bitbake import Bitbake
-from bb_remediate.workspace.pullrequest_backend import PullRequestBackend
-from bb_remediate.workspace.workspace_manager import WorkspaceManager
+from bb_remediate.workspace_manager import WorkspaceManager
 
 
 class Remediator:

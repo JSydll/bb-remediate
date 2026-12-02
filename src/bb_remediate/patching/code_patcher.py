@@ -1,7 +1,7 @@
 from bb_remediate import PackageRemediationTask
+from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
 from bb_remediate.patching.base import PatcherBase
 from bb_remediate.workspace import Workspace
-from bb_remediate.workspace.bitbake_devtool import BitbakeDevtool
 
 
 class CodePatcher(PatcherBase):

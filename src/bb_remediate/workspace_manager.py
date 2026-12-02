@@ -11,9 +11,9 @@ from pathlib import Path
 from zlib import crc32
 
 from bb_remediate import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
-from bb_remediate.workspace.git_client import GitClient
 
 
 class WorkspaceManager:

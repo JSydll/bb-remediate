@@ -5,10 +5,10 @@ from unittest.mock import Mock
 import pytest
 
 from bb_remediate import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
-from bb_remediate.workspace.git_client import GitClient
-from bb_remediate.workspace.workspace_manager import WorkspaceManager
+from bb_remediate.workspace_manager import WorkspaceManager
 
 
 @pytest.fixture
