@@ -1,25 +1,28 @@
+import json
+import logging
+
+from bb_remediate import (
+    LayerRemediationTask,
+    PackageRemediationTask,
+    RemediationTaskFactory,
+    RemediationTaskVisitor,
+    get_ordered_patch_tasks,
+)
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.patching.patch_engine import PatchEngine
+from bb_remediate.patching.patch_scheduler import (
+    PatchSchedulerFactory,
+    PatchTask,
+)
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
 from bb_remediate.workspace.bitbake import Bitbake
 from bb_remediate.workspace.pullrequest_backend import PullRequestBackend
 from bb_remediate.workspace.workspace_manager import WorkspaceManager
 
 
 class Remediator:
-    """Coordinates assessment and patching for one product.
-
-    Args:
-        config: Product workflow configuration.
-        workspace_manager: Branch and workspace manager.
-        assessment_engine: Assessment coordinator.
-        patch_engine: Patch strategy dispatcher.
-        bitbake: Image build adapter.
-        pr_backend: Pull request adapter.
-
-    Note:
-        Prepares assessment proposals and patches approved pending records.
-    """
+    """Coordinates assessment and patching for one product."""
 
     def __init__(
         self,
@@ -29,8 +32,117 @@ class Remediator:
         patch_engine: PatchEngine,
         bitbake: Bitbake,
         pr_backend: PullRequestBackend,
+        task_factory: RemediationTaskFactory,
+        patch_scheduler_factory: PatchSchedulerFactory,
     ) -> None:
-        pass
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+        self.config = config
+        self.workspace_manager = workspace_manager
+        self.assessment_engine = assessment_engine
+        self.patch_engine = patch_engine
+        self.bitbake = bitbake
+        self.pr_backend = pr_backend
+        self.task_factory = task_factory
+        self.patch_scheduler_factory = patch_scheduler_factory
+        self._patch_order: list[dict[str, str | int]] = []
+
+        if not self.workspace_manager.cleanup_completed_branches():
+            self.logger.error("Unable to clean completed workflow branches")
+
+    def _publish_package_assessment(
+        self,
+        task: PackageRemediationTask,
+        workspace: Workspace,
+    ) -> bool:
+        if not task.records:
+            return True
+
+        branch = self.workspace_manager.create_assessment_branch(task, workspace)
+        root = workspace.root if isinstance(workspace, Workspace) else workspace
+        paths = self.assessment_engine.persist_package_records(task, root)
+        if paths is None:
+            return False
+        if not self.workspace_manager.commit_paths(
+            root,
+            paths,
+            f"Add assessment records for {task.name}",
+        ):
+            self.logger.error(
+                "Unable to commit assessment records for %s",
+                task.name,
+            )
+            return False
+
+        if not self.workspace_manager.publish_branch(task, workspace, branch):
+            return False
+        vulnerability_ids = sorted(task.records)
+        title = f"Assessment proposal for {task.name}"
+        body = f"Assessment results for every finding in {task.name}:\n\n" + "\n".join(
+            f"- {identifier}" for identifier in vulnerability_ids
+        )
+        if not self.pr_backend.create_pull_request(
+            root,
+            branch,
+            self.config.main_branch,
+            title,
+            body,
+        ):
+            self.logger.error(
+                "Unable to open assessment pull request for %s",
+                task.name,
+            )
+            return False
+        return True
+
+    def _publish_layer_assessment(
+        self,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+    ) -> bool:
+        record = task.remediation_record
+        if record is None:
+            return True
+
+        branch = self.workspace_manager.create_layer_assessment_branch(task, workspace)
+        root = workspace.root if isinstance(workspace, Workspace) else workspace
+        paths = self.assessment_engine.persist_layer_record(task, root)
+        if paths is None:
+            return False
+        if not self.workspace_manager.commit_paths(
+            root,
+            paths,
+            f"Add layer assessment record for {task.name}",
+        ):
+            self.logger.error(
+                "Unable to commit layer assessment record for %s",
+                task.name,
+            )
+            return False
+
+        if not self.workspace_manager.publish_branch(task, workspace, branch):
+            return False
+        title = f"Layer assessment proposal for {task.name}"
+        body = (
+            f"Layer revision assessment for {task.name}:\n\n"
+            f"- Current revision: {record.current_revision}\n"
+            f"- Recommended revision: {record.recommended_revision}\n"
+            f"- Rationale: {record.rationale}\n"
+            f"- Side effects: {record.side_effects}\n"
+            f"- Findings: {', '.join(sorted(record.affected_vulnerabilities))}"
+        )
+        if not self.pr_backend.create_pull_request(
+            root,
+            branch,
+            self.config.main_branch,
+            title,
+            body,
+        ):
+            self.logger.error(
+                "Unable to open layer assessment pull request for %s",
+                task.name,
+            )
+            return False
+        return True
 
     def assess(self) -> bool:
         """Assess findings and prepare review branches.
@@ -38,6 +150,170 @@ class Remediator:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        if not self.workspace_manager.ensure_clean_state():
+            return False
+
+        tasks = self.task_factory.create_assessment_tasks()
+        if not tasks:
+            return True
+
+        if not self.assessment_engine.assess_packages(tasks):
+            self.logger.error("One or more package assessments failed")
+            return False
+
+        layer_tasks = self.task_factory.create_layer_tasks(tasks)
+        if layer_tasks and not self.assessment_engine.assess_layers(layer_tasks):
+            self.logger.error("One or more layer assessments failed")
+            return False
+
+        for task in layer_tasks:
+            workspace = self.workspace_manager.get_workspace(task)
+            if not self._publish_layer_assessment(task, workspace):
+                return False
+
+        for task in tasks:
+            workspace = self.workspace_manager.get_workspace(task)
+            if not self._publish_package_assessment(task, workspace):
+                return False
+
+        return True
+
+    def _prepare_patch_task(
+        self,
+        task: PatchTask,
+        workspace: Workspace,
+    ) -> bool:
+        visitor = RemediationTaskVisitor(
+            on_package_task=lambda t: self.workspace_manager.create_patch_branch(
+                t, workspace
+            ),
+            on_layer_task=lambda t: self.workspace_manager.create_layer_patch_branch(
+                t, workspace
+            ),
+        )
+        task.feature_branch = task.accept(visitor)
+        return True
+
+    def _patch_one(self, task: PatchTask, workspace: Workspace) -> bool:
+        visitor = RemediationTaskVisitor(
+            on_package_task=lambda t: self.patch_engine.patch_package(t, workspace),
+            on_layer_task=lambda t: self.patch_engine.patch_layer(t, workspace),
+        )
+        return task.accept(visitor)
+
+    def _save_patch_order(self) -> bool:
+        path = self.config.state_dir / "patch-order.json"
+        temporary_path = path.with_suffix(".json.tmp")
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            temporary_path.write_text(
+                json.dumps(self._patch_order, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            temporary_path.replace(path)
+        except OSError as error:
+            self.logger.error("Unable to persist patch order to %s: %s", path, error)
+            return False
+        return True
+
+    def _record_patch_order(self, task: PatchTask, branch: str) -> bool:
+        entry: dict[str, str | int] = {
+            "sequence": len(self._patch_order) + 1,
+            "task": task.name,
+            "branch": branch,
+        }
+        self._patch_order.append(entry)
+        if self._save_patch_order():
+            return True
+        self._patch_order.pop()
+        return False
+
+    def _integrate_and_publish(
+        self,
+        task: PatchTask,
+        workspace: Workspace,
+    ) -> bool:
+        branch = task.feature_branch
+        if branch is None:
+            self.logger.error("No patch feature branch prepared for %s", task.name)
+            return False
+
+        if not self.workspace_manager.publish_branch(task, workspace):
+            return False
+
+        collected = task.accept(
+            RemediationTaskVisitor(
+                on_package_task=lambda t: self.workspace_manager.collect_on_staging(
+                    t, workspace
+                ),
+                on_layer_task=lambda t: self.workspace_manager.collect_layer_on_staging(
+                    t, workspace
+                ),
+            )
+        )
+        if not collected:
+            self.logger.error("Unable to collect %s on staging", task.name)
+            return False
+        if not self._record_patch_order(task, branch):
+            return False
+
+        if not self.bitbake.build_image(
+            self.workspace_manager.integration_context,
+            self.config.image_name,
+        ):
+            # TODO: Add staging-fix agent
+            self.logger.error(
+                "Staging image build failed after %s; no staging-fix agent "
+                "is configured",
+                task.name,
+            )
+            return False
+
+        def package_description(task: PackageRemediationTask) -> tuple[str, str]:
+            identifiers = sorted(task.records)
+            title = f"Patch proposal for {task.name}"
+            body = f"Patch proposal for {task.name} addressing:\n\n" + "\n".join(
+                f"- {identifier}" for identifier in identifiers
+            )
+            return title, body
+
+        def layer_description(task: LayerRemediationTask) -> tuple[str, str]:
+            title = f"Layer revision proposal for {task.name}"
+            packages = sorted(package.recipe for package in task.packages)
+            body = (
+                f"Layer revision proposal for {task.name} affecting:\n\n"
+                + "\n".join(f"- {recipe}" for recipe in packages)
+            )
+            return title, body
+
+        title, body = task.accept(
+            RemediationTaskVisitor(
+                on_package_task=package_description,
+                on_layer_task=layer_description,
+            )
+        )
+
+        pull_request = self.pr_backend.create_pull_request(
+            workspace.root if isinstance(workspace, Workspace) else workspace,
+            branch,
+            self.config.main_branch,
+            title,
+            body,
+        )
+        if not pull_request:
+            self.logger.error("Unable to open patch pull request for %s", task.name)
+            return False
+        return True
+
+    def _patch_tasks(self, tasks: list[PatchTask]) -> bool:
+        """Patch tasks concurrently and pass results to the staging workflow."""
+        scheduler = self.patch_scheduler_factory.get_scheduler(
+            request_workspace=self.workspace_manager.get_workspace,
+            prepare_task=self._prepare_patch_task,
+            request_patch=self._patch_one,
+            complete_task=self._integrate_and_publish,
+        )
+        return scheduler.run(tasks)
 
     def patch(self) -> bool:
         """Patch approved pending records and run build gates.
@@ -45,6 +321,24 @@ class Remediator:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        if not self.workspace_manager.ensure_clean_state():
+            return False
+        if not self.workspace_manager.recreate_staging_branch():
+            self.logger.error("Unable to recreate the staging branch")
+            return False
+        self._patch_order = []
+        if not self._save_patch_order():
+            return False
+
+        package_tasks = self.task_factory.create_patch_tasks()
+        layer_tasks = [
+            task
+            for task in self.task_factory.create_layer_tasks(package_tasks)
+            if task.remediation_record is not None
+        ]
+
+        ordered_tasks = get_ordered_patch_tasks(package_tasks, layer_tasks)
+        return self._patch_tasks(ordered_tasks)
 
     def run(self) -> bool:
         """Run assessment followed by patching.
@@ -52,3 +346,4 @@ class Remediator:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        return self.assess() and self.patch()
