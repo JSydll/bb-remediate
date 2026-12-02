@@ -29,7 +29,9 @@ class WorkflowConfig:
     Attributes:
         product_context: VulnScout project-context including the threat model.
         image_name: Integration image target.
-        workspace_roots: Available workspace paths.
+        workspace_roots: Repository clones with build caches; first is
+            integration, remaining paths are used for task work, and the first
+            is shared when it is the only configured path.
         product_layer: Product layer path.
         sbom_path: Product SBOM path.
         remediation_records_dir: Record directory.
@@ -40,6 +42,12 @@ class WorkflowConfig:
         product_variant: Product revision identity used by external assessment tools.
         state_dir: Persistent workflow state directory.
         ai: Shared provider settings for assessment and patching tools.
+        bitbake_init_script: Optional Yocto environment setup script. When set,
+            it is sourced separately for each workspace with that workspace's
+            configured build directory.
+        bitbake_build_dir: Build directory relative to each workspace root, or
+            an absolute directory shared by all workspaces. Defaults to the
+            workspace root.
 
     Paths are stored without loading or validation.
     """
@@ -57,3 +65,5 @@ class WorkflowConfig:
     product_variant: str = ""
     state_dir: Path = Path(".bb-remediate")
     agent_config: AgentConfig = field(default_factory=AgentConfig)
+    bitbake_init_script: Path | None = None
+    bitbake_build_dir: Path | None = None
