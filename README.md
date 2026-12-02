@@ -10,9 +10,9 @@ human-reviewed remediation workflow for BitBake-based embedded Linux projects.
 It aims to keep deterministic workflow operations in ordinary Python and uses
 agents only for context-dependent assessment and patching.
 
+TODO: ADD DIAGRAM HERE
+
 The workflow does not replace product-specific integration or system tests.
-The available verification gate is a package build (and ptests where
-available), followed by an image build configured for the product.
 
 In a nutshell, `bb_remediate`
 
@@ -51,75 +51,30 @@ Most notably, `bb_remediate` leverages
 
 ## Usage
 
-_to be documented_
-
-### Assessment configuration
-
-Assessment and patching integrations share the same AI settings. Credentials
-are supplied through an environment variable rather than stored in workflow
-configuration:
-
-```python
-from pathlib import Path
-
-from bb_remediate.workflow_config import AIConfig, WorkflowConfig
-
-config = WorkflowConfig(
-    product_context=Path("product-context.json"),
-    threat_model=Path("threat-model.json"),
-    image_name="product-image",
-    workspace_roots=[Path("workspaces")],
-    product_layer=Path("meta-product"),
-    sbom_path=Path("sbom.spdx.json"),
-    product_name="product-a",
-    product_variant="release-2026-11",
-    state_dir=Path(".bb-remediate"),
-    agent_config=AgentConfig(
-        provider="openai",
-        model="gpt-5",
-        credential_env="OPENAI_API_KEY",
-    ),
-)
-```
-
-The VulnScout adapter runs the pinned container image internally and keeps each
-worker's database, outputs, result files, and private provider configuration
-below `state_dir`. Set `OPENAI_API_KEY` in the process environment before
-preparing a worker. Cache directories are private to the current user and must
-not be shared between workers.
-
-Before its first AI assessment, each worker imports the configured SBOM to
-create the VulnScout project and variant, then imports the configured
-`product_context` JSON file as-is into that scope. The context file is mounted
-read-only and is never rewritten by the adapter. The worker repeats setup when
-the SBOM, context file, project scope, or selected VulnScout image version
-changes.
-
-Build the matching custom worker image once from a `bb_remediate` source
-checkout before preparing workers:
+Install the package to add the `bb-remediate` command to the Python
+environment's scripts directory:
 
 ```bash
-make vulnscout-image
-# Or, when using Podman:
-make vulnscout-image CONTAINER_RUNTIME=podman
+python -m pip install .
+bb-remediate --help
 ```
 
-The image tag is derived from the package version and includes the helper used
-to query VulnScout's private API. Installing the Python package does not invoke
-Docker or build the image.
+The command accepts `assess`, `patch`, or `run` and requires a JSON workflow
+configuration.
 
-Use a distinct `worker_id` for each concurrent VulnScout worker. Each worker
-reuses its own cache across package jobs; jobs on the same worker are
-serialized, while different workers can assess separate packages concurrently.
-The worker starts VulnScout's REST API on container-local loopback, runs the
-package's CLI assessment, fetches the assessment records referenced by its JSON
-report, and atomically writes an enriched JSON result under the worker's
-`results` directory. No API port is published to the host. VulnScout processes
-the CVEs in one package job sequentially.
+## WORK IN PROGRESS
 
-Remote AI endpoints must use HTTPS; Azure and local providers require
-`base_url`. For a model server on the Docker host, use a container-reachable
-address such as `http://host.docker.internal:11434/v1`.
+- Actual integration testing with a real project!
+- SBOM import and remediation task creation
+  - Identifying pending and accepted remediation records
+- Revision patcher implementation
+  - Checkout https://docs.yoctoproject.org/dev//ref-manual/release-process.html#stable-point-release-upgrades and https://docs.yoctoproject.org/dev/dev-manual/upgrading-recipes.html for existing upstream tooling!
+- Code patcher extension: Letting it run ptest
+- Check if PatcherBase still needed
+- PR backends for GitHub, GitLab, ADO, ...
+- Patch strategy definition (e.g. skipping layer/recipe upgrades)
+- Schema validation for WorkflowConfig
+- Cleanup and refactoring
 
 ## Contributions
 

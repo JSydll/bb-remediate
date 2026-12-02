@@ -47,7 +47,7 @@ class WorkflowConfig:
         templates_dir: Optional directory containing workflow prompts,
             commit-message, and pull-request-body templates. When omitted,
             templates bundled with the package are used.
-        ai: Shared provider settings for assessment and patching tools.
+        agent_config: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
         bitbake_init_script: Optional Yocto environment setup script. When set,
             it is sourced separately for each workspace with that workspace's
