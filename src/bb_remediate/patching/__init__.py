@@ -15,3 +15,4 @@ class UpstreamPatcher(Protocol):
             task: Package task to patch.
             workspace: Prepared workspace context for external commands.
         """
+        ...
