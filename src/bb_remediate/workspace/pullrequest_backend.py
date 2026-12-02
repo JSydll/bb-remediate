@@ -4,7 +4,7 @@ from pathlib import Path
 class PullRequestBackend:
     """Adapter for pull-request operations in a workspace."""
 
-    def open_assessment_pr(
+    def create_pull_request(
         self,
         workspace: Path,
         source_branch: str,
@@ -12,7 +12,7 @@ class PullRequestBackend:
         title: str,
         body: str,
     ) -> str:
-        """Open an assessment pull request.
+        """Open an pull request.
 
         Args:
             workspace: Repository workspace.
@@ -25,32 +25,12 @@ class PullRequestBackend:
             Pull request identifier.
         """
 
-    def open_patch_pr(
-        self,
-        workspace: Path,
-        source_branch: str,
-        target_branch: str,
-        title: str,
-        body: str,
-    ) -> str:
-        """Open a patch pull request.
+    def list_open(self, workspace: Path, source_branch_prefix: str) -> list[str]:
+        """List open patch pull requests for a subset of source branches.
 
         Args:
             workspace: Repository workspace.
-            source_branch: Patch branch.
-            target_branch: Target branch.
-            title: Pull request title.
-            body: Pull request description.
-
-        Returns:
-            Pull request identifier.
-        """
-
-    def list_open_patch_prs(self, workspace: Path) -> list[str]:
-        """List open patch pull requests.
-
-        Args:
-            workspace: Repository workspace.
+            source_branch_prefix: Prefix to identify the pull requests by their source branches.
 
         Returns:
             Open pull request identifiers.
