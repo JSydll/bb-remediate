@@ -83,7 +83,7 @@ class VulnScoutAgent(AssessmentAgent):
     ) -> None:
         assessment_ids = cls._assessment_ids_by_vulnerability(
             result.report,
-            package_name=task.recipe,
+            package_name=task.name,
         )
         assessed_records: dict[str, tuple[RemediationRecord, Mapping[str, Any]]] = {}
         for key, record in task.records.items():

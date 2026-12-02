@@ -61,7 +61,7 @@ def test_assess_records_status_and_enriches_each_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={
@@ -134,7 +134,7 @@ def test_assess_selects_code_strategy_without_a_known_fixed_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={"CVE-2024-1000": make_record("CVE-2024-1000")},
@@ -182,7 +182,7 @@ def test_assess_retains_under_investigation_status_and_rationale(
 ) -> None:
     record = make_record("CVE-2024-1000")
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={"CVE-2024-1000": record},
@@ -227,7 +227,7 @@ def test_assess_does_not_mutate_task_when_report_is_incomplete(
 ) -> None:
     original = make_record("CVE-2024-1000")
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={"CVE-2024-1000": original},
@@ -257,7 +257,7 @@ def test_assess_empty_task_does_not_run_a_worker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={},
