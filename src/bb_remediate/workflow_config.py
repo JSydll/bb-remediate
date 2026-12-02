@@ -1,5 +1,8 @@
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
+
+AgentCLIName = Literal["codex", "aider"]
 
 
 @dataclass(frozen=True)
@@ -42,6 +45,7 @@ class WorkflowConfig:
         product_variant: Product revision identity used by external assessment tools.
         state_dir: Persistent workflow state directory.
         ai: Shared provider settings for assessment and patching tools.
+        agent_cli: Coding-agent CLI implementation selected for AI patchers.
         bitbake_init_script: Optional Yocto environment setup script. When set,
             it is sourced separately for each workspace with that workspace's
             configured build directory.
@@ -65,5 +69,6 @@ class WorkflowConfig:
     product_variant: str = ""
     state_dir: Path = Path(".bb-remediate")
     agent_config: AgentConfig = field(default_factory=AgentConfig)
+    agent_cli: AgentCLIName = "codex"
     bitbake_init_script: Path | None = None
     bitbake_build_dir: Path | None = None
