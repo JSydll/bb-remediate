@@ -44,6 +44,9 @@ class WorkflowConfig:
         product_name: Product identity used by external assessment tools.
         product_variant: Product revision identity used by external assessment tools.
         state_dir: Persistent workflow state directory.
+        templates_dir: Optional directory containing workflow prompt and
+            commit-message templates. When omitted, templates bundled with the
+            package are used.
         ai: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
         bitbake_init_script: Optional Yocto environment setup script. When set,
@@ -68,6 +71,7 @@ class WorkflowConfig:
     product_name: str = ""
     product_variant: str = ""
     state_dir: Path = Path(".bb-remediate")
+    templates_dir: Path | None = None
     agent_config: AgentConfig = field(default_factory=AgentConfig)
     agent_cli: AgentCLIName = "codex"
     bitbake_init_script: Path | None = None

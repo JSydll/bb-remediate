@@ -1,0 +1,11 @@
+Fix only vulnerability {vulnerability_id} in recipe {recipe} (current version {current_version}).
+
+Summary: {summary}
+Remediation rationale: {recommendation_rationale}
+Product threat-model context: {threat_model_context}
+Affected sources:
+{affected_sources}
+
+Make the smallest correct source-code change, preserve unrelated changes, and do not create Git commits.
+Do not edit recipe metadata or files outside this devtool source tree.
+Return a concise description of the change.

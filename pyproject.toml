@@ -23,6 +23,7 @@ docs = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bb_remediate"]
+include = ["src/bb_remediate/templates/**"]
 
 [tool.hatch.version]
 path = "src/bb_remediate/_version.py"
