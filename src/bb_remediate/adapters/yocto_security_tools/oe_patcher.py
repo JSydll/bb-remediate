@@ -1,58 +1,316 @@
+"""CVE patching adapters for Yocto Security Tools.
+
+Provides adapters to extract package CVE metadata and delegate AI-assisted upstream
+patch discovery and backporting to the Yocto Security Tools command-line tools.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import os
+import re
+import shutil
+import subprocess
+from pathlib import Path
+from threading import Lock
+from urllib.parse import urlsplit
+
 from bb_remediate import PackageRemediationTask
 from bb_remediate.patching import UpstreamPatcher
+from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
+from bb_remediate.workspace import Workspace
+
+_CVE_ID = re.compile(r"CVE-\d{4}-\d+")
+
+_METADATA_EXTRACTOR = "cve-metadata-extractor"
+_CVE_AGENT = "cve-agent"
+_CVE_CORRECTOR = "cve-corrector"
+
+_PATCHER_STATE_DIR = Path("oe-patcher")
+_CVE_METADATA_FILE = "cve-metadata.json"
 
 
 class OpenEmbeddedPatcher(UpstreamPatcher):
-    """Finds and applies upstream metadata patches to a package task.
-    
-    Makes use of the CveMetadataExtractor and CveAgent to discover and then apply
-    suitable upstream patches.
-    """
+    """Uses Yocto Security Tools to find and backport upstream fixes."""
 
-    def patch(self, task: PackageRemediationTask) -> bool:
-        """Apply suitable upstream metadata patches.
+    def __init__(
+        self,
+        config: WorkflowConfig,
+        trust: bool = False,
+    ) -> None:
+        """Initialize the OpenEmbedded patching adapter.
 
         Args:
-            task: Package task to patch.
+            config: Workflow settings, including state and agent configuration.
+            trust: Whether to allow the AI agent to proceed without confirmation.
+        """
+        self.config = config
+        self.metadata_file = config.state_dir / _PATCHER_STATE_DIR / _CVE_METADATA_FILE
+        self.extractor = CveMetadataExtractor(self.metadata_file)
+        self.agent = CveAgent(
+            config.agent_config,
+            self.metadata_file,
+            config.product_layer,
+            trust=trust,
+        )
+        self._setup = False
+        self._setup_lock = Lock()
+
+    def setup(self, workspace: Workspace) -> None:
+        """Validate the Yocto environment and selected AI backend once.
+
+        Raises:
+            RuntimeError: If the Yocto environment is not sourced, required
+                tools are missing, or backend verification fails.
+        """
+        self._validate_workspace(workspace)
+        with self._setup_lock:
+            if self._setup:
+                return
+            workspace.state_dir.mkdir(parents=True, exist_ok=True)
+            self.agent.verify_backend(workspace)
+            self._setup = True
+
+    def patch(self, task: PackageRemediationTask, workspace: Workspace) -> bool:
+        """Extract metadata and invoke the agent for each CVE in a package task.
+
+        Args:
+            task: Package task containing CVE findings.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if every CVE was processed successfully, otherwise ``False``.
         """
+        if not task.records:
+            return False
+        metadata_file = workspace.state_dir / _PATCHER_STATE_DIR / _CVE_METADATA_FILE
+        metadata_file.parent.mkdir(parents=True, exist_ok=True)
+        self.setup(workspace)
+
+        for cve_id in task.records:
+            if not self.extractor.extract(
+                task,
+                cve_id,
+                workspace,
+                output_file=metadata_file,
+            ):
+                return False
+            if not self.agent.patch(
+                cve_id,
+                workspace,
+                metadata_file=metadata_file,
+            ):
+                return False
+        return True
+
+    @staticmethod
+    def _validate_workspace(workspace: Workspace) -> None:
+        if not workspace.env.get("BBPATH"):
+            raise RuntimeError(
+                "Yocto build environment is not sourced: BBPATH is unset"
+            )
+        missing = [
+            executable
+            for executable in (_METADATA_EXTRACTOR, _CVE_AGENT, _CVE_CORRECTOR)
+            if shutil.which(executable, path=workspace.env.get("PATH")) is None
+        ]
+        if missing:
+            raise RuntimeError(
+                f"Missing Yocto Security Tools executables: {', '.join(missing)}"
+            )
 
 
 class CveMetadataExtractor:
-    """Adapts the cve-metadata-extractor.
+    """Adapts the cve-metadata-extractor for one package CVE at a time."""
 
-    Prepares CVE fix metadata for cve-agent.
-
-    See:
-        https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-metadata-extractor.md
-    """
-
-    def extract(self, task: PackageRemediationTask) -> bool:
-        """Prepare CVE metadata for a package task.
+    def __init__(self, metadata_file: Path) -> None:
+        """Initialize the metadata extractor.
 
         Args:
-            task: Package task containing CVE findings.
+            metadata_file: Path where extracted CVE metadata is written.
+        """
+        self.metadata_file = metadata_file
+
+    def extract(
+        self,
+        task: PackageRemediationTask,
+        cve_id: str,
+        workspace: Workspace,
+        *,
+        output_file: Path | None = None,
+    ) -> bool:
+        """Write upstream fix metadata for one CVE.
+
+        Args:
+            task: Package context for the CVE.
+            cve_id: Vulnerability identifier to extract.
 
         Returns:
             ``True`` on success, otherwise ``False``.
+
+        Raises:
+            ValueError: If ``cve_id`` is not a valid CVE identifier.
         """
+        _validate_cve_id(cve_id)
+        metadata_file = output_file or self.metadata_file
+        result = workspace.run(
+            [
+                _METADATA_EXTRACTOR,
+                "--cve-id",
+                cve_id,
+                "--cve-component-name",
+                task.name,
+                "--cve-component-version",
+                task.current_version,
+                "--output",
+                str(metadata_file),
+            ],
+        )
+        return result.returncode == 0
 
 
 class CveAgent:
-    """Adapts the AI-assisted cve-agent backporting workflow.
+    """Adapts the AI-assisted cve-agent backporting workflow."""
 
-    See:
-        https://github.com/Ericsson/yocto-security-tools/blob/main/docs/cve-agent.md
-    """
-
-    def patch(self, task: PackageRemediationTask) -> bool:
-        """Backport CVE fixes for a package task.
+    def __init__(
+        self,
+        config: AgentConfig,
+        metadata_file: Path,
+        meta_layer: Path,
+        *,
+        trust: bool = False,
+    ) -> None:
+        """Initialize the CVE agent adapter.
 
         Args:
-            task: Package task containing CVE findings.
+            config: AI agent provider, model, credentials, and URL settings.
+            metadata_file: Path containing metadata extracted for a CVE.
+            meta_layer: Product metadata layer to use for patching.
+            trust: Whether to pass the trust flag to the cve-agent command.
+
+        Raises:
+            RuntimeError: If OpenAI-compatible model settings are incomplete or
+                required provider credentials are unavailable.
+        """
+        self.config = config
+        self.metadata_file = metadata_file
+        self.meta_layer = meta_layer
+        self.trust = trust
+        self.backend = (
+            "openai"
+            if config.provider in {"openai", "azure", "local"}
+            else config.provider
+        )
+        self.env = os.environ.copy()
+        if self.backend == "openai":
+            self._configure_openai_environment()
+
+    def verify_backend(self, workspace: Workspace | None = None) -> None:
+        """Verify that the configured AI backend responds before patching.
+
+        Raises:
+            RuntimeError: If the backend verification process exits unsuccessfully.
+        """
+        command = [_CVE_AGENT, "--backend", self.backend, "--verify-backend"]
+        result = (
+            workspace.run(command, env=self._environment_overrides())
+            if workspace
+            else subprocess.run(command, env=self.env, check=False)
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"AI backend verification failed: exit {result.returncode}"
+            )
+
+    def patch(
+        self,
+        cve_id: str,
+        workspace: Workspace | None = None,
+        *,
+        metadata_file: Path | None = None,
+    ) -> bool:
+        """Invoke cve-agent for one CVE using the extracted metadata.
+
+        Args:
+            cve_id: Vulnerability identifier to patch.
 
         Returns:
             ``True`` on success, otherwise ``False``.
+
+        Raises:
+            ValueError: If ``cve_id`` is not a valid CVE identifier.
         """
+        _validate_cve_id(cve_id)
+        command = [
+            _CVE_AGENT,
+            "--backend",
+            self.backend,
+            "--cve-id",
+            cve_id,
+            "--cve-info",
+            str(metadata_file or self.metadata_file),
+        ]
+        if self.config.model:
+            command.extend(["--model", self.config.model])
+        if self.backend == "openai" and self.config.base_url:
+            command.extend(["--openai-base-url", self.config.base_url])
+        meta_layer = self.meta_layer
+        if workspace and meta_layer and not meta_layer.is_absolute():
+            meta_layer = workspace.root / meta_layer
+        if meta_layer:
+            command.extend(["--meta-layer", str(meta_layer)])
+        if self.trust:
+            command.append("--trust")
+
+        result = (
+            workspace.run(command, env=self._environment_overrides())
+            if workspace
+            else subprocess.run(command, env=self.env, check=False)
+        )
+        return result.returncode == 0
+
+    def _environment_overrides(self) -> dict[str, str]:
+        overrides = {}
+        for key in (
+            "CVE_AGENT_OPENAI_MODEL",
+            "CVE_AGENT_OPENAI_BASE_URL",
+            "CVE_AGENT_OPENAI_API_KEY_ENV",
+        ):
+            if key in self.env:
+                overrides[key] = self.env[key]
+        return overrides
+
+    def _configure_openai_environment(self) -> None:
+        if not self.config.model:
+            raise RuntimeError("An OpenAI-compatible model is required")
+        self.env["CVE_AGENT_OPENAI_MODEL"] = self.config.model
+        if self.config.base_url:
+            self.env["CVE_AGENT_OPENAI_BASE_URL"] = self.config.base_url
+        if self.config.credential_env != "OPENAI_API_KEY":
+            self.env["CVE_AGENT_OPENAI_API_KEY_ENV"] = self.config.credential_env
+
+        if not _is_loopback_url(self.config.base_url) and not os.environ.get(
+            self.config.credential_env
+        ):
+            raise RuntimeError(
+                "Provider key environment variable "
+                f"{self.config.credential_env} is unset"
+            )
+
+
+def _validate_cve_id(cve_id: str) -> None:
+    if not _CVE_ID.fullmatch(cve_id):
+        raise ValueError(f"Invalid CVE identifier: {cve_id}")
+
+
+def _is_loopback_url(url: str | None) -> bool:
+    if not url:
+        return False
+    hostname = urlsplit(url).hostname
+    if hostname is None:
+        return False
+    if hostname.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False

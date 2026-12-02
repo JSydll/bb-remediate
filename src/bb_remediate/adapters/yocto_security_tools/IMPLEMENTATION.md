@@ -2,6 +2,20 @@
 
 Wrap `yocto-security-tools` behind an abstract patcher interface, configured once and invoked once per CVE.
 
+## Repository adapter behavior
+
+The repository implements this flow with `OpenEmbeddedPatcher`,
+`CveMetadataExtractor`, and `CveAgent` in `oe_patcher.py`. Construct
+`OpenEmbeddedPatcher` with a `WorkflowConfig`; `patch(task, workspace)` uses
+the assigned `TaskWorkspace` for its working directory and subprocess
+environment. Metadata is isolated under that workspace's state directory.
+The configured BitBake init script is sourced by the workspace manager before
+operations start; alternatively, the process must already have a suitable
+BitBake environment. The adapter uses the configured `agent_config` and
+`product_layer`, verifies the AI backend at setup, and processes CVEs
+sequentially within a package task. Credentials remain in the environment and
+trust mode stays disabled unless explicitly enabled.
+
 ## 1. Installation
 
 ```toml
@@ -94,9 +108,7 @@ class YoctoSecurityPatcher(Patcher):
 
         if self.provider == "openai":
             if not self.model:
-                raise RuntimeError(
-                    "An OpenAI-compatible model is required"
-                )
+                raise RuntimeError("An OpenAI-compatible model is required")
             self.env["CVE_AGENT_OPENAI_MODEL"] = self.model
 
             if self.base_url:
@@ -130,8 +142,10 @@ class YoctoSecurityPatcher(Patcher):
         subprocess.run(
             [
                 "cve-metadata-extractor",
-                "--cve-id", cve_id,
-                "--output", str(self.metadata_file),
+                "--cve-id",
+                cve_id,
+                "--output",
+                str(self.metadata_file),
             ],
             env=self.env,
             check=True,
@@ -139,9 +153,12 @@ class YoctoSecurityPatcher(Patcher):
 
         command = [
             "cve-agent",
-            "--backend", self.provider,
-            "--cve-id", cve_id,
-            "--cve-info", str(self.metadata_file),
+            "--backend",
+            self.provider,
+            "--cve-id",
+            cve_id,
+            "--cve-info",
+            str(self.metadata_file),
         ]
 
         if self.model:
