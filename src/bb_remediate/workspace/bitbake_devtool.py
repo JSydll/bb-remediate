@@ -1,49 +1,51 @@
-from pathlib import Path
+"""Provide adapters for Yocto recipe builds and devtool workflows.
+
+The operations run BitBake and devtool commands in prepared workspace
+environments and report command success through boolean return values.
+"""
+
+from bb_remediate.workspace import Workspace
 
 
 class BitbakeDevtool:
-    """Adapter for devtool operations and recipe verification."""
+    """Build recipes and manage their source changes with devtool.
 
-    def build_recipe(self, workspace: Path, recipe: str) -> bool:
+    Each operation delegates to the workspace environment and leaves result
+    handling to the caller through a simple success/failure boolean.
+    """
+
+    def build_recipe(self, workspace: Workspace, recipe: str) -> bool:
         """Build a recipe.
 
         Args:
-            workspace: Build workspace.
+            workspace: Prepared build workspace and environment.
             recipe: Recipe name.
 
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        return workspace.run(["devtool", "build", recipe]).returncode == 0
 
-    def run_ptests(self, workspace: Path, recipe: str) -> bool:
-        """Run available recipe ptests.
-
-        Args:
-            workspace: Build workspace.
-            recipe: Recipe name.
-
-        Returns:
-            ``True`` on success, otherwise ``False``.
-        """
-
-    def modify(self, workspace: Path, recipe: str) -> bool:
+    def modify(self, workspace: Workspace, recipe: str) -> bool:
         """Prepare a recipe for source changes.
 
         Args:
-            workspace: Build workspace.
+            workspace: Prepared build workspace and environment.
             recipe: Recipe name.
 
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        return workspace.run(["devtool", "modify", recipe]).returncode == 0
 
-    def finish(self, workspace: Path, recipe: str) -> bool:
+    def finish(self, workspace: Workspace, recipe: str) -> bool:
         """Apply source changes to layer metadata.
 
         Args:
-            workspace: Build workspace.
+            workspace: Prepared build workspace and environment.
             recipe: Recipe name.
 
         Returns:
             ``True`` on success, otherwise ``False``.
         """
+        return workspace.run(["devtool", "finish", recipe]).returncode == 0
