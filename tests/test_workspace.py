@@ -1,0 +1,261 @@
+import subprocess
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from bb_remediate import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
+from bb_remediate.workspace.git_client import GitClient
+from bb_remediate.workspace.workspace_manager import WorkspaceManager
+
+
+@pytest.fixture
+def repository(tmp_path: Path) -> Path:
+    workspace = tmp_path / "repo"
+    workspace.mkdir()
+    run_git(workspace, "init", "--initial-branch=main")
+    run_git(workspace, "config", "user.name", "Test User")
+    run_git(workspace, "config", "user.email", "test@example.com")
+    (workspace / "tracked.txt").write_text("base\n", encoding="utf-8")
+    run_git(workspace, "add", "tracked.txt")
+    run_git(workspace, "commit", "-m", "initial")
+    return workspace
+
+
+def run_git(workspace: Path, *args: str) -> str:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=workspace,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip()
+
+
+def make_config(*workspace_roots: Path) -> WorkflowConfig:
+    return WorkflowConfig(
+        image_name="product-image",
+        workspace_roots=list(workspace_roots),
+        product_layer=Path("meta-product"),
+        sbom_path=Path("sbom.spdx.json"),
+        product_context=Path("context.json"),
+    )
+
+
+def make_package_task(recipe: str = "package-a") -> PackageRemediationTask:
+    return PackageRemediationTask(
+        name=recipe,
+        layer="meta-product",
+        current_version="1.0",
+        records={},
+    )
+
+
+def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
+    git = GitClient()
+
+    assert git.current_branch(repository) == "main"
+    assert git.is_clean(repository)
+    assert git.create_branch(repository, "feature/test", "main")
+    assert git.current_branch(repository) == "feature/test"
+    assert git.list_branches(repository, "feature/") == ["feature/test"]
+
+    (repository / "untracked.txt").write_text("dirty\n", encoding="utf-8")
+    assert not git.is_clean(repository)
+    assert not git.checkout_branch(repository, "main")
+    assert git.current_branch(repository) == "feature/test"
+
+
+def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
+    git = GitClient()
+    assert git.create_branch(repository, "feature/fix", "main")
+    (repository / "tracked.txt").write_text("fixed\n", encoding="utf-8")
+    run_git(repository, "commit", "-am", "apply fix")
+    assert git.checkout_branch(repository, "main")
+    assert git.cherry_pick(repository, "feature/fix")
+    assert (repository / "tracked.txt").read_text(encoding="utf-8") == "fixed\n"
+
+    assert git.create_branch(repository, "staging", "main")
+    (repository / "tracked.txt").write_text("staging-only\n", encoding="utf-8")
+    run_git(repository, "commit", "-am", "temporary staging change")
+    assert git.checkout_branch(repository, "main")
+    assert git.synchronize_branch(repository, "staging", "main")
+    assert git.current_branch(repository) == "staging"
+    assert (repository / "tracked.txt").read_text(encoding="utf-8") == "fixed\n"
+
+
+def test_git_client_commits_only_selected_paths(repository: Path) -> None:
+    git = GitClient()
+    record_path = Path("remediation-records/CVE-2025-1234.json")
+    target = repository / record_path
+    target.parent.mkdir()
+    target.write_text('{"vulnerability_id": "CVE-2025-1234"}\n', encoding="utf-8")
+
+    assert git.commit_paths(repository, [record_path], "Add assessment record")
+    assert git.is_clean(repository)
+    assert run_git(repository, "log", "-1", "--format=%s") == ("Add assessment record")
+
+
+def test_workspace_manager_assigns_and_creates_feature_branch(
+    tmp_path: Path,
+) -> None:
+    first = tmp_path / "integration"
+    second = tmp_path / "worker"
+    git = Mock()
+    git.list_branches.return_value = []
+    git.create_branch.return_value = True
+    manager = WorkspaceManager(git, make_config(first, second))
+    task = make_package_task()
+
+    assert manager.integration_workspace == first
+    workspace = manager.get_workspace(task)
+    assert workspace.root == second.resolve()
+    assert manager.create_assessment_branch(task) == (
+        "bb-remediate/assessment/package-a"
+    )
+    git.create_branch.assert_called_once_with(
+        second.resolve(),
+        "bb-remediate/assessment/package-a",
+        "main",
+    )
+
+
+def test_workspace_manager_collects_task_into_staging(tmp_path: Path) -> None:
+    integration = tmp_path / "integration"
+    worker = tmp_path / "worker"
+    git = Mock()
+    git.is_clean.return_value = True
+    git.checkout_branch.return_value = True
+    git.is_merged.return_value = False
+    git.list_branches.return_value = ["bb-remediate/patch/package-a"]
+    git.cherry_pick.return_value = True
+    manager = WorkspaceManager(git, make_config(integration, worker))
+
+    assert manager.collect_on_staging(make_package_task())
+    git.checkout_branch.assert_called_once_with(integration, "bb-remediate/staging")
+    git.fetch_branch.assert_called_once_with(
+        integration,
+        "bb-remediate/patch/package-a",
+    )
+    git.cherry_pick.assert_called_once_with(
+        integration,
+        "origin/bb-remediate/patch/package-a",
+    )
+
+
+def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
+    tmp_path: Path,
+) -> None:
+    integration = tmp_path / "integration"
+    worker = tmp_path / "worker"
+    git = Mock()
+    git.list_branches.return_value = []
+    git.create_branch.return_value = True
+    manager = WorkspaceManager(git, make_config(integration, worker))
+    task = LayerRemediationTask(name="meta-product", packages=[])
+
+    assert manager.create_layer_patch_branch(task) == (
+        "bb-remediate/patch/layer/meta-product"
+    )
+    git.create_branch.assert_called_once_with(
+        worker,
+        "bb-remediate/patch/layer/meta-product",
+        "main",
+    )
+
+
+def test_workspace_manager_creates_layer_assessment_branch(
+    tmp_path: Path,
+) -> None:
+    integration = tmp_path / "integration"
+    worker = tmp_path / "worker"
+    git = Mock()
+    git.list_branches.return_value = []
+    git.create_branch.return_value = True
+    manager = WorkspaceManager(git, make_config(integration, worker))
+    task = LayerRemediationTask(name="meta-product", packages=[])
+
+    assert manager.create_layer_assessment_branch(task) == (
+        "bb-remediate/assessment/layer/meta-product"
+    )
+    git.create_branch.assert_called_once_with(
+        worker,
+        "bb-remediate/assessment/layer/meta-product",
+        "main",
+    )
+
+
+def test_workspace_manager_requires_a_workspace_root() -> None:
+    with pytest.raises(ValueError, match="At least one workspace"):
+        WorkspaceManager(GitClient(), make_config())
+
+
+def test_task_workspace_captures_bitbake_and_ai_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "repo"
+    build_dir = root / "build"
+    build_dir.mkdir(parents=True)
+    init_script = tmp_path / "oe-init-build-env"
+    init_script.write_text(
+        'export BBPATH="$1/conf"\nexport TASK_ENV_MARKER="ready"\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("TEST_AI_KEY", "secret-value")
+
+    workspace = Workspace.prepare(
+        root,
+        tmp_path / "state",
+        init_script=init_script,
+        build_dir=Path("build"),
+    )
+    result = workspace.run(
+        [
+            "bash",
+            "-c",
+            'printf "%s|%s|%s" "$BBPATH" "$TASK_ENV_MARKER" "$TEST_AI_KEY"',
+        ],
+        capture_output=True,
+    )
+
+    assert workspace.root == root.resolve()
+    assert workspace.build_dir == build_dir.resolve()
+    assert result.stdout == f"{build_dir}/conf|ready|secret-value"
+
+
+def test_worker_branch_is_pushed_and_fetched_for_integration(
+    tmp_path: Path,
+    repository: Path,
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+
+    worker = tmp_path / "worker"
+    subprocess.run(
+        ["git", "clone", str(remote), str(worker)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    run_git(worker, "config", "user.name", "Test User")
+    run_git(worker, "config", "user.email", "test@example.com")
+
+    manager = WorkspaceManager(
+        GitClient(),
+        make_config(repository, worker),
+    )
+    task = make_package_task()
+    workspace = manager.get_workspace(task)
+    task.feature_branch = manager.create_patch_branch(task, workspace)
+    (worker / "tracked.txt").write_text("patched\n", encoding="utf-8")
+
+    assert manager.publish_branch(task, workspace)
+    assert manager.recreate_staging_branch()
+    assert manager.collect_on_staging(task, workspace)
+    assert (repository / "tracked.txt").read_text(encoding="utf-8") == "patched\n"

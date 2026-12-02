@@ -1,91 +1,452 @@
+"""Coordinate remediation work across Git workspaces and workflow branches.
+
+The manager prepares configured repositories, assigns tasks to workspaces,
+and creates, publishes, collects, and cleans workflow branches.
+"""
+
+import hashlib
+import logging
+import re
+from pathlib import Path
+from zlib import crc32
+
 from bb_remediate import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
 from bb_remediate.workspace.git_client import GitClient
 
 
 class WorkspaceManager:
     """Manages task workspaces, branches, and staging integration.
 
-    Args:
-        git: Git operations adapter.
-        config: Workflow paths and branch settings.
+    The first configured workspace is the integration workspace. Additional
+    workspaces are assigned consistently to package tasks.
     """
 
+    _ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
+    _PATCH_BRANCH_PREFIX = "bb-remediate/patch/"
+
     def __init__(self, git: GitClient, config: WorkflowConfig) -> None:
-        """Initialize the workspace manager.
+        """Initialize the manager and prepare all configured workspaces.
 
         Args:
-            git: Git operations adapter.
-            config: Workflow configuration.
+            git: Git operations interface used to manage branches and commits.
+            config: Workflow configuration containing workspace and branch settings.
+
+        Raises:
+            ValueError: If no workspace root is configured.
+            RuntimeError: If a configured workspace cannot be prepared.
         """
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+        if not config.workspace_roots:
+            raise ValueError("At least one workspace root is required")
+        self.git = git
+        self.config = config
+        self._workspaces: dict[Path, Workspace] = {}
+        for root in config.workspace_roots:
+            resolved_root = root.resolve()
+            workspace_id = hashlib.sha256(
+                str(resolved_root).encode("utf-8")
+            ).hexdigest()[:16]
+            state_dir = config.state_dir / "workspaces" / workspace_id
+            self._workspaces[resolved_root] = Workspace.prepare(
+                resolved_root,
+                state_dir,
+                init_script=config.bitbake_init_script,
+                build_dir=config.bitbake_build_dir,
+            )
+        self.integration_workspace = config.workspace_roots[0].resolve()
+        self.integration_context = self._workspaces[self.integration_workspace]
+
+    def get_workspace(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+    ) -> Workspace:
+        """Return the prepared workspace context assigned to a task.
+
+        Args:
+            task: Package or layer remediation task to assign.
+
+        Returns:
+            The workspace context selected for the task.
+        """
+        task_roots = self.config.workspace_roots[1:] or self.config.workspace_roots
+        identity = task.name
+        root_index = crc32(identity.encode("utf-8")) % len(task_roots)
+        return self._workspaces[task_roots[root_index].resolve()]
+
+    @staticmethod
+    def workspace_root(workspace: Path | Workspace) -> Path:
+        """Get the repository root from a path or prepared task context.
+
+        Args:
+            workspace: Workspace context or repository path.
+
+        Returns:
+            The repository root path.
+        """
+        return workspace.root if isinstance(workspace, Workspace) else workspace
+
+    def ensure_clean_state(
+        self,
+        workspaces: list[Path | Workspace] | None = None,
+    ) -> bool:
+        """Check that workspaces contain no uncommitted changes.
+
+        This method never resets or removes user changes.
+
+        Args:
+            workspaces: Workspaces or repository paths to check. If omitted,
+                all configured workspace roots are checked.
+
+        Returns:
+            ``True`` if every requested workspace is clean, otherwise ``False``.
+        """
+        targets = self.config.workspace_roots if workspaces is None else workspaces
+        clean = True
+        for workspace in targets:
+            root = self.workspace_root(workspace)
+            if not self.git.is_clean(root):
+                self.logger.warning(
+                    "Workspace has uncommitted changes: %s",
+                    root,
+                )
+                clean = False
+        return clean
 
     def recreate_staging_branch(self) -> bool:
-        """Recreate staging from the main branch.
+        """Recreate the staging branch from the configured main branch.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if the staging branch was synchronized successfully.
         """
+        return self.git.synchronize_branch(
+            self.integration_workspace,
+            self.config.staging_branch,
+            self.config.main_branch,
+        )
 
-    def create_assessment_branch(self, task: PackageRemediationTask) -> str:
-        """Create a package assessment branch.
+    def commit_paths(
+        self,
+        workspace: Path,
+        paths: list[Path],
+        message: str,
+    ) -> bool:
+        """Commit selected files in a task workspace.
 
         Args:
-            task: Package task.
+            workspace: Repository path containing the files to commit.
+            paths: Repository-relative or absolute paths to include.
+            message: Commit message to use.
 
         Returns:
-            Created branch name.
+            ``True`` if the commit was created successfully.
         """
+        return self.git.commit_paths(workspace, paths, message)
 
-    def create_patch_branch(self, task: PackageRemediationTask) -> str:
-        """Create a package patch branch from main.
+    def create_assessment_branch(
+        self,
+        task: PackageRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> str:
+        """Create or resume a package assessment branch.
 
         Args:
-            task: Package task.
+            task: Package remediation task associated with the branch.
+            workspace: Optional workspace or path; defaults to the task's
+                assigned workspace.
 
         Returns:
-            Created branch name.
-        """
+            The prepared assessment branch name.
 
-    def create_layer_patch_branch(self, task: LayerRemediationTask) -> str:
-        """Create a layer revision patch branch.
+        Raises:
+            RuntimeError: If the branch cannot be prepared.
+            ValueError: If the task name has no branch-safe characters.
+        """
+        branch = self._task_branch(
+            self._ASSESSMENT_BRANCH_PREFIX,
+            task.name,
+        )
+        self._prepare_feature_branch(
+            workspace or self.get_workspace(task),
+            branch,
+        )
+        return branch
+
+    def create_layer_assessment_branch(
+        self,
+        task: LayerRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> str:
+        """Create or resume a layer assessment branch.
 
         Args:
-            task: Layer task.
+            task: Layer remediation task associated with the branch.
+            workspace: Optional workspace or path; defaults to the task's
+                assigned workspace.
 
         Returns:
-            Created branch name.
+            The prepared assessment branch name.
+
+        Raises:
+            RuntimeError: If the branch cannot be prepared.
+            ValueError: If the task name has no branch-safe characters.
         """
+        branch = self._task_branch(
+            f"{self._ASSESSMENT_BRANCH_PREFIX}layer/",
+            task.name,
+        )
+        self._prepare_feature_branch(
+            workspace or self.get_workspace(task),
+            branch,
+        )
+        return branch
+
+    def create_patch_branch(
+        self,
+        task: PackageRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> str:
+        """Create or resume a package patch branch from main.
+
+        Args:
+            task: Package remediation task associated with the branch.
+            workspace: Optional workspace or path; defaults to the task's
+                assigned workspace.
+
+        Returns:
+            The prepared patch branch name.
+
+        Raises:
+            RuntimeError: If the branch cannot be prepared.
+            ValueError: If the task name has no branch-safe characters.
+        """
+        branch = self._task_branch(self._PATCH_BRANCH_PREFIX, task.name)
+        self._prepare_feature_branch(
+            workspace or self.get_workspace(task),
+            branch,
+        )
+        return branch
+
+    def create_layer_patch_branch(
+        self,
+        task: LayerRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> str:
+        """Create or resume a layer patch branch from main.
+
+        Args:
+            task: Layer remediation task associated with the branch.
+            workspace: Optional workspace or path; defaults to the task's
+                assigned workspace.
+
+        Returns:
+            The prepared patch branch name.
+
+        Raises:
+            RuntimeError: If the branch cannot be prepared.
+            ValueError: If the task name has no branch-safe characters.
+        """
+        branch = self._task_branch(
+            f"{self._PATCH_BRANCH_PREFIX}layer/",
+            task.name,
+        )
+        self._prepare_feature_branch(
+            workspace or self.get_workspace(task),
+            branch,
+        )
+        return branch
 
     def list_pending_patch_branches(self) -> list[str]:
-        """List patch branches pending in the staging queue.
+        """List patch branches not yet merged into the main branch.
 
         Returns:
-            Pending branch names.
+            Unmerged patch branch names from the integration workspace.
         """
+        workspace = self.integration_workspace
+        branches = self.git.list_branches(workspace, self._PATCH_BRANCH_PREFIX)
+        return [
+            branch
+            for branch in branches
+            if not self.git.is_merged(workspace, branch, self.config.main_branch)
+        ]
 
-    def collect_on_staging(self, task: PackageRemediationTask) -> bool:
-        """Collect a package task on staging.
+    def collect_on_staging(
+        self,
+        task: PackageRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> bool:
+        """Cherry-pick a package task branch into staging.
 
         Args:
-            task: Completed package task.
+            task: Package remediation task whose patch branch is collected.
+            workspace: Optional source workspace or path; defaults to the
+                task's assigned workspace.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
-        """
+            ``True`` if the branch was already collected or cherry-picked.
 
-    def collect_layer_on_staging(self, task: LayerRemediationTask) -> bool:
-        """Collect a layer task on staging.
+        Raises:
+            ValueError: If the task name has no branch-safe characters.
+        """
+        branch = self._task_branch(self._PATCH_BRANCH_PREFIX, task.name)
+        return self._collect_on_staging(
+            branch,
+            workspace or self.get_workspace(task),
+        )
+
+    def collect_layer_on_staging(
+        self,
+        task: LayerRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> bool:
+        """Cherry-pick a layer task branch into staging.
 
         Args:
-            task: Completed layer task.
+            task: Layer remediation task whose patch branch is collected.
+            workspace: Optional source workspace or path; defaults to the
+                task's assigned workspace.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if the branch was already collected or cherry-picked.
+
+        Raises:
+            ValueError: If the task name has no branch-safe characters.
         """
+        branch = self._task_branch(
+            f"{self._PATCH_BRANCH_PREFIX}layer/",
+            task.name,
+        )
+        return self._collect_on_staging(
+            branch,
+            workspace or self.get_workspace(task),
+        )
 
     def cleanup_completed_branches(self) -> bool:
-        """Clean up completed task branches and workspaces.
+        """Delete assessment and patch branches already merged into main.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if all completed branches were handled successfully.
         """
+        prefixes = (self._ASSESSMENT_BRANCH_PREFIX, self._PATCH_BRANCH_PREFIX)
+        branches_by_workspace: dict[Path, set[str]] = {}
+        completed: set[str] = set()
+
+        for workspace in self.config.workspace_roots:
+            branches = {
+                branch
+                for prefix in prefixes
+                for branch in self.git.list_branches(workspace, prefix)
+            }
+            merged = {
+                branch
+                for branch in branches
+                if self.git.is_merged(workspace, branch, self.config.main_branch)
+            }
+            branches_by_workspace[workspace] = merged
+            completed.update(merged)
+
+        for workspace, branches in branches_by_workspace.items():
+            if self.git.current_branch(
+                workspace
+            ) in branches and not self.git.checkout_branch(
+                workspace, self.config.main_branch
+            ):
+                return False
+
+        succeeded = True
+        for workspace, branches in branches_by_workspace.items():
+            for branch in sorted(branches):
+                if branch in self.git.list_branches(workspace, branch):
+                    succeeded = self.git.delete_branch(workspace, branch) and succeeded
+
+        if completed and not succeeded:
+            self.logger.warning(
+                "One or more completed workflow branches could not be deleted"
+            )
+        return succeeded
+
+    def _prepare_feature_branch(
+        self,
+        workspace: Path | Workspace,
+        branch: str,
+    ) -> None:
+        workspace = self.workspace_root(workspace)
+        branches = self.git.list_branches(workspace, branch)
+        if branch in branches:
+            succeeded = self.git.checkout_branch(workspace, branch)
+        else:
+            succeeded = self.git.create_branch(
+                workspace,
+                branch,
+                self.config.main_branch,
+            )
+        if not succeeded:
+            raise RuntimeError(f"Unable to prepare branch {branch} in {workspace}")
+
+    def publish_branch(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+        workspace: Path | Workspace,
+        branch: str | None = None,
+    ) -> bool:
+        """Commit task changes and publish its feature branch to origin.
+
+        Args:
+            task: Remediation task to publish.
+            workspace: Source workspace containing the task changes.
+            branch: Optional explicit branch name. Defaults to the task's
+                prepared feature branch.
+
+        Returns:
+            ``True`` if the changes were committed and pushed successfully.
+        """
+        branch = branch or task.feature_branch
+        if branch is None:
+            self.logger.error("No feature branch prepared for %s", task.name)
+            return False
+        source = self.workspace_root(workspace)
+        if self.git.current_branch(source) != branch:
+            self.logger.error(
+                "Task %s is not on its prepared branch %s", task.name, branch
+            )
+            return False
+        if not self.git.commit_all(source, f"Remediate {task.name}"):
+            self.logger.error("Unable to commit task changes for %s", task.name)
+            return False
+        if not self.git.push_branch(source, branch):
+            self.logger.error("Unable to push task branch %s", branch)
+            return False
+        return True
+
+    def _collect_on_staging(
+        self,
+        branch: str,
+        source_workspace: Path | Workspace,
+    ) -> bool:
+        source_root = self.workspace_root(source_workspace)
+        target = self.integration_workspace
+        if not self.git.is_clean(target):
+            self.logger.warning(
+                "Cannot collect %s into dirty staging workspace %s",
+                branch,
+                target,
+            )
+            return False
+
+        if not self.git.checkout_branch(target, self.config.staging_branch):
+            return False
+        if source_root != target and not self.git.fetch_branch(target, branch):
+            self.logger.error("Unable to fetch task branch %s from origin", branch)
+            return False
+        reference = f"origin/{branch}" if source_root != target else branch
+        if self.git.is_merged(target, reference, self.config.staging_branch):
+            return True
+        return self.git.cherry_pick(target, reference)
+
+    @staticmethod
+    def _task_branch(prefix: str, identifier: str) -> str:
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "-", identifier).strip("-._")
+        if not slug:
+            raise ValueError("Task identifier must contain a branch-safe character")
+        return f"{prefix}{slug}"

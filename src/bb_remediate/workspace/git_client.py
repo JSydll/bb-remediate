@@ -1,63 +1,385 @@
+"""Provide Git operations for remediation workspace repositories.
+
+This module contains a small Git adapter used to create branches, commit
+changes, synchronize staging, and inspect repository state in selected
+workspaces.
+"""
+
+import logging
+import subprocess
 from pathlib import Path
 
 
 class GitClient:
-    """Adapter for Git operations in selected workspaces."""
+    """Execute Git operations in selected workspace repositories.
+
+    Methods use the Git command line and return success status where practical,
+    while surfacing unavailable references and invalid workspace state as
+    exceptions.
+    """
+
+    def __init__(self) -> None:
+        """Initialize the Git operations adapter and its instance logger."""
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+
+    def _run(
+        self,
+        workspace: Path,
+        *args: str,
+        log_failure: bool = True,
+    ) -> subprocess.CompletedProcess[str]:
+        result = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if result.returncode != 0 and log_failure:
+            self.logger.warning(
+                "Git command failed in %s (git %s): %s",
+                workspace,
+                " ".join(args),
+                result.stderr.strip(),
+            )
+        return result
+
+    def _succeeded(self, workspace: Path, args: tuple[str, ...]) -> bool:
+        return self._run(workspace, *args).returncode == 0
+
+    def _has_only_paths(self, workspace: Path, paths: list[Path]) -> bool:
+        result = self._run(
+            workspace,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            "-z",
+        )
+        if result.returncode != 0:
+            return False
+        expected = {str(path) for path in paths}
+        changed = {entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3}
+        return changed <= expected
 
     def current_branch(self, workspace: Path) -> str:
         """Get the checked-out branch.
 
         Args:
-            workspace: Repository workspace.
+            workspace: Repository path to inspect.
 
         Returns:
-            Branch name.
+            The name of the currently checked-out branch.
+
+        Raises:
+            RuntimeError: If the workspace is not on a named branch or Git
+                cannot determine the current branch.
         """
+        result = self._run(workspace, "branch", "--show-current")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to read branch in {workspace}: {result.stderr.strip()}"
+            )
+
+        branch = result.stdout.strip()
+        if not branch:
+            raise RuntimeError(f"Workspace {workspace} is in detached HEAD state")
+        return branch
+
+    def is_clean(self, workspace: Path) -> bool:
+        """Return whether the worktree and index have no changes.
+
+        Args:
+            workspace: Repository path to inspect.
+
+        Returns:
+            ``True`` if the worktree and index are unchanged.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace.
+        """
+        result = self._run(workspace, "status", "--porcelain", "--untracked-files=all")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to inspect workspace {workspace}: {result.stderr.strip()}"
+            )
+        return not result.stdout.strip()
 
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
-        """Create a branch from a base reference.
+        """Create and check out a branch from a base reference.
 
         Args:
-            workspace: Repository workspace.
-            branch: New branch name.
-            base: Starting reference.
+            workspace: Repository path in which to create the branch.
+            branch: Name of the branch to create and check out.
+            base: Existing branch or reference from which to create it.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if the branch was created successfully.
         """
+        if not self.is_clean(workspace):
+            self.logger.warning(
+                "Cannot create branch %s in dirty workspace %s",
+                branch,
+                workspace,
+            )
+            return False
+        return self._succeeded(
+            workspace,
+            ("switch", "--create", branch, base),
+        )
+
+    def checkout_branch(self, workspace: Path, branch: str) -> bool:
+        """Check out an existing branch without discarding local changes.
+
+        Args:
+            workspace: Repository path in which to switch branches.
+            branch: Name of the existing branch to check out.
+
+        Returns:
+            ``True`` if the branch was checked out successfully.
+        """
+        if not self.is_clean(workspace):
+            self.logger.warning(
+                "Cannot check out branch %s in dirty workspace %s",
+                branch,
+                workspace,
+            )
+            return False
+        return self._succeeded(workspace, ("switch", branch))
 
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
-        """Cherry-pick a commit.
+        """Cherry-pick a commit or reference into the current branch.
 
         Args:
-            workspace: Repository workspace.
-            commit: Commit identifier.
+            workspace: Repository path in which to perform the cherry-pick.
+            commit: Commit hash or reference to cherry-pick.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if the cherry-pick succeeded.
         """
+        if not self.is_clean(workspace):
+            self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
+            return False
+        return self._succeeded(workspace, ("cherry-pick", commit))
+
+    def commit_paths(
+        self,
+        workspace: Path,
+        paths: list[Path],
+        message: str,
+    ) -> bool:
+        """Commit selected paths while leaving unrelated changes untouched.
+
+        Args:
+            workspace: Repository path containing the changes.
+            paths: Repository-relative or absolute paths to commit.
+            message: Commit message to use.
+
+        Returns:
+            ``True`` if the commit was created or no selected staged changes
+            remained.
+        """
+        has_unrelated_changes = not self.is_clean(
+            workspace
+        ) and not self._has_only_paths(workspace, paths)
+        if not paths or has_unrelated_changes:
+            self.logger.warning(
+                "Cannot commit selected paths in dirty workspace %s",
+                workspace,
+            )
+            return False
+
+        add_result = self._run(
+            workspace,
+            "add",
+            "--",
+            *(str(path) for path in paths),
+        )
+        if add_result.returncode != 0:
+            return False
+
+        staged = self._run(
+            workspace,
+            "diff",
+            "--cached",
+            "--quiet",
+            log_failure=False,
+        )
+        if staged.returncode == 0:
+            return True
+        if staged.returncode != 1:
+            self.logger.warning(
+                "Unable to inspect staged changes in %s: %s",
+                workspace,
+                staged.stderr.strip(),
+            )
+            return False
+        return self._succeeded(workspace, ("commit", "-m", message))
+
+    def commit_all(self, workspace: Path, message: str) -> bool:
+        """Commit all task changes, preserving a clean workspace as a no-op.
+
+        Args:
+            workspace: Repository path containing the changes.
+            message: Commit message to use.
+
+        Returns:
+            ``True`` if the commit succeeded or no changes required committing.
+        """
+        if self.is_clean(workspace):
+            return True
+        if self._run(workspace, "add", "--all").returncode != 0:
+            return False
+        staged = self._run(workspace, "diff", "--cached", "--quiet", log_failure=False)
+        if staged.returncode == 0:
+            return True
+        if staged.returncode != 1:
+            self.logger.warning(
+                "Unable to inspect staged changes in %s: %s",
+                workspace,
+                staged.stderr.strip(),
+            )
+            return False
+        return self._succeeded(workspace, ("commit", "-m", message))
+
+    def push_branch(self, workspace: Path, branch: str) -> bool:
+        """Push a local branch to the matching branch on ``origin``.
+
+        Args:
+            workspace: Repository path containing the local branch.
+            branch: Local branch name to push.
+
+        Returns:
+            ``True`` if the branch was pushed successfully.
+        """
+        return self._succeeded(
+            workspace,
+            ("push", "origin", f"{branch}:refs/heads/{branch}"),
+        )
+
+    def fetch_branch(self, workspace: Path, branch: str) -> bool:
+        """Fetch one remote branch into its ``origin/<branch>`` tracking ref.
+
+        Args:
+            workspace: Repository path in which to fetch the branch.
+            branch: Remote branch name to fetch.
+
+        Returns:
+            ``True`` if the fetch succeeded.
+        """
+        return self._succeeded(
+            workspace,
+            (
+                "fetch",
+                "origin",
+                f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+            ),
+        )
 
     def list_branches(self, workspace: Path, prefix: str) -> list[str]:
-        """List branches matching a prefix.
+        """List local branches matching a prefix.
 
         Args:
-            workspace: Repository workspace.
-            prefix: Branch-name prefix.
+            workspace: Repository path to inspect.
+            prefix: Prefix that branch names must match.
 
         Returns:
-            Matching branch names.
-        """
+            Matching local branch names.
 
-    def synchronize_branch(
-        self, workspace: Path, branch: str, upstream: str
-    ) -> bool:
-        """Synchronize a branch with its upstream.
+        Raises:
+            RuntimeError: If Git cannot list the branches.
+        """
+        result = self._run(
+            workspace,
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads",
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to list branches in {workspace}: {result.stderr.strip()}"
+            )
+        return [
+            branch for branch in result.stdout.splitlines() if branch.startswith(prefix)
+        ]
+
+    def is_merged(self, workspace: Path, branch: str, base: str) -> bool:
+        """Return whether ``branch`` is an ancestor of ``base``.
 
         Args:
-            workspace: Repository workspace.
-            branch: Workflow branch.
-            upstream: Upstream reference.
+            workspace: Repository path containing both references.
+            branch: Reference expected to be the ancestor.
+            base: Reference expected to contain ``branch`` in its history.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            ``True`` if ``branch`` is merged into ``base``.
+
+        Raises:
+            RuntimeError: If a reference is unavailable or Git cannot compare
+                the references.
         """
+        for reference in (branch, base):
+            result = self._run(
+                workspace,
+                "rev-parse",
+                "--verify",
+                f"{reference}^{{commit}}",
+            )
+            if result.returncode != 0:
+                raise RuntimeError(
+                    f"Git reference {reference} is unavailable in {workspace}"
+                )
+
+        result = self._run(
+            workspace,
+            "merge-base",
+            "--is-ancestor",
+            branch,
+            base,
+            log_failure=False,
+        )
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise RuntimeError(
+            f"Unable to compare {branch} with {base} in {workspace}: "
+            f"{result.stderr.strip()}"
+        )
+
+    def delete_branch(self, workspace: Path, branch: str) -> bool:
+        """Delete a branch only when Git considers it safely merged.
+
+        Args:
+            workspace: Repository path containing the branch.
+            branch: Local branch name to delete.
+
+        Returns:
+            ``True`` if the branch was deleted successfully.
+        """
+        return self._succeeded(workspace, ("branch", "--delete", branch))
+
+    def synchronize_branch(self, workspace: Path, branch: str, upstream: str) -> bool:
+        """Recreate a branch at its upstream reference.
+
+        The worktree must be clean. Existing commits on ``branch`` are
+        intentionally discarded; this is used to reconstruct staging.
+
+        Args:
+            workspace: Repository path in which to recreate the branch.
+            branch: Name of the branch to recreate.
+            upstream: Branch or reference at which to start the recreated branch.
+
+        Returns:
+            ``True`` if the branch was synchronized successfully.
+        """
+        if not self.is_clean(workspace):
+            self.logger.warning(
+                "Cannot synchronize branch %s in dirty workspace %s",
+                branch,
+                workspace,
+            )
+            return False
+        return self._succeeded(
+            workspace,
+            ("switch", "--force-create", branch, upstream),
+        )
