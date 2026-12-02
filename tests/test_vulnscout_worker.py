@@ -59,9 +59,7 @@ def test_prepare_provisions_private_config_and_run_scoped_worker(
         calls.append(command)
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
-    )
+    monkeypatch.setattr("bb_remediate.adapters.vulnscout.worker.subprocess.run", run)
     runner = VulnScoutWorker(make_config(tmp_path))
     runner.prepare()
     result = runner.execute(
@@ -117,9 +115,7 @@ def test_prepare_requires_the_matching_custom_image(
             command, 1, stdout="", stderr="image not found"
         )
 
-    monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
-    )
+    monkeypatch.setattr("bb_remediate.adapters.vulnscout.worker.subprocess.run", run)
     with pytest.raises(RuntimeError, match="make vulnscout-image"):
         VulnScoutWorker(make_config(tmp_path)).prepare()
 
@@ -158,9 +154,7 @@ def test_runner_rejects_concurrent_access_to_persistent_cache(
             second.execute(["--version"])
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(
-        "bb_remediate.adapters.vulnscout.worker.subprocess.run", run
-    )
+    monkeypatch.setattr("bb_remediate.adapters.vulnscout.worker.subprocess.run", run)
     with pytest.raises(RuntimeError, match="already in use"):
         first.execute(["--version"])
 
