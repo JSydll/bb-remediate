@@ -1,5 +1,6 @@
 import json
 import logging
+from importlib.resources import files
 
 from bb_remediate import (
     LayerRemediationTask,
@@ -19,6 +20,11 @@ from bb_remediate.patching.patch_scheduler import (
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 from bb_remediate.workspace_manager import WorkspaceManager
+
+_PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.package_assessment.pr_msg"
+_LAYER_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.layer_assessment.pr_msg"
+_PACKAGE_PATCH_PR_BODY_TEMPLATE = "remediator.package_patch.pr_msg"
+_LAYER_PATCH_PR_BODY_TEMPLATE = "remediator.layer_patch.pr_msg"
 
 
 class Remediator:
@@ -77,8 +83,14 @@ class Remediator:
             return False
         vulnerability_ids = sorted(task.records)
         title = f"Assessment proposal for {task.name}"
-        body = f"Assessment results for every finding in {task.name}:\n\n" + "\n".join(
-            f"- {identifier}" for identifier in vulnerability_ids
+        body = self._render_template(
+            _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE,
+            {
+                "task_name": task.name,
+                "finding_ids": "\n".join(
+                    f"- {identifier}" for identifier in vulnerability_ids
+                ),
+            },
         )
         if not self.pr_backend.create_pull_request(
             root,
@@ -122,13 +134,16 @@ class Remediator:
         if not self.workspace_manager.publish_branch(task, workspace, branch):
             return False
         title = f"Layer assessment proposal for {task.name}"
-        body = (
-            f"Layer revision assessment for {task.name}:\n\n"
-            f"- Current revision: {record.current_revision}\n"
-            f"- Recommended revision: {record.recommended_revision}\n"
-            f"- Rationale: {record.rationale}\n"
-            f"- Side effects: {record.side_effects}\n"
-            f"- Findings: {', '.join(sorted(record.affected_vulnerabilities))}"
+        body = self._render_template(
+            _LAYER_ASSESSMENT_PR_BODY_TEMPLATE,
+            {
+                "task_name": task.name,
+                "current_revision": record.current_revision,
+                "recommended_revision": record.recommended_revision,
+                "rationale": record.rationale,
+                "side_effects": record.side_effects,
+                "finding_ids": ", ".join(sorted(record.affected_vulnerabilities)),
+            },
         )
         if not self.pr_backend.create_pull_request(
             root,
@@ -272,17 +287,26 @@ class Remediator:
         def package_description(task: PackageRemediationTask) -> tuple[str, str]:
             identifiers = sorted(task.records)
             title = f"Patch proposal for {task.name}"
-            body = f"Patch proposal for {task.name} addressing:\n\n" + "\n".join(
-                f"- {identifier}" for identifier in identifiers
+            body = self._render_template(
+                _PACKAGE_PATCH_PR_BODY_TEMPLATE,
+                {
+                    "task_name": task.name,
+                    "finding_ids": "\n".join(
+                        f"- {identifier}" for identifier in identifiers
+                    ),
+                },
             )
             return title, body
 
         def layer_description(task: LayerRemediationTask) -> tuple[str, str]:
             title = f"Layer revision proposal for {task.name}"
             packages = sorted(package.recipe for package in task.packages)
-            body = (
-                f"Layer revision proposal for {task.name} affecting:\n\n"
-                + "\n".join(f"- {recipe}" for recipe in packages)
+            body = self._render_template(
+                _LAYER_PATCH_PR_BODY_TEMPLATE,
+                {
+                    "task_name": task.name,
+                    "recipes": "\n".join(f"- {recipe}" for recipe in packages),
+                },
             )
             return title, body
 
@@ -304,6 +328,25 @@ class Remediator:
             self.logger.error("Unable to open patch pull request for %s", task.name)
             return False
         return True
+
+    def _render_template(self, template_name: str, values: dict[str, str]) -> str:
+        if self.config.templates_dir is not None:
+            template_path = self.config.templates_dir / template_name
+            if template_path.is_file():
+                template = template_path.read_text(encoding="utf-8")
+            else:
+                template = self._read_bundled_template(template_name)
+        else:
+            template = self._read_bundled_template(template_name)
+        return template.format_map(values).rstrip("\n")
+
+    @staticmethod
+    def _read_bundled_template(template_name: str) -> str:
+        return (
+            files("bb_remediate")
+            .joinpath("templates", template_name)
+            .read_text(encoding="utf-8")
+        )
 
     def _patch_tasks(self, tasks: list[PatchTask]) -> bool:
         """Patch tasks concurrently and pass results to the staging workflow."""

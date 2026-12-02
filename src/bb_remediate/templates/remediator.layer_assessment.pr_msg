@@ -1,0 +1,7 @@
+Layer revision assessment for {task_name}:
+
+- Current revision: {current_revision}
+- Recommended revision: {recommended_revision}
+- Rationale: {rationale}
+- Side effects: {side_effects}
+- Findings: {finding_ids}

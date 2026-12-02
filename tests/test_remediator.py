@@ -3,6 +3,7 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from bb_remediate import (
+    LayerPackageVersion,
     LayerRemediationRecord,
     LayerRemediationTask,
     PackageRemediationTask,
@@ -218,6 +219,10 @@ def test_assess_creates_review_pr_for_every_assessment_result(
         "bb-remediate/assessment/package-a",
         "main",
     )
+    assert args[4] == (
+        "Assessment results for every finding in package-a:\n\n"
+        "- CVE-affected\n- CVE-ignored\n- CVE-pending"
+    )
     assert "CVE-affected" in args[4]
     assert "CVE-ignored" in args[4]
     assert "CVE-pending" in args[4]
@@ -242,6 +247,13 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
         task_factory,
     ) = make_remediator(tmp_path, tasks=[package_task])
     task_factory.create_layer_tasks.return_value = [layer_task]
+    template_dir = tmp_path / "custom-templates"
+    template_dir.mkdir()
+    (template_dir / "remediator.package_assessment.pr_msg").write_text(
+        "Custom package assessment for {task_name}: {finding_ids}",
+        encoding="utf-8",
+    )
+    remediator.config.templates_dir = template_dir
     workspace_manager.create_layer_assessment_branch.side_effect = (
         lambda _task, _workspace: (
             events.append("branch-layer")
@@ -290,6 +302,22 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     workspace_manager.workspace_for_task.assert_not_called()
     assert {call.args[0] for call in pr_backend.create_pull_request.call_args_list} == {
         tmp_path
+    }
+    assert {
+        call.args[3]: call.args[4]
+        for call in pr_backend.create_pull_request.call_args_list
+    } == {
+        "Layer assessment proposal for meta-product": (
+            "Layer revision assessment for meta-product:\n\n"
+            "- Current revision: old\n"
+            "- Recommended revision: new\n"
+            "- Rationale: Provides the required fixes\n"
+            "- Side effects: No known side effects\n"
+            "- Findings: CVE-package-a"
+        ),
+        "Assessment proposal for package-a": (
+            "Custom package assessment for package-a: - CVE-package-a"
+        ),
     }
     assert events == [
         "assess-packages",
@@ -391,6 +419,24 @@ def test_patch_applies_layer_revisions_before_package_changes(
         task_factory,
     ) = make_remediator(tmp_path, tasks=[package_task])
     task_factory.create_layer_tasks.return_value = [layer_task]
+    layer_task.packages = [
+        LayerPackageVersion(
+            recipe="package-a",
+            current_version="1.0",
+            first_fixed_versions={},
+        )
+    ]
+    template_dir = tmp_path / "custom-templates"
+    template_dir.mkdir()
+    (template_dir / "remediator.package_patch.pr_msg").write_text(
+        "Custom package patch for {task_name}: {finding_ids}",
+        encoding="utf-8",
+    )
+    (template_dir / "remediator.layer_patch.pr_msg").write_text(
+        "Custom layer patch for {task_name}: {recipes}",
+        encoding="utf-8",
+    )
+    remediator.config.templates_dir = template_dir
     workspace_manager.create_layer_patch_branch.side_effect = lambda _task, _workspace: (
         events.append("branch-layer") or "bb-remediate/patch/layer/meta-product"
     )
@@ -444,6 +490,17 @@ def test_patch_applies_layer_revisions_before_package_changes(
     ]
     assert layer_task.feature_branch == "bb-remediate/patch/layer/meta-product"
     assert package_task.feature_branch == "bb-remediate/patch/package-a"
+    assert {
+        call.args[3]: call.args[4]
+        for call in pr_backend.create_pull_request.call_args_list
+    } == {
+        "Layer revision proposal for meta-product": (
+            "Custom layer patch for meta-product: - package-a"
+        ),
+        "Patch proposal for package-a": (
+            "Custom package patch for package-a: - CVE-package-a"
+        ),
+    }
     assessment_engine.assess_layers.assert_not_called()
 
 

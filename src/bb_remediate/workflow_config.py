@@ -44,9 +44,9 @@ class WorkflowConfig:
         product_name: Product identity used by external assessment tools.
         product_variant: Product revision identity used by external assessment tools.
         state_dir: Persistent workflow state directory.
-        templates_dir: Optional directory containing workflow prompt and
-            commit-message templates. When omitted, templates bundled with the
-            package are used.
+        templates_dir: Optional directory containing workflow prompts,
+            commit-message, and pull-request-body templates. When omitted,
+            templates bundled with the package are used.
         ai: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
         bitbake_init_script: Optional Yocto environment setup script. When set,
