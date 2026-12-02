@@ -3,7 +3,12 @@ from threading import Barrier, Lock
 
 import pytest
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
+from bb_remediate import (
+    LayerRemediationRecord,
+    LayerRemediationTask,
+    PackageRemediationTask,
+    RemediationRecord,
+)
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -22,7 +27,7 @@ def make_config(tmp_path: Path, *, max_workers: int) -> WorkflowConfig:
 def make_task(recipe: str) -> PackageRemediationTask:
     record = make_record("CVE-2024-1000", None, recipe=recipe)
     return PackageRemediationTask(
-        recipe=recipe,
+        name=recipe,
         layer="meta-product",
         current_version="1.0",
         records={record.vulnerability_id: record},
@@ -60,7 +65,7 @@ def test_assess_packages_runs_separate_tasks_concurrently(tmp_path: Path) -> Non
         def assess(self, task: PackageRemediationTask) -> bool:
             barrier.wait(timeout=2)
             with lock:
-                completed.append(task.recipe)
+                completed.append(task.name)
             return True
 
     engine = AssessmentEngine(ConcurrentAgent(), make_config(tmp_path, max_workers=2))
@@ -88,7 +93,7 @@ def test_assess_packages_skips_fully_assessed_recreated_task(
 
     record = make_record("CVE-2024-1000", "not_affected")
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={record.vulnerability_id: record},
@@ -105,7 +110,7 @@ def test_assess_packages_only_submits_unassessed_findings(
     assessed = make_record("CVE-2024-1000", "under_investigation")
     pending = make_record("CVE-2024-2000", None)
     task = PackageRemediationTask(
-        recipe="package-a",
+        name="package-a",
         layer="meta-product",
         current_version="1.0",
         records={
@@ -138,3 +143,69 @@ def test_assessment_engine_requires_positive_worker_limit(
 
     with pytest.raises(ValueError, match="positive integer"):
         AssessmentEngine(Agent(), make_config(tmp_path, max_workers=0))
+
+
+def test_persist_package_records_writes_json_in_external_branch_workspace(
+    tmp_path: Path,
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    task.records["CVE-2024-2000"] = make_record(
+        "CVE-2024-2000",
+        "not_affected",
+    )
+
+    class Agent:
+        def assess(self, _task: PackageRemediationTask) -> bool:
+            return True
+
+    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+
+    paths = engine.persist_package_records(task, workspace)
+
+    assert paths == [
+        Path("remediation-records/package-a-CVE-2024-1000.json"),
+        Path("remediation-records/package-a-CVE-2024-2000.json"),
+    ]
+    assert paths is not None
+    records = [(workspace / path).read_text(encoding="utf-8") for path in paths]
+    assert '"assessment_status": null' in records[0]
+    assert '"assessment_status": "not_affected"' in records[1]
+    assert (
+        '"source_path": "remediation-records/package-a-CVE-2024-1000.json"'
+        in records[0]
+    )
+    assert task.records["CVE-2024-1000"].source_path == paths[0]
+
+
+def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = LayerRemediationTask(
+        name="meta-product",
+        packages=[],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-product",
+            current_revision="old",
+            recommended_revision="new",
+            rationale="Provides fixes",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2024-1000"],
+        ),
+    )
+
+    class Agent:
+        def assess(self, _task: PackageRemediationTask) -> bool:
+            return True
+
+    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+
+    paths = engine.persist_layer_record(task, workspace)
+
+    assert paths == [Path("remediation-records/layer-meta-product.json")]
+    assert paths is not None
+    content = (workspace / paths[0]).read_text(encoding="utf-8")
+    assert '"recommended_revision": "new"' in content
+    assert task.remediation_record is not None
+    assert task.remediation_record.source_path == paths[0]
