@@ -24,8 +24,8 @@ class Bitbake:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        result = workspace.run(["bitbake", image_name])
-        return result.returncode == 0
+        rc = workspace.run(["bitbake", image_name])
+        return rc.returncode == 0
 
     def run_ptests(self, workspace: Workspace, image_name: str) -> bool:
         """Run the ptest suite configured for a test image.
@@ -37,5 +37,5 @@ class Bitbake:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        result = workspace.run(["bitbake", image_name, "-c", "testimage"])
-        return result.returncode == 0
+        rc = workspace.run(["bitbake", image_name, "-c", "testimage"])
+        return rc.returncode == 0

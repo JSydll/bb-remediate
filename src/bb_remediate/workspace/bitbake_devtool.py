@@ -24,7 +24,8 @@ class BitbakeDevtool:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        return workspace.run(["devtool", "build", recipe]).returncode == 0
+        rc = workspace.run(["devtool", "build", recipe])
+        return rc.returncode == 0
 
     def modify(self, workspace: Workspace, recipe: str) -> bool:
         """Prepare a recipe for source changes.
@@ -36,7 +37,8 @@ class BitbakeDevtool:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        return workspace.run(["devtool", "modify", recipe]).returncode == 0
+        rc = workspace.run(["devtool", "modify", recipe])
+        return rc.returncode == 0
 
     def finish(self, workspace: Workspace, recipe: str) -> bool:
         """Apply source changes to layer metadata.
@@ -48,4 +50,5 @@ class BitbakeDevtool:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        return workspace.run(["devtool", "finish", recipe]).returncode == 0
+        rc = workspace.run(["devtool", "finish", recipe])
+        return rc.returncode == 0

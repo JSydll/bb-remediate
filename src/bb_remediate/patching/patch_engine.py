@@ -79,23 +79,26 @@ class PatchEngine:
             }
             if not records:
                 continue
-            strategy_task = PackageRemediationTask(
+
+            task_strategy_filtered = PackageRemediationTask(
                 name=task.name,
                 layer=task.layer,
                 current_version=task.current_version,
                 records=records,
                 feature_branch=task.feature_branch,
             )
+            
             patcher = (
                 self.upstream_patcher if strategy == "upstream" else self.code_patcher
             )
-            if not patcher.patch(strategy_task, workspace):
+            if not patcher.patch(task_strategy_filtered, workspace):
                 self.logger.error(
                     "%s patching failed for %s",
                     strategy,
                     task.name,
                 )
                 return False
+            
         return True
 
     def patch_layer(
