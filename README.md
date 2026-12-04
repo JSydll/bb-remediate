@@ -1,16 +1,18 @@
 # bb_remediate
 
+⚠️ UNRELEASED - WORK IN PROGRESS ⚠️
+
+---
+
 A workflow-as-code implementation for automated vulnerability remediation in
 bitbake-based embedded Linux projects.
 
-> 💡Making cyber resilience as easy as possible.
+> 💡Goal: Making cyber resilience as easy as possible.
 
 `bb_remediate` connects established vulnerability and Yocto tools to a
 human-reviewed remediation workflow for BitBake-based embedded Linux projects.
 It aims to keep deterministic workflow operations in ordinary Python and uses
 agents only for context-dependent assessment and patching.
-
-TODO: ADD DIAGRAM HERE
 
 The workflow does not replace product-specific integration or system tests.
 
@@ -21,6 +23,8 @@ In a nutshell, `bb_remediate`
 - runs the assessment and patching tools,
 - maintains an integration branch close to the current main branch, and
 - opens pull request for human review of remediation and patch proposals.
+
+![Workflow overview](docs/img/bb-remediate_flow.jpg)
 
 The workflow is split into two stages: the **assessment** stage puts the 
 generic findings from an SBOM into the context of the specific product and 
@@ -48,6 +52,16 @@ Most notably, `bb_remediate` leverages
   process the SBOM, determine applicability and risk of individual CVEs and propose a remediation strategy.
 - [Yocto Security Tools](https://github.com/Ericsson/yocto-security-tools) in the **patching stage**: 
   scan for upstream patches, apply them to the Yocto metadata and smoketest the result (using devtool).
+- [Bitbake's devtool](https://docs.yoctoproject.org/dev/dev-manual/devtool.html) for all operations that affect the code base / metadata.
+
+## Prerequisites and dependencies
+
+Besides the obvious Yocto build environment and the above mentioned tools, `bb_remediate` requires
+
+- `python3` (>= 3.10)
+- `git`
+- `docker`
+- an OpenAI compatible LLM endpoint for AI assistance
 
 ## Usage
 
@@ -64,15 +78,19 @@ configuration.
 
 ## WORK IN PROGRESS
 
-- Actual integration testing with a real project!
 - SBOM import and remediation task creation
   - Identifying pending and accepted remediation records
-- Revision patcher implementation
-  - Checkout https://docs.yoctoproject.org/dev//ref-manual/release-process.html#stable-point-release-upgrades and https://docs.yoctoproject.org/dev/dev-manual/upgrading-recipes.html for existing upstream tooling!
-- Code patcher extension: Letting it run ptest
-- Check if PatcherBase still needed
+- Revision patcher design and implementation
+  - First idea:
+    1) Per-recipe: Cherry-pick upstream commits for version bumpups
+    2) Per-layer: Bumpup layer revision to stable point (if available and strategy allowed)
+    3) Per-recipe: Use devtool upgrade to create a source revision bumpup
+- Selection of patch strategies (e.g. skipping layer/recipe upgrades)
 - PR backends for GitHub, GitLab, ADO, ...
-- Patch strategy definition (e.g. skipping layer/recipe upgrades)
+- Check if PatcherBase still needed
+- Code patcher extension: Letting it run ptest
+- Actual integration testing with a real project!
+- Logging for external tool calls, following the bitbake conventions
 - Schema validation for WorkflowConfig
 - Cleanup and refactoring
 
