@@ -1,0 +1,135 @@
+"""GitHub pull-request operations backed by the GitHub CLI."""
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+
+class GitHubBackend:
+    """Create and inspect pull requests using an authenticated ``gh`` CLI."""
+
+    def _execute(self, workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        try:
+            result = subprocess.run(
+                ["gh", *args],
+                cwd=workspace,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "GitHub CLI 'gh' is required to use the GitHub pull-request backend"
+            ) from error
+
+        if result.returncode != 0:
+            detail = result.stderr.strip() or result.stdout.strip()
+            raise RuntimeError(
+                f"GitHub CLI command failed in {workspace} "
+                f"(gh {' '.join(args)}): {detail}"
+            )
+        return result
+
+    def _execute_and_parse_json(self, workspace: Path, *args: str) -> Any:
+        result = self._execute(workspace, *args)
+        try:
+            return json.loads(result.stdout)
+        except json.JSONDecodeError as error:
+            raise RuntimeError(
+                f"GitHub CLI returned invalid JSON in {workspace}: {error}"
+            ) from error
+
+    def create_pull_request(
+        self,
+        workspace: Path,
+        source_branch: str,
+        target_branch: str,
+        title: str,
+        body: str,
+    ) -> str:
+        """Create a pull request, or return the matching existing open request."""
+        existing = self._execute_and_parse_json(
+            workspace,
+            "pr",
+            "list",
+            "--head",
+            source_branch,
+            "--base",
+            target_branch,
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "url",
+        )
+        if not isinstance(existing, list):
+            raise TypeError("GitHub CLI returned an invalid pull-request list")
+        if existing:
+            url = existing[0].get("url") if isinstance(existing[0], dict) else None
+            if not isinstance(url, str) or not url:
+                raise TypeError("GitHub CLI returned an invalid pull-request URL")
+            return url
+
+        result = self._execute(
+            workspace,
+            "pr",
+            "create",
+            "--head",
+            source_branch,
+            "--base",
+            target_branch,
+            "--title",
+            title,
+            "--body",
+            body,
+        )
+        pull_request = result.stdout.strip()
+        if not pull_request:
+            raise RuntimeError(
+                "GitHub CLI created a pull request without returning its URL"
+            )
+        return pull_request
+
+    def list_open(self, workspace: Path, source_branch_prefix: str) -> list[str]:
+        """Return URLs of open pull requests whose source branch has the prefix."""
+        pull_requests = self._execute_and_parse_json(
+            workspace,
+            "pr",
+            "list",
+            "--state",
+            "open",
+            "--limit",
+            "1000",
+            "--json",
+            "headRefName,url",
+        )
+        if not isinstance(pull_requests, list):
+            raise TypeError("GitHub CLI returned an invalid pull-request list")
+
+        urls: list[str] = []
+        for pull_request in pull_requests:
+            if not isinstance(pull_request, dict):
+                raise TypeError("GitHub CLI returned an invalid pull request")
+            branch = pull_request.get("headRefName")
+            url = pull_request.get("url")
+            if not isinstance(branch, str) or not isinstance(url, str) or not url:
+                raise TypeError("GitHub CLI returned incomplete pull-request data")
+            if branch.startswith(source_branch_prefix):
+                urls.append(url)
+        return urls
+
+    def is_merged(self, workspace: Path, pull_request: str) -> bool:
+        """Return whether the identified pull request has been merged."""
+        state = self._execute_and_parse_json(
+            workspace,
+            "pr",
+            "view",
+            pull_request,
+            "--json",
+            "state",
+        )
+        if not isinstance(state, dict) or not isinstance(state.get("state"), str):
+            raise TypeError("GitHub CLI returned an invalid pull-request state")
+        return state["state"].upper() == "MERGED"

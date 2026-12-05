@@ -3,6 +3,7 @@ from pathlib import Path
 from typing import Literal
 
 AgentCLIName = Literal["codex", "aider"]
+PullrequestBackendName = Literal["github"]
 
 
 @dataclass(frozen=True)
@@ -76,3 +77,4 @@ class WorkflowConfig:
     agent_cli: AgentCLIName = "codex"
     bitbake_init_script: Path | None = None
     bitbake_build_dir: Path | None = None
+    pullrequest_backend: PullrequestBackendName = "github"

@@ -62,6 +62,7 @@ Besides the obvious Yocto build environment and the above mentioned tools, `bb_r
 - `git`
 - `docker`
 - an OpenAI compatible LLM endpoint for AI assistance
+- if selected: [GitHub CLI (`gh`)](https://cli.github.com/) authenticated for the repository
 
 ## Usage
 
@@ -86,7 +87,6 @@ configuration.
     2) Per-layer: Bumpup layer revision to stable point (if available and strategy allowed)
     3) Per-recipe: Use devtool upgrade to create a source revision bumpup
 - Selection of patch strategies (e.g. skipping layer/recipe upgrades)
-- PR backends for GitHub, GitLab, ADO, ...
 - Check if PatcherBase still needed
 - Code patcher extension: Letting it run ptest
 - Actual integration testing with a real project!

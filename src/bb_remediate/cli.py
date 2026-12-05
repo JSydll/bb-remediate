@@ -15,7 +15,7 @@ from bb_remediate.adapters.agents import create_agent_cli
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
+from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
     OpenEmbeddedPatcher,
@@ -106,7 +106,7 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     )
 
     patch_scheduler_factory = PatchSchedulerFactory()
-    pullrequest_backend = PullRequestBackend()
+    pullrequest_backend = create_pullrequest_backend(config)
 
     return Remediator(
         config,

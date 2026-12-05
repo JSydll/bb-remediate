@@ -1,7 +1,11 @@
 from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+from bb_remediate.workflow_config import WorkflowConfig
 
 
-class PullRequestBackend:
+@runtime_checkable
+class PullRequestBackend(Protocol):
     """Adapter for pull-request operations in a workspace."""
 
     def create_pull_request(
@@ -12,7 +16,7 @@ class PullRequestBackend:
         title: str,
         body: str,
     ) -> str:
-        """Open an pull request.
+        """Open a pull request.
 
         Args:
             workspace: Repository workspace.
@@ -24,6 +28,7 @@ class PullRequestBackend:
         Returns:
             Pull request identifier.
         """
+        ...
 
     def list_open(self, workspace: Path, source_branch_prefix: str) -> list[str]:
         """List open patch pull requests for a subset of source branches.
@@ -35,6 +40,7 @@ class PullRequestBackend:
         Returns:
             Open pull request identifiers.
         """
+        ...
 
     def is_merged(self, workspace: Path, pull_request: str) -> bool:
         """Check whether a pull request is merged.
@@ -46,3 +52,25 @@ class PullRequestBackend:
         Returns:
             ``True`` if merged, otherwise ``False``.
         """
+        ...
+
+
+def create_pullrequest_backend(config: WorkflowConfig) -> PullRequestBackend:
+    """Create the pullrequest backend selected by workflow configuration.
+
+    Args:
+        config: Workflow settings containing the backend name.
+
+    Returns:
+        The configured pullrequest backend adapter.
+
+    Raises:
+        ValueError: If the selected backend name is unsupported.
+    """
+    from bb_remediate.adapters.pullrequest_backend.github import GitHubBackend
+
+    if config.pullrequest_backend == "github":
+        return GitHubBackend()
+    raise ValueError(
+        f"Unsupported pullrequest backend {config.pullrequest_backend!r}; choose 'github'"
+    )

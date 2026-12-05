@@ -1,0 +1,149 @@
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
+from bb_remediate.adapters.pullrequest_backend.github import GitHubBackend
+from bb_remediate.workflow_config import WorkflowConfig
+
+
+def _result(stdout: str = "", stderr: str = "", returncode: int = 0):
+    return subprocess.CompletedProcess(
+        args=["gh"],
+        returncode=returncode,
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+
+def test_factory_creates_github_backend() -> None:
+    config = WorkflowConfig(
+        image_name="image",
+        workspace_roots=[Path(".")],
+        product_layer=Path("layer"),
+        sbom_path=Path("sbom"),
+        product_context=Path("context"),
+    )
+
+    assert isinstance(create_pullrequest_backend(config), GitHubBackend)
+
+
+def test_create_returns_existing_matching_pull_request(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    url = "https://github.com/example/project/pull/42"
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        return _result(json.dumps([{"url": url}]))
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run", run
+    )
+
+    result = GitHubBackend().create_pull_request(
+        tmp_path, "feature/fix", "main", "Fix issue", "Details"
+    )
+
+    assert result == url
+    assert len(calls) == 1
+    assert calls[0][1:8] == [
+        "pr",
+        "list",
+        "--head",
+        "feature/fix",
+        "--base",
+        "main",
+        "--state",
+    ]
+
+
+def test_create_opens_pull_request_with_explicit_fields(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(args: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((args, kwargs))
+        if "list" in args:
+            return _result("[]")
+        return _result("https://github.com/example/project/pull/7\n")
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run", run
+    )
+
+    result = GitHubBackend().create_pull_request(
+        tmp_path, "feature/fix", "main", "Fix issue", "Details"
+    )
+
+    assert result == "https://github.com/example/project/pull/7"
+    assert calls[1][0] == [
+        "gh",
+        "pr",
+        "create",
+        "--head",
+        "feature/fix",
+        "--base",
+        "main",
+        "--title",
+        "Fix issue",
+        "--body",
+        "Details",
+    ]
+    assert calls[1][1]["cwd"] == tmp_path
+
+
+def test_list_open_filters_source_branch_prefix(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pull_requests = [
+        {"headRefName": "bb-remediate/patch/one", "url": "https://example/1"},
+        {"headRefName": "other/branch", "url": "https://example/2"},
+    ]
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run",
+        lambda *_args, **_kwargs: _result(json.dumps(pull_requests)),
+    )
+
+    assert GitHubBackend().list_open(tmp_path, "bb-remediate/patch/") == [
+        "https://example/1"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [("MERGED", True), ("CLOSED", False), ("OPEN", False)],
+)
+def test_is_merged_reads_pull_request_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    state: str,
+    expected: bool,
+) -> None:
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run",
+        lambda *_args, **_kwargs: _result(json.dumps({"state": state})),
+    )
+
+    assert GitHubBackend().is_merged(tmp_path, "https://example/pr/1") is expected
+
+
+def test_gh_failure_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run",
+        lambda *_args, **_kwargs: _result(
+            stderr="authentication required", returncode=1
+        ),
+    )
+
+    with pytest.raises(RuntimeError, match="authentication required"):
+        GitHubBackend().list_open(tmp_path, "bb-remediate/")
