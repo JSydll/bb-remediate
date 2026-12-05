@@ -167,10 +167,10 @@ def main(argv: list[str] | None = None) -> int:
         }[args.command]
         if operation(config):
             return 0
-        logger.error("%s workflow failed", args.command.capitalize())
+        logger.error(f"{args.command.capitalize()} workflow failed")
         return 1
     except (OSError, RuntimeError, TypeError, ValueError) as error:
-        logger.error("%s", error)
+        logger.error(f"{error}")
         return 1
 
 
