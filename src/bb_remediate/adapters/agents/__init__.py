@@ -10,7 +10,7 @@ from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
 
-def _resolve_working_directory(
+def resolve_working_directory(
     workspace: Workspace,
     working_directory: Path | None,
 ) -> Path:
@@ -35,10 +35,6 @@ def _resolve_working_directory(
     if not directory.is_dir():
         raise NotADirectoryError(f"Agent working directory does not exist: {directory}")
     return directory
-
-
-from bb_remediate.adapters.agents.aider import AiderCLI
-from bb_remediate.adapters.agents.codex import CodexCLI
 
 
 class AgentCLI(Protocol):
@@ -112,6 +108,9 @@ def create_agent_cli(config: WorkflowConfig) -> AgentCLI:
         ValueError: If the selected CLI name is unsupported or its provider
             settings are invalid.
     """
+    from bb_remediate.adapters.agents.aider import AiderCLI
+    from bb_remediate.adapters.agents.codex import CodexCLI
+
     if config.agent_cli == "codex":
         return CodexCLI(config.agent_config)
     if config.agent_cli == "aider":

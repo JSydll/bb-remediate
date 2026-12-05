@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from bb_remediate.adapters.agents import _resolve_working_directory
+from bb_remediate.adapters.agents import resolve_working_directory
 from bb_remediate.adapters.agents.result import AgentCLIResult
 from bb_remediate.workflow_config import AgentConfig
 from bb_remediate.workspace import Workspace
@@ -100,7 +100,7 @@ class AiderCLI:
         if deadline <= 0:
             raise ValueError("Aider timeout must be positive")
 
-        directory = _resolve_working_directory(workspace, working_directory)
+        directory = resolve_working_directory(workspace, working_directory)
         result = self._run(
             prompt,
             workspace,
