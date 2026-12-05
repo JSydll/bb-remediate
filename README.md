@@ -82,12 +82,8 @@ configuration.
 - SBOM import and remediation task creation
   - Identifying pending and accepted remediation records
 - Revision patcher design and implementation
-  - First idea:
-    1) Per-recipe: Cherry-pick upstream commits for version bumpups
-    2) Per-layer: Bumpup layer revision to stable point (if available and strategy allowed)
-    3) Per-recipe: Use devtool upgrade to create a source revision bumpup
-- Selection of patch strategies (e.g. skipping layer/recipe upgrades)
-- Check if PatcherBase still needed
+  - Selection of patch strategies (e.g. skipping layer/recipe upgrades)
+  - Check if PatcherBase still needed
 - Code patcher extension: Letting it run ptest
 - Actual integration testing with a real project!
 - Logging for external tool calls, following the bitbake conventions
