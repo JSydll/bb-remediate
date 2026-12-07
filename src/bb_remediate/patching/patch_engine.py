@@ -106,7 +106,7 @@ class PatchEngine:
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> bool:
-        """Apply a layer revision strategy.
+        """Apply a layer and package version strategy.
 
         Args:
             task: Layer task to patch.
@@ -115,4 +115,4 @@ class PatchEngine:
         Returns:
             ``True`` on success, otherwise ``False``.
         """
-        return self.revision_patcher.patch_layer(task, workspace)
+        return self.revision_patcher.patch(task, workspace)

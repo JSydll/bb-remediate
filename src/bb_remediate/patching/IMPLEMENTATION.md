@@ -14,6 +14,43 @@ The patcher must retain enough provenance to explain which strategy it used,
 what source revision or commit it selected, and which affected recipe versions
 and vulnerabilities the change addresses.
 
+## Revision strategy architecture
+
+Implement the three execution alternatives as separate strategies:
+
+- `RecipeCherryPickStrategy` finds and applies a suitable upstream recipe
+  version-bump commit through the configured layer fork.
+- `LayerRevisionUpdateStrategy` evaluates and applies a stable revision change
+  for one community layer.
+- `PackageUpgradeStrategy` creates and validates a product-owned recipe
+  upgrade, using `devtool` as one possible implementation mechanism.
+
+Use a narrow `RevisionStrategy` protocol rather than putting these operations
+in `RevisionPatcher`. Each strategy owns its candidate discovery,
+strategy-specific prerequisite checks, and execution details. Evaluation is
+non-mutating and returns candidate actions with their requirement coverage,
+impact rank, evidence, and unavailable reasons. Execution accepts a selected
+candidate and returns a structured outcome. Inject enabled strategy instances
+and their required adapters/configuration; do not have `RevisionPatcher`
+instantiate Git, BitBake, devtool, setup-editing, or agent clients internally.
+
+`RevisionPatcher` owns whole-task planning and orchestration. It evaluates all
+enabled strategies without mutation, selects a complete non-redundant plan
+across recipe requirements, rejects uncovered requirements, then executes
+selected candidates through their owning strategies and retains outcomes.
+Layer updates may cover several recipes, so plan selection must consider the
+whole task before execution. Keep candidate discovery, strategy-specific
+commands, agent prompts, and setup-file editing inside the relevant strategy
+or its narrow collaborators; do not extract a separate planner, validator, or
+executor without a demonstrated need.
+
+The strategy boundary is not a fallback chain. Candidate evaluation across
+the three strategies happens before mutation. If an execution fails, record
+the failure and any partial state; retrying with a different candidate is
+allowed only after safely restoring task-owned state and explicitly
+revalidating or replacing the plan. A strategy must not silently switch to a
+different strategy or claim success based only on its own command completing.
+
 ## Strategy configuration
 
 `WorkflowConfig` should expose configuration for selecting the patching
@@ -52,7 +89,7 @@ currently supported configuration format:
     "strategies": {
       "recipe_cherry_pick": true,
       "layer_revision_update": true,
-      "devtool_upgrade": true,
+      "package_upgrade": true,
       "backport_fixes": true,
       "custom_patches": true
     },
@@ -172,7 +209,7 @@ example:
       "selected": ["layer_revision_update"],
       "skipped": {
         "recipe_cherry_pick": "disabled for meta-networking",
-        "devtool_upgrade": "requirement covered by layer revision"
+        "package_upgrade": "requirement covered by layer revision"
       }
     },
     "meta-oe": {
@@ -186,7 +223,7 @@ example:
       "selected": ["recipe_cherry_pick"],
       "skipped": {
         "layer_revision_update": "broader layer changes not justified",
-        "devtool_upgrade": "upstream recipe commit available"
+        "package_upgrade": "upstream recipe commit available"
       }
     }
   }
@@ -338,10 +375,10 @@ the side effects are unacceptable, exclude this option from the plan and use
 the recipe-specific alternatives instead of applying a speculative layer-wide
 update.
 
-### 3. Create a product-owned recipe with `devtool upgrade`
+### 3. Create a product-owned recipe upgrade
 
-For any requirement left uncovered by the selected upstream options, use
-`devtool upgrade` only when the evaluated plan determines that no suitable
+For any requirement left uncovered by the selected upstream options, use the
+package-upgrade strategy only when the evaluated plan determines that no suitable
 upstream commit or acceptable layer revision will provide the required version.
 Create a recipe definition for the desired package version in the product
 branch. This is a local maintenance commitment: record why the narrower
@@ -377,6 +414,30 @@ generated recipe is incomplete, the build fails, or the SBOM does not reflect
 the CVE metadata, report failure rather than treating `devtool` completion as
 success.
 
+## Design feedback and constraints
+
+The strategy pattern fits because these alternatives have distinct discovery,
+prerequisite, mutation, and validation workflows. Its main risk here is
+pretending they are interchangeable one-requirement-at-a-time algorithms:
+layer updates can cover several recipes and can make recipe actions redundant.
+Keep that cross-strategy coverage decision in the planner, not in whichever
+strategy happens to run first.
+
+The strategies also have materially different dependencies and side effects.
+Avoid a universal base class that accumulates Git, BitBake, devtool, agent, and
+workspace operations. Depend on narrow adapters in each concrete strategy,
+and share an adapter only when the operation and lifecycle are genuinely the
+same. Likewise, keep unavailable/configuration errors distinct from failed
+execution so a disabled or unsafe option is not mistaken for a failed attempt.
+
+The task model provides the layer boundary: a `LayerRemediationTask` represents
+exactly one community layer, and every package in `task.packages` must be
+supplied by that layer. The planner can therefore evaluate one layer's package
+requirements and use that task's layer identity and configuration throughout.
+Maintain this invariant when creating layer tasks. Strategies use the task's
+layer identity; they do not resolve or infer a separate layer for each recipe
+or reuse another layer's revision/fork settings.
+
 ## Execution and failure behavior
 
 - Follow the evaluated plan, honoring the least-impact preference while
@@ -408,6 +469,9 @@ operation.
 
 The revision patcher is complete when focused tests demonstrate that it:
 
+- Evaluates enabled strategies without mutating the workspace, selects and
+  validates a complete non-redundant plan, and executes only the selected
+  strategy actions with explicit outcomes.
 - Reconsiders `PatcherBase` and shared `CodePatcher` responsibilities, keeping
   only useful common contracts/helpers and preserving existing patcher
   behavior.
@@ -428,7 +492,7 @@ The revision patcher is complete when focused tests demonstrate that it:
 - Requests an agent assessment during evaluation before any full layer revision
   update and applies only an update that passes the side-effect and validation
   gates.
-- Uses `devtool upgrade` only as a last resort, adds the necessary CVE
+- Uses the package-upgrade strategy only as a last resort, adds the necessary CVE
   metadata, and verifies the build and SBOM result.
 - Preserves branch isolation, reports failures explicitly, and never reports
   success when the package version or SBOM does not meet the task requirements.

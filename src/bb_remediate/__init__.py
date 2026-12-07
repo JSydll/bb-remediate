@@ -128,13 +128,18 @@ class LayerRemediationRecord:
 
 @dataclass
 class LayerRemediationTask:
-    """Work unit for findings addressed by one layer revision.
+    """Work unit for findings addressed by a single community layer.
 
     Attributes:
-        name: Name of the task - here the target layer.
-        packages: Affected recipes and their version requirements.
+        name: Identity of the single community layer targeted by this task.
+        packages: Affected recipes and version requirements. Every recipe must
+            be supplied by the community layer identified by ``name``.
         remediation_record: Optional layer assessment proposal.
         feature_branch: Prepared feature branch for patching, if any.
+
+    A task must not combine recipes from multiple community layers. This
+    boundary lets revision planning evaluate and configure strategies for the
+    task's layer as a whole.
     """
 
     name: str

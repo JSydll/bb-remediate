@@ -25,6 +25,11 @@ from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchSchedulerFactory
 from bb_remediate.patching.revision_patcher import RevisionPatcher
+from bb_remediate.patching.revision_strategy import (
+    LayerRevisionUpdateStrategy,
+    PackageUpgradeStrategy,
+    RecipeCherryPickStrategy,
+)
 from bb_remediate.remediator import Remediator
 from bb_remediate.workflow_config import AgentCLIName, AgentConfig, WorkflowConfig
 from bb_remediate.workspace_manager import WorkspaceManager
@@ -95,7 +100,16 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     assessment_engine = AssessmentEngine(VulnScoutAgent(config), config)
 
     agent_cli = create_agent_cli(config)
-    revision_patcher = RevisionPatcher()
+    recipe_cherry_pick = RecipeCherryPickStrategy()
+    layer_revision_update = LayerRevisionUpdateStrategy()
+    package_upgrade = PackageUpgradeStrategy()
+    revision_patcher = RevisionPatcher(
+        strategies=(
+            recipe_cherry_pick,
+            layer_revision_update,
+            package_upgrade,
+        ),
+    )
     upstream_patcher = OpenEmbeddedPatcher(config)
     code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake)
     patch_engine = PatchEngine(
