@@ -138,10 +138,10 @@ def make_remediator(
     assessment_engine.assess_packages.return_value = True
     assessment_engine.assess_layers.return_value = True
     assessment_engine.persist_package_records.return_value = [
-        Path("remediation-records/package-a-CVE-package-a.json")
+        Path("remediation-records/package-a-CVE-package-a.yaml")
     ]
     assessment_engine.persist_layer_record.return_value = [
-        Path("remediation-records/layer-meta-product.json")
+        Path("remediation-records/layer-meta-product.yaml")
     ]
     patch_engine = Mock()
     patch_engine.patch_package.return_value = True
@@ -271,11 +271,11 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     )
     assessment_engine.persist_layer_record.side_effect = lambda _task, _workspace: (
         events.append("persist-layer")
-        or [Path("remediation-records/layer-meta-product.json")]
+        or [Path("remediation-records/layer-meta-product.yaml")]
     )
     assessment_engine.persist_package_records.side_effect = lambda _task, _workspace: (
         events.append("persist-package")
-        or [Path("remediation-records/package-a-CVE-package-a.json")]
+        or [Path("remediation-records/package-a-CVE-package-a.yaml")]
     )
     assessment_engine.assess_packages.side_effect = lambda _tasks: (
         events.append("assess-packages") or True

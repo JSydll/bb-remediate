@@ -91,14 +91,30 @@ def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
 
 def test_git_client_commits_only_selected_paths(repository: Path) -> None:
     git = GitClient()
-    record_path = Path("remediation-records/CVE-2025-1234.json")
+    record_path = Path("remediation-records/CVE-2025-1234.yaml")
     target = repository / record_path
     target.parent.mkdir()
-    target.write_text('{"vulnerability_id": "CVE-2025-1234"}\n', encoding="utf-8")
+    target.write_text("vulnerability_id: CVE-2025-1234\n", encoding="utf-8")
 
     assert git.commit_paths(repository, [record_path], "Add assessment record")
     assert git.is_clean(repository)
     assert run_git(repository, "log", "-1", "--format=%s") == ("Add assessment record")
+
+
+def test_git_client_reads_remediation_records_from_a_branch(repository: Path) -> None:
+    git = GitClient()
+    record_path = Path("remediation-records/CVE-2025-1234.yaml")
+    record = repository / record_path
+    record.parent.mkdir()
+    record.write_text("vulnerability_id: CVE-2025-1234\n", encoding="utf-8")
+    assert git.commit_paths(repository, [record_path], "Add assessment record")
+
+    assert git.list_files_at_ref(repository, "main", Path("remediation-records")) == [
+        record_path
+    ]
+    assert git.read_file_at_ref(repository, "main", record_path) == (
+        "vulnerability_id: CVE-2025-1234\n"
+    )
 
 
 def test_workspace_manager_assigns_and_creates_feature_branch(

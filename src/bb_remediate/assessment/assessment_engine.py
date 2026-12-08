@@ -4,20 +4,16 @@ Package findings are assessed concurrently; assessment records are serialized
 into the task workspace for review and commit.
 """
 
-import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import quote
 
-from bb_remediate import (
-    LayerRemediationRecord,
-    LayerRemediationTask,
-    PackageRemediationTask,
-    RemediationRecord,
-)
 from bb_remediate.assessment import AssessmentAgent
+from bb_remediate.assessment.remediation_records import (
+    persist_records,
+)
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
 
@@ -69,11 +65,11 @@ class AssessmentEngine:
         records = [
             (
                 record,
-                f"{quote(task.name, safe='')}-{quote(record.vulnerability_id, safe='')}.json",
+                f"{quote(task.name, safe='')}-{quote(record.vulnerability_id, safe='')}.yaml",
             )
             for record in task.records.values()
         ]
-        return self._persist_records(workspace, records)
+        return persist_records(self.config, workspace, records, self.logger)
 
     def persist_layer_record(
         self,
@@ -93,54 +89,10 @@ class AssessmentEngine:
         record = task.remediation_record
         if record is None:
             return []
-        filename = f"layer-{quote(task.name, safe='')}.json"
-        return self._persist_records(workspace, [(record, filename)])
-
-    def _persist_records(
-        self,
-        workspace: Path,
-        records: list[tuple[RemediationRecord | LayerRemediationRecord, str]],
-    ) -> list[Path] | None:
-        workspace_root = workspace.resolve()
-        records_dir = self.config.remediation_records_dir
-        if not records_dir.is_absolute():
-            records_dir = workspace_root / records_dir
-        records_dir = records_dir.resolve()
-        try:
-            relative_dir = records_dir.relative_to(workspace_root)
-        except ValueError:
-            self.logger.error(
-                "Remediation records directory must be inside workspace %s",
-                workspace,
-            )
-            return None
-
-        serialized_records = []
-        for record, filename in records:
-            relative_path = relative_dir / filename
-            payload = asdict(record)
-            payload["source_path"] = relative_path.as_posix()
-            try:
-                contents = json.dumps(payload, indent=2, sort_keys=True) + "\n"
-            except TypeError as error:
-                self.logger.error("Unable to serialize remediation record: %s", error)
-                return None
-            serialized_records.append((record, relative_path, contents))
-
-        paths = []
-        try:
-            records_dir.mkdir(parents=True, exist_ok=True)
-            for record, relative_path, contents in serialized_records:
-                (workspace_root / relative_path).write_text(
-                    contents,
-                    encoding="utf-8",
-                )
-                record.source_path = relative_path
-                paths.append(relative_path)
-        except OSError as error:
-            self.logger.error("Unable to persist remediation records: %s", error)
-            return None
-        return paths
+        filename = f"layer-{quote(task.name, safe='')}.yaml"
+        return persist_records(
+            self.config, workspace, [(record, filename)], self.logger
+        )
 
     def assess_packages(self, tasks: list[PackageRemediationTask]) -> bool:
         """Assess pending findings for a collection of package tasks.

@@ -2,6 +2,7 @@ from pathlib import Path
 from threading import Barrier, Lock
 
 import pytest
+import yaml
 
 from bb_remediate import (
     LayerRemediationRecord,
@@ -147,7 +148,7 @@ def test_assessment_engine_requires_positive_worker_limit(
         AssessmentEngine(Agent(), make_config(tmp_path, max_workers=0))
 
 
-def test_persist_package_records_writes_json_in_external_branch_workspace(
+def test_persist_package_records_writes_yaml_in_external_branch_workspace(
     tmp_path: Path,
 ) -> None:
     workspace = tmp_path / "workspace"
@@ -167,16 +168,17 @@ def test_persist_package_records_writes_json_in_external_branch_workspace(
     paths = engine.persist_package_records(task, workspace)
 
     assert paths == [
-        Path("remediation-records/package-a-CVE-2024-1000.json"),
-        Path("remediation-records/package-a-CVE-2024-2000.json"),
+        Path("remediation-records/package-a-CVE-2024-1000.yaml"),
+        Path("remediation-records/package-a-CVE-2024-2000.yaml"),
     ]
     assert paths is not None
-    records = [(workspace / path).read_text(encoding="utf-8") for path in paths]
-    assert '"assessment_status": null' in records[0]
-    assert '"assessment_status": "not_affected"' in records[1]
-    assert (
-        '"source_path": "remediation-records/package-a-CVE-2024-1000.json"'
-        in records[0]
+    records = [
+        yaml.safe_load((workspace / path).read_text(encoding="utf-8")) for path in paths
+    ]
+    assert records[0]["assessment_status"] is None
+    assert records[1]["assessment_status"] == "not_affected"
+    assert records[0]["source_path"] == (
+        "remediation-records/package-a-CVE-2024-1000.yaml"
     )
     assert task.records["CVE-2024-1000"].source_path == paths[0]
 
@@ -205,9 +207,9 @@ def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
 
     paths = engine.persist_layer_record(task, workspace)
 
-    assert paths == [Path("remediation-records/layer-meta-product.json")]
+    assert paths == [Path("remediation-records/layer-meta-product.yaml")]
     assert paths is not None
-    content = (workspace / paths[0]).read_text(encoding="utf-8")
-    assert '"recommended_revision": "new"' in content
+    content = yaml.safe_load((workspace / paths[0]).read_text(encoding="utf-8"))
+    assert content["recommended_revision"] == "new"
     assert task.remediation_record is not None
     assert task.remediation_record.source_path == paths[0]

@@ -1,0 +1,7 @@
+layer: str()
+current_revision: str()
+recommended_revision: str()
+rationale: str()
+side_effects: str()
+affected_vulnerabilities: list(str())
+source_path: any(str(), null(), required=False)

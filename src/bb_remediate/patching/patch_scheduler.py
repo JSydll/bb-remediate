@@ -11,7 +11,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from queue import Queue
 
-from bb_remediate import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workspace import Workspace
 
 PatchTask = PackageRemediationTask | LayerRemediationTask

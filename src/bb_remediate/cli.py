@@ -15,7 +15,6 @@ import yaml
 from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
-from bb_remediate import RemediationTaskFactory
 from bb_remediate._version import __version__
 from bb_remediate.adapters.agents import create_agent_cli
 from bb_remediate.adapters.bitbake import Bitbake
@@ -37,6 +36,7 @@ from bb_remediate.patching.revision_strategy import (
     RecipeCherryPickStrategy,
 )
 from bb_remediate.remediator import Remediator
+from bb_remediate.tasks import RemediationTaskFactory
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 from bb_remediate.workspace_manager import WorkspaceManager
 
@@ -121,7 +121,6 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
     devtool = BitbakeDevtool()
     workspace_manager = WorkspaceManager(GitClient(), config)
-    task_factory = RemediationTaskFactory()
 
     assessment_engine = AssessmentEngine(VulnScoutAgent(config), config)
 
@@ -147,6 +146,11 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
 
     patch_scheduler_factory = PatchSchedulerFactory()
     pullrequest_backend = create_pullrequest_backend(config)
+    task_factory = RemediationTaskFactory(
+        config,
+        workspace_manager,
+        pullrequest_backend,
+    )
 
     return Remediator(
         config,
