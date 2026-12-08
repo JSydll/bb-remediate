@@ -1,14 +1,7 @@
 import json
 import logging
-from importlib.resources import files
 
-from bb_remediate import (
-    LayerRemediationTask,
-    PackageRemediationTask,
-    RemediationTaskFactory,
-    RemediationTaskVisitor,
-    get_ordered_patch_tasks,
-)
+from bb_remediate import TEMPLATES_PATH
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
@@ -16,6 +9,13 @@ from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
     PatchSchedulerFactory,
     PatchTask,
+)
+from bb_remediate.tasks import (
+    LayerRemediationTask,
+    PackageRemediationTask,
+    RemediationTaskFactory,
+    RemediationTaskVisitor,
+    get_ordered_patch_tasks,
 )
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
@@ -342,11 +342,7 @@ class Remediator:
 
     @staticmethod
     def _read_bundled_template(template_name: str) -> str:
-        return (
-            files("bb_remediate")
-            .joinpath("templates", template_name)
-            .read_text(encoding="utf-8")
-        )
+        return TEMPLATES_PATH.joinpath(template_name).read_text(encoding="utf-8")
 
     def _patch_tasks(self, tasks: list[PatchTask]) -> bool:
         """Patch tasks concurrently and pass results to the staging workflow."""

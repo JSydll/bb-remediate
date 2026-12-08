@@ -6,7 +6,6 @@ import argparse
 import logging
 from collections.abc import Callable
 from functools import cache
-from importlib.resources import files
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +14,7 @@ import yaml
 from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
+from bb_remediate import SCHEMAS_PATH
 from bb_remediate._version import __version__
 from bb_remediate.adapters.agents import create_agent_cli
 from bb_remediate.adapters.bitbake import Bitbake
@@ -52,10 +52,8 @@ def _config_path(value: str, config_dir: Path) -> Path:
 
 @cache
 def _config_schema() -> Schema:
-    schema_source = (
-        files("bb_remediate")
-        .joinpath("schema/workflow.schema.yaml")
-        .read_text(encoding="utf-8")
+    schema_source = SCHEMAS_PATH.joinpath("workflow.schema.yaml").read_text(
+        encoding="utf-8"
     )
     return yamale.make_schema(content=schema_source)
 
@@ -120,7 +118,8 @@ def load_config(path: Path) -> WorkflowConfig:
 def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
     devtool = BitbakeDevtool()
-    workspace_manager = WorkspaceManager(GitClient(), config)
+    git = GitClient()
+    workspace_manager = WorkspaceManager(git, config)
 
     assessment_engine = AssessmentEngine(VulnScoutAgent(config), config)
 
@@ -136,7 +135,7 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         ),
     )
     upstream_patcher = OpenEmbeddedPatcher(config)
-    code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake)
+    code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake, git=git)
     patch_engine = PatchEngine(
         revision_patcher,
         upstream_patcher,

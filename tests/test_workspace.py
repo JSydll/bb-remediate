@@ -60,6 +60,7 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
     git = GitClient()
 
     assert git.current_branch(repository) == "main"
+    assert git.head_commit(repository) == run_git(repository, "rev-parse", "HEAD")
     assert git.is_clean(repository)
     assert git.create_branch(repository, "feature/test", "main")
     assert git.current_branch(repository) == "feature/test"

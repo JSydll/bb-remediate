@@ -12,7 +12,6 @@ import logging
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from functools import cache
-from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, cast
@@ -22,15 +21,14 @@ import yaml
 from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
+from bb_remediate import SCHEMAS_PATH
 from bb_remediate.workflow_config import WorkflowConfig
 
 REMEDIATION_RECORD_SUFFIXES = frozenset({".yaml", ".yml"})
-PACKAGE_RECORD_SCHEMA_PATH = files("bb_remediate").joinpath(
-    "schema",
+PACKAGE_RECORD_SCHEMA_PATH = SCHEMAS_PATH.joinpath(
     "remediation.package-record.yaml",
 )
-LAYER_RECORD_SCHEMA_PATH = files("bb_remediate").joinpath(
-    "schema",
+LAYER_RECORD_SCHEMA_PATH = SCHEMAS_PATH.joinpath(
     "remediation.layer-record.yaml",
 )
 

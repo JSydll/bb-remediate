@@ -7,6 +7,7 @@ workspaces.
 
 import logging
 import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 
@@ -27,10 +28,12 @@ class GitClient:
         workspace: Path,
         *args: str,
         log_failure: bool = True,
+        env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
             ["git", *args],
             cwd=workspace,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -44,8 +47,14 @@ class GitClient:
             )
         return result
 
-    def _succeeded(self, workspace: Path, args: tuple[str, ...]) -> bool:
-        return self._run(workspace, *args).returncode == 0
+    def _succeeded(
+        self,
+        workspace: Path,
+        args: tuple[str, ...],
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> bool:
+        return self._run(workspace, *args, env=env).returncode == 0
 
     def _has_only_paths(self, workspace: Path, paths: list[Path]) -> bool:
         result = self._run(
@@ -85,11 +94,42 @@ class GitClient:
             raise RuntimeError(f"Workspace {workspace} is in detached HEAD state")
         return branch
 
-    def is_clean(self, workspace: Path) -> bool:
+    def head_commit(
+        self,
+        workspace: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> str:
+        """Get the commit hash currently checked out.
+
+        Args:
+            workspace: Repository path to inspect.
+            env: Optional environment for the Git command.
+
+        Returns:
+            The full hash of the current commit.
+
+        Raises:
+            RuntimeError: If Git cannot determine the current commit.
+        """
+        result = self._run(workspace, "rev-parse", "--verify", "HEAD", env=env)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to inspect Git history in {workspace}: {result.stderr.strip()}"
+            )
+        return result.stdout.strip()
+
+    def is_clean(
+        self,
+        workspace: Path,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> bool:
         """Return whether the worktree and index have no changes.
 
         Args:
             workspace: Repository path to inspect.
+            env: Optional environment for the Git command.
 
         Returns:
             ``True`` if the worktree and index are unchanged.
@@ -97,7 +137,13 @@ class GitClient:
         Raises:
             RuntimeError: If Git cannot inspect the workspace.
         """
-        result = self._run(workspace, "status", "--porcelain", "--untracked-files=all")
+        result = self._run(
+            workspace,
+            "status",
+            "--porcelain",
+            "--untracked-files=all",
+            env=env,
+        )
         if result.returncode != 0:
             raise RuntimeError(
                 f"Unable to inspect workspace {workspace}: {result.stderr.strip()}"
@@ -215,21 +261,35 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message))
 
-    def commit_all(self, workspace: Path, message: str) -> bool:
+    def commit_all(
+        self,
+        workspace: Path,
+        message: str,
+        *,
+        env: Mapping[str, str] | None = None,
+    ) -> bool:
         """Commit all task changes, preserving a clean workspace as a no-op.
 
         Args:
             workspace: Repository path containing the changes.
             message: Commit message to use.
+            env: Optional environment for Git commands.
 
         Returns:
             ``True`` if the commit succeeded or no changes required committing.
         """
-        if self.is_clean(workspace):
+        if self.is_clean(workspace, env=env):
             return True
-        if self._run(workspace, "add", "--all").returncode != 0:
+        if self._run(workspace, "add", "--all", env=env).returncode != 0:
             return False
-        staged = self._run(workspace, "diff", "--cached", "--quiet", log_failure=False)
+        staged = self._run(
+            workspace,
+            "diff",
+            "--cached",
+            "--quiet",
+            log_failure=False,
+            env=env,
+        )
         if staged.returncode == 0:
             return True
         if staged.returncode != 1:
@@ -239,7 +299,7 @@ class GitClient:
                 staged.stderr.strip(),
             )
             return False
-        return self._succeeded(workspace, ("commit", "-m", message))
+        return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
     def push_branch(self, workspace: Path, branch: str) -> bool:
         """Push a local branch to the matching branch on ``origin``.
@@ -308,7 +368,19 @@ class GitClient:
         reference: str,
         directory: Path,
     ) -> list[Path]:
-        """List files beneath a directory in a Git reference."""
+        """List files beneath a directory in a Git reference.
+
+        Args:
+            workspace: Repository path to inspect.
+            reference: Branch, tag, or commit to inspect.
+            directory: Repository-relative directory to list.
+
+        Returns:
+            Repository-relative paths for files beneath ``directory``.
+
+        Raises:
+            RuntimeError: If Git cannot list files at the reference.
+        """
         result = self._run(
             workspace,
             "ls-tree",
@@ -331,7 +403,19 @@ class GitClient:
         reference: str,
         path: Path,
     ) -> str:
-        """Read a text file from a Git reference without changing the worktree."""
+        """Read a text file from a Git reference without changing the worktree.
+
+        Args:
+            workspace: Repository path to inspect.
+            reference: Branch, tag, or commit containing the file.
+            path: Repository-relative path to the text file.
+
+        Returns:
+            The file contents decoded as text.
+
+        Raises:
+            RuntimeError: If Git cannot read the file at the reference.
+        """
         result = self._run(workspace, "show", f"{reference}:{path.as_posix()}")
         if result.returncode != 0:
             raise RuntimeError(

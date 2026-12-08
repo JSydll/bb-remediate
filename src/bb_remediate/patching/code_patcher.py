@@ -6,19 +6,22 @@ then asks devtool to finish the recipe and create its layer patches.
 
 import logging
 import re
-from importlib.resources import files
+from importlib.resources.abc import Traversable
 from pathlib import Path
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
+from bb_remediate import TEMPLATES_PATH
 from bb_remediate.adapters.agents import AgentCLI
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
+from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching.base import PatcherBase
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
-_PROMPT_TEMPLATE = "code_patcher.prompt"
-_COMMIT_MSG_TEMPLATE = "code_patcher.commit_msg"
+_PROMPT_TEMPLATE = TEMPLATES_PATH.joinpath("code_patcher.prompt")
+_COMMIT_MSG_TEMPLATE = TEMPLATES_PATH.joinpath("code_patcher.commit_msg")
 
 
 class CodePatcher(PatcherBase):
@@ -28,6 +31,7 @@ class CodePatcher(PatcherBase):
         devtool: Adapter for recipe source and metadata changes.
         agent: Coding agent used to remediate each vulnerability.
         config: Workflow settings, including the image used for verification.
+        git: Adapter for inspecting and updating the devtool source repository.
         package_test_task: Optional recipe-specific BitBake test task.
         bitbake: Adapter for image build and test operations.
     """
@@ -40,6 +44,7 @@ class CodePatcher(PatcherBase):
         *,
         package_test_task: str | None = None,
         bitbake: Bitbake | None = None,
+        git: GitClient | None = None,
     ) -> None:
         """Create a patcher with devtool, coding agent, and build gates.
 
@@ -47,6 +52,8 @@ class CodePatcher(PatcherBase):
             devtool: Adapter for recipe source and metadata changes.
             agent: Coding agent used to remediate each vulnerability.
             config: Workflow settings, including the image used for verification.
+            git: Adapter for source repository operations. A default adapter is
+                created when omitted.
             package_test_task: Optional recipe-specific BitBake test task.
             bitbake: Adapter for image-level operations. A default adapter is
                 created when omitted.
@@ -56,6 +63,7 @@ class CodePatcher(PatcherBase):
         self.config = config
         self.package_test_task = package_test_task
         self.bitbake = bitbake or Bitbake()
+        self.git = git or GitClient()
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def patch(self, task: PackageRemediationTask, workspace: Workspace) -> bool:
@@ -76,7 +84,8 @@ class CodePatcher(PatcherBase):
 
         Raises:
             OSError: If a devtool, Git, or agent command cannot be started.
-            RuntimeError: If devtool status or agent backend verification fails.
+            RuntimeError: If devtool status, Git inspection, or agent backend
+                verification fails.
             TimeoutError: If the coding agent exceeds its timeout.
         """
         if not task.records:
@@ -120,7 +129,7 @@ class CodePatcher(PatcherBase):
             state_dir=build_workspace.state_dir,
             env=build_workspace.env,
         )
-        if not self._is_clean(source_workspace):
+        if not self.git.is_clean(source_workspace.root, env=source_workspace.env):
             self.logger.error(
                 "Devtool source tree for %s has uncommitted changes: %s",
                 task.name,
@@ -172,18 +181,14 @@ class CodePatcher(PatcherBase):
         record: RemediationRecord,
         workspace: Workspace,
     ) -> bool:
-        head_before = self._head_commit(workspace)
-        if head_before is None:
-            return False
+        head_before = self.git.head_commit(workspace.root, env=workspace.env)
 
         result = self.agent.invoke(
             self._prompt(task, record),
             workspace,
             working_directory=workspace.root,
         )
-        head_after = self._head_commit(workspace)
-        if head_after is None:
-            return False
+        head_after = self.git.head_commit(workspace.root, env=workspace.env)
         if head_after != head_before:
             self.logger.error(
                 "Coding agent created a Git commit for %s; the patcher "
@@ -279,68 +284,23 @@ class CodePatcher(PatcherBase):
         record: RemediationRecord,
         workspace: Workspace,
     ) -> bool:
-        if not self._stage_agent_changes(record, workspace):
-            return False
-        return self._create_commit(record, workspace)
-
-    def _stage_agent_changes(
-        self,
-        record: RemediationRecord,
-        workspace: Workspace,
-    ) -> bool:
-        status = workspace.run(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
-            cwd=workspace.root,
-            capture_output=True,
-        )
-        if status.returncode != 0:
-            self.logger.error(
-                "Unable to inspect source changes for %s: %s",
-                record.vulnerability_id,
-                status.stderr.strip(),
-            )
-            return False
-        if not status.stdout.strip():
+        if self.git.is_clean(workspace.root, env=workspace.env):
             self.logger.error(
                 "Coding agent produced no source changes for %s",
                 record.vulnerability_id,
             )
             return False
-
-        add_result = workspace.run(["git", "add", "--all"], cwd=workspace.root)
-        if add_result.returncode == 0:
-            return True
-        self.logger.error("Unable to stage changes for %s", record.vulnerability_id)
-        return False
-
-    def _create_commit(
-        self,
-        record: RemediationRecord,
-        workspace: Workspace,
-    ) -> bool:
-        staged = workspace.run(
-            ["git", "diff", "--cached", "--quiet"],
-            cwd=workspace.root,
-        )
-        if staged.returncode != 1:
+        if not self.git.commit_all(
+            workspace.root,
+            self._commit_message(record),
+            env=workspace.env,
+        ):
             self.logger.error(
-                "No staged source changes to commit for %s",
+                "Unable to commit changes for %s",
                 record.vulnerability_id,
             )
             return False
-
-        commit = workspace.run(
-            ["git", "commit", "-m", self._commit_message(record)],
-            cwd=workspace.root,
-        )
-        if commit.returncode != 0:
-            self.logger.error(
-                "Unable to commit changes for %s: %s",
-                record.vulnerability_id,
-                commit.stderr.strip(),
-            )
-            return False
-        if not self._is_clean(workspace):
+        if not self.git.is_clean(workspace.root, env=workspace.env):
             self.logger.error(
                 "Source tree is not clean after committing %s",
                 record.vulnerability_id,
@@ -348,43 +308,13 @@ class CodePatcher(PatcherBase):
             return False
         return True
 
-    def _head_commit(self, workspace: Workspace) -> str | None:
-        result = workspace.run(
-            ["git", "rev-parse", "--verify", "HEAD"],
-            cwd=workspace.root,
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            self.logger.error(
-                "Unable to inspect Git history in %s: %s",
-                workspace.root,
-                result.stderr.strip(),
-            )
-            return None
-        return result.stdout.strip()
-
-    def _is_clean(self, workspace: Workspace) -> bool:
-        result = workspace.run(
-            ["git", "status", "--porcelain", "--untracked-files=all"],
-            cwd=workspace.root,
-            capture_output=True,
-        )
-        if result.returncode != 0:
-            self.logger.error(
-                "Unable to inspect devtool source tree %s: %s",
-                workspace.root,
-                result.stderr.strip(),
-            )
-            return False
-        return not result.stdout.strip()
-
     def _require_clean_source(
         self,
         task: PackageRemediationTask,
         record: RemediationRecord,
         workspace: Workspace,
     ) -> bool:
-        if self._is_clean(workspace):
+        if self.git.is_clean(workspace.root, env=workspace.env):
             return True
         self.logger.error(
             "Build left uncommitted changes in %s after fixing %s",
@@ -422,21 +352,18 @@ class CodePatcher(PatcherBase):
             },
         )
 
-    def _render_template(self, template_name: str, values: dict[str, str]) -> str:
+    def _render_template(
+        self,
+        template_path: Traversable,
+        values: dict[str, str],
+    ) -> str:
+        template_name = template_path.name
         if self.config.templates_dir is not None:
-            template_path = self.config.templates_dir / template_name
-            if template_path.is_file():
-                template = template_path.read_text(encoding="utf-8")
+            custom_template = self.config.templates_dir / template_name
+            if custom_template.is_file():
+                template = custom_template.read_text(encoding="utf-8")
             else:
-                template = self._read_bundled_template(template_name)
+                template = template_path.read_text(encoding="utf-8")
         else:
-            template = self._read_bundled_template(template_name)
+            template = template_path.read_text(encoding="utf-8")
         return template.format_map(values)
-
-    @staticmethod
-    def _read_bundled_template(template_name: str) -> str:
-        return (
-            files("bb_remediate")
-            .joinpath("templates", template_name)
-            .read_text(encoding="utf-8")
-        )
