@@ -114,9 +114,9 @@ def test_list_open_filters_source_branch_prefix(
         lambda *_args, **_kwargs: _result(json.dumps(pull_requests)),
     )
 
-    assert GitHubBackend().list_open(tmp_path, "bb-remediate/patch/") == [
-        "https://example/1"
-    ]
+    assert GitHubBackend().list_open(tmp_path, "bb-remediate/patch/") == {
+        "https://example/1": "bb-remediate/patch/one"
+    }
 
 
 @pytest.mark.parametrize(

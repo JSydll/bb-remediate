@@ -92,8 +92,11 @@ class GitHubBackend:
             )
         return pull_request
 
-    def list_open(self, workspace: Path, source_branch_prefix: str) -> list[str]:
-        """Return URLs of open pull requests whose source branch has the prefix."""
+    def _list_open_pull_requests(
+        self,
+        workspace: Path,
+        source_branch_prefix: str,
+    ) -> dict[str, str]:
         pull_requests = self._execute_and_parse_json(
             workspace,
             "pr",
@@ -108,7 +111,7 @@ class GitHubBackend:
         if not isinstance(pull_requests, list):
             raise TypeError("GitHub CLI returned an invalid pull-request list")
 
-        urls: list[str] = []
+        matching_pull_requests: dict[str, str] = {}
         for pull_request in pull_requests:
             if not isinstance(pull_request, dict):
                 raise TypeError("GitHub CLI returned an invalid pull request")
@@ -117,8 +120,16 @@ class GitHubBackend:
             if not isinstance(branch, str) or not isinstance(url, str) or not url:
                 raise TypeError("GitHub CLI returned incomplete pull-request data")
             if branch.startswith(source_branch_prefix):
-                urls.append(url)
-        return urls
+                matching_pull_requests[url] = branch
+        return matching_pull_requests
+
+    def list_open(
+        self,
+        workspace: Path,
+        source_branch_prefix: str,
+    ) -> dict[str, str]:
+        """Return matching open pull-request URLs mapped to source branches."""
+        return self._list_open_pull_requests(workspace, source_branch_prefix)
 
     def is_merged(self, workspace: Path, pull_request: str) -> bool:
         """Return whether the identified pull request has been merged."""

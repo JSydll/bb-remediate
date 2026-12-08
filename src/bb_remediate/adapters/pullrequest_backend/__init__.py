@@ -30,7 +30,11 @@ class PullRequestBackend(Protocol):
         """
         ...
 
-    def list_open(self, workspace: Path, source_branch_prefix: str) -> list[str]:
+    def list_open(
+        self,
+        workspace: Path,
+        source_branch_prefix: str,
+    ) -> dict[str, str]:
         """List open patch pull requests for a subset of source branches.
 
         Args:
@@ -38,7 +42,7 @@ class PullRequestBackend(Protocol):
             source_branch_prefix: Prefix to identify the pull requests by their source branches.
 
         Returns:
-            Open pull request identifiers.
+            Open pull request identifiers mapped to their source branch names.
         """
         ...
 

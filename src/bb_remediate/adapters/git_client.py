@@ -302,6 +302,44 @@ class GitClient:
             branch for branch in result.stdout.splitlines() if branch.startswith(prefix)
         ]
 
+    def list_files_at_ref(
+        self,
+        workspace: Path,
+        reference: str,
+        directory: Path,
+    ) -> list[Path]:
+        """List files beneath a directory in a Git reference."""
+        result = self._run(
+            workspace,
+            "ls-tree",
+            "-r",
+            "--name-only",
+            reference,
+            "--",
+            directory.as_posix(),
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to list files at {reference}:{directory} in {workspace}: "
+                f"{result.stderr.strip()}"
+            )
+        return [Path(path) for path in result.stdout.splitlines() if path]
+
+    def read_file_at_ref(
+        self,
+        workspace: Path,
+        reference: str,
+        path: Path,
+    ) -> str:
+        """Read a text file from a Git reference without changing the worktree."""
+        result = self._run(workspace, "show", f"{reference}:{path.as_posix()}")
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to read {reference}:{path} in {workspace}: "
+                f"{result.stderr.strip()}"
+            )
+        return result.stdout
+
     def is_merged(self, workspace: Path, branch: str, base: str) -> bool:
         """Return whether ``branch`` is an ancestor of ``base``.
 
