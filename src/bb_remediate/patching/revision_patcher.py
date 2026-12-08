@@ -2,12 +2,12 @@
 
 from dataclasses import dataclass
 
-from bb_remediate import LayerRemediationTask
 from bb_remediate.patching.base import PatcherBase
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     RevisionStrategy,
 )
+from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
 

@@ -3,10 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
 from bb_remediate.adapters.vulnscout import worker_pool as worker_pool_module
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.vulnscout.worker import VulnScoutAssessmentResult
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
 

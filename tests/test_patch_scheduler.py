@@ -1,8 +1,8 @@
 from pathlib import Path
 from threading import Barrier, Event, Thread
 
-from bb_remediate import PackageRemediationTask
 from bb_remediate.patching.patch_scheduler import PatchScheduler
+from bb_remediate.tasks import PackageRemediationTask
 
 
 def make_task(recipe: str) -> PackageRemediationTask:

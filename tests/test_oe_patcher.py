@@ -4,12 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
 from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
     CveAgent,
     CveMetadataExtractor,
     OpenEmbeddedPatcher,
 )
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 from bb_remediate.workspace import Workspace
 

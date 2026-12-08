@@ -15,8 +15,8 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
-from bb_remediate import PackageRemediationTask
 from bb_remediate.patching import UpstreamPatcher
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 from bb_remediate.workspace import Workspace
 

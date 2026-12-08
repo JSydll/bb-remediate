@@ -6,12 +6,13 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
 from bb_remediate.adapters.vulnscout.worker import (
     VulnScoutAssessmentResult,
 )
 from bb_remediate.adapters.vulnscout.worker_pool import VulnScoutWorkerPool
 from bb_remediate.assessment import AssessmentAgent
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
 _VALID_STATUSES = {"affected", "not_affected", "under_investigation"}

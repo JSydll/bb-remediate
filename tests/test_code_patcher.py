@@ -3,9 +3,10 @@ import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
-from bb_remediate import PackageRemediationTask, RemediationRecord
 from bb_remediate.adapters.agents import AgentCLIResult
+from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching.code_patcher import CodePatcher
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 

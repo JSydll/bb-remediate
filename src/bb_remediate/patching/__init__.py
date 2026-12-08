@@ -1,6 +1,6 @@
 from typing import Protocol, runtime_checkable
 
-from bb_remediate import PackageRemediationTask
+from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workspace import Workspace
 
 

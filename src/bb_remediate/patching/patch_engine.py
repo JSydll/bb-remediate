@@ -8,10 +8,10 @@ revision patcher.
 
 import logging
 
-from bb_remediate import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.patching import UpstreamPatcher
 from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.revision_patcher import RevisionPatcher
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 

@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal, Protocol, TypeAlias
 
-from bb_remediate import LayerRemediationTask
+from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
 RevisionStrategyName: TypeAlias = Literal[

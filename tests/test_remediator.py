@@ -2,11 +2,8 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
-from bb_remediate import (
-    LayerPackageVersion,
+from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
-    LayerRemediationTask,
-    PackageRemediationTask,
     RemediationRecord,
 )
 from bb_remediate.patching.patch_scheduler import (
@@ -17,6 +14,11 @@ from bb_remediate.patching.patch_scheduler import (
     PatchTask,
 )
 from bb_remediate.remediator import Remediator
+from bb_remediate.tasks import (
+    LayerPackageVersion,
+    LayerRemediationTask,
+    PackageRemediationTask,
+)
 from bb_remediate.workflow_config import WorkflowConfig
 
 

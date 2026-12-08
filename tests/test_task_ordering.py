@@ -1,9 +1,9 @@
-from bb_remediate import (
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.tasks import (
     UNASSESSED_PACKAGE_SEVERITY,
     LayerPackageVersion,
     LayerRemediationTask,
     PackageRemediationTask,
-    RemediationRecord,
     get_ordered_patch_tasks,
     get_package_severity,
 )

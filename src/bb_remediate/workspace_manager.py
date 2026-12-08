@@ -10,8 +10,9 @@ import re
 from pathlib import Path
 from zlib import crc32
 
-from bb_remediate import LayerRemediationTask, PackageRemediationTask
+from bb_remediate import ASSESSMENT_BRANCH_PREFIX, PATCH_BRANCH_PREFIX
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
@@ -22,9 +23,6 @@ class WorkspaceManager:
     The first configured workspace is the integration workspace. Additional
     workspaces are assigned consistently to package tasks.
     """
-
-    _ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
-    _PATCH_BRANCH_PREFIX = "bb-remediate/patch/"
 
     def __init__(self, git: GitClient, config: WorkflowConfig) -> None:
         """Initialize the manager and prepare all configured workspaces.
@@ -164,7 +162,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            self._ASSESSMENT_BRANCH_PREFIX,
+            ASSESSMENT_BRANCH_PREFIX,
             task.name,
         )
         self._prepare_feature_branch(
@@ -193,7 +191,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{self._ASSESSMENT_BRANCH_PREFIX}layer/",
+            f"{ASSESSMENT_BRANCH_PREFIX}layer/",
             task.name,
         )
         self._prepare_feature_branch(
@@ -221,7 +219,7 @@ class WorkspaceManager:
             RuntimeError: If the branch cannot be prepared.
             ValueError: If the task name has no branch-safe characters.
         """
-        branch = self._task_branch(self._PATCH_BRANCH_PREFIX, task.name)
+        branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
         self._prepare_feature_branch(
             workspace or self.get_workspace(task),
             branch,
@@ -248,7 +246,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{self._PATCH_BRANCH_PREFIX}layer/",
+            f"{PATCH_BRANCH_PREFIX}layer/",
             task.name,
         )
         self._prepare_feature_branch(
@@ -264,7 +262,7 @@ class WorkspaceManager:
             Unmerged patch branch names from the integration workspace.
         """
         workspace = self.integration_workspace
-        branches = self.git.list_branches(workspace, self._PATCH_BRANCH_PREFIX)
+        branches = self.git.list_branches(workspace, PATCH_BRANCH_PREFIX)
         return [
             branch
             for branch in branches
@@ -289,7 +287,7 @@ class WorkspaceManager:
         Raises:
             ValueError: If the task name has no branch-safe characters.
         """
-        branch = self._task_branch(self._PATCH_BRANCH_PREFIX, task.name)
+        branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
         return self._collect_on_staging(
             branch,
             workspace or self.get_workspace(task),
@@ -314,7 +312,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{self._PATCH_BRANCH_PREFIX}layer/",
+            f"{PATCH_BRANCH_PREFIX}layer/",
             task.name,
         )
         return self._collect_on_staging(
@@ -328,7 +326,7 @@ class WorkspaceManager:
         Returns:
             ``True`` if all completed branches were handled successfully.
         """
-        prefixes = (self._ASSESSMENT_BRANCH_PREFIX, self._PATCH_BRANCH_PREFIX)
+        prefixes = (ASSESSMENT_BRANCH_PREFIX, PATCH_BRANCH_PREFIX)
         branches_by_workspace: dict[Path, set[str]] = {}
         completed: set[str] = set()
 
