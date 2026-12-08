@@ -1,9 +1,5 @@
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
-
-AgentCLIName = Literal["codex", "aider"]
-PullrequestBackendName = Literal["github"]
 
 
 @dataclass(frozen=True)
@@ -31,50 +27,50 @@ class WorkflowConfig:
     """Product paths and workflow settings.
 
     Attributes:
-        product_context: VulnScout project-context including the threat model.
-        image_name: Integration image target.
+        sbom_path: Product SBOM path.
         workspace_roots: Repository clones with build caches; first is
             integration, remaining paths are used for task work, and the first
             is shared when it is the only configured path.
-        product_layer: Product layer path.
-        sbom_path: Product SBOM path.
-        remediation_records_dir: Record directory.
-        main_branch: Source branch.
-        staging_branch: Integration branch.
-        max_workers: Subprocess concurrency limit.
         product_name: Product identity used by external assessment tools.
         product_variant: Product revision identity used by external assessment tools.
-        state_dir: Persistent workflow state directory.
-        templates_dir: Optional directory containing workflow prompts,
-            commit-message, and pull-request-body templates. When omitted,
-            templates bundled with the package are used.
-        agent_config: Shared provider settings for assessment and patching tools.
-        agent_cli: Coding-agent CLI implementation selected for AI patchers.
+        product_layer: Product layer path.
+        product_context: VulnScout project-context including the threat model.
+        remediation_records_dir: Record directory.
+        image_name: Integration image target.
+        main_branch: Source branch.
+        staging_branch: Integration branch.
         bitbake_init_script: Optional Yocto environment setup script. When set,
             it is sourced separately for each workspace with that workspace's
             configured build directory.
         bitbake_build_dir: Build directory relative to each workspace root, or
             an absolute directory shared by all workspaces. Defaults to the
             workspace root.
+        state_dir: Persistent workflow state directory.
+        templates_dir: Optional directory containing workflow prompts,
+            commit-message, and pull-request-body templates. When omitted,
+            templates bundled with the package are used.
+        max_workers: Subprocess concurrency limit.
+        agent_config: Shared provider settings for assessment and patching tools.
+        agent_cli: Coding-agent CLI implementation selected for AI patchers.
 
     Paths are stored without loading or validation.
     """
 
-    image_name: str
-    workspace_roots: list[Path]
-    product_layer: Path
     sbom_path: Path
+    workspace_roots: list[Path]
+    product_name: str
+    product_variant: str
+    product_layer: Path
     product_context: Path
     remediation_records_dir: Path = Path("remediation-records")
+    image_name: str = field(kw_only=True)
     main_branch: str = "main"
     staging_branch: str = "bb-remediate/staging"
-    max_workers: int = 1
-    product_name: str = ""
-    product_variant: str = ""
-    state_dir: Path = Path(".bb-remediate")
-    templates_dir: Path | None = None
-    agent_config: AgentConfig = field(default_factory=AgentConfig)
-    agent_cli: AgentCLIName = "codex"
     bitbake_init_script: Path | None = None
     bitbake_build_dir: Path | None = None
-    pullrequest_backend: PullrequestBackendName = "github"
+    state_dir: Path = Path(".bb-remediate")
+    templates_dir: Path | None = None
+    max_workers: int = 1
+    agent_config: AgentConfig = field(default_factory=AgentConfig)
+    agent_cli: str = "codex"
+    pullrequest_backend: str = "github"

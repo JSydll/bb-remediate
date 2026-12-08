@@ -42,6 +42,8 @@ def make_config(*workspace_roots: Path) -> WorkflowConfig:
         product_layer=Path("meta-product"),
         sbom_path=Path("sbom.spdx.json"),
         product_context=Path("context.json"),
+        product_name="test-product",
+        product_variant="test-variant",
     )
 
 

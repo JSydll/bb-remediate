@@ -47,6 +47,8 @@ def test_patch_engine_routes_strategies_with_assigned_workspace(
             product_layer=tmp_path / "meta-product",
             sbom_path=tmp_path / "sbom.json",
             product_context=tmp_path / "context.json",
+            product_name="test-product",
+            product_variant="test-variant",
         ),
     )
     task = PackageRemediationTask(

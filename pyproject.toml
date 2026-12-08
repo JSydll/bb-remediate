@@ -10,6 +10,8 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
 dependencies = [
+    "PyYAML>=6.0",
+    "yamale>=6.0,<7",
     "yocto-security-tools>=1.3,<2",
 ]
 
@@ -26,7 +28,10 @@ docs = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/bb_remediate"]
-include = ["src/bb_remediate/templates/**"]
+include = [
+    "src/bb_remediate/templates/**",
+    "src/bb_remediate/schema/**",
+]
 
 [tool.hatch.version]
 path = "src/bb_remediate/_version.py"

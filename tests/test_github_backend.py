@@ -25,6 +25,8 @@ def test_factory_creates_github_backend() -> None:
         product_layer=Path("layer"),
         sbom_path=Path("sbom"),
         product_context=Path("context"),
+        product_name="test-product",
+        product_variant="test-variant",
     )
 
     assert isinstance(create_pullrequest_backend(config), GitHubBackend)

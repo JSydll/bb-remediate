@@ -21,6 +21,8 @@ def make_config(
         product_layer=tmp_path / "meta-example",
         sbom_path=tmp_path / "sbom.json",
         product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
         templates_dir=templates_dir,
     )
 

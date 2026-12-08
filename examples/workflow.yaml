@@ -1,0 +1,26 @@
+sbom_path: /home/ci/workspace/production-build/artifacts/product.spdx.json
+workspace_roots:
+  - /home/ci/workspaces/cve-remediation
+
+product_name: Example Product
+product_variant: example-product-1.0
+product_layer: sources/meta-product
+product_context: sources/meta-product/conf/product-context.json
+remediation_records_dir: sources/meta-product/remediation-records
+image_name: product-image
+main_branch: main
+staging_branch: cve/staging
+bitbake_init_script: init-env
+bitbake_build_dir: build
+
+state_dir: .bb-remediate
+max_workers: 2
+
+agent_config:
+  provider: openai
+  model: gpt-6-luna
+  base_url: https://api.openai.com/v1
+  credential_env: OPENAI_API_KEY
+agent_cli: codex
+
+pullrequest_backend: github

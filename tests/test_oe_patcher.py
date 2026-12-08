@@ -43,6 +43,8 @@ def make_config(tmp_path: Path, *, agent: AgentConfig | None = None) -> Workflow
         product_layer=tmp_path / "meta-product",
         sbom_path=tmp_path / "sbom.spdx.json",
         product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
         state_dir=tmp_path / "state",
         agent_config=agent
         or AgentConfig(

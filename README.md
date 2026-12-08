@@ -32,7 +32,7 @@ proposes remediation strategies.
 Only for human-approved strategies, the **patching** stage then performs the 
 actual metadata or code changes and runs per-package and integration builds.
 
-> ⚠️ As the actual verification of patches remains specific to the product. 
+> ⚠️ The actual verification of patches remains specific to the product. 
 The implemented workflow assumes and requires existing integration and system 
 tests to be useful in productive scenarios.
 
@@ -74,8 +74,8 @@ python -m pip install .
 bb-remediate --help
 ```
 
-The command accepts `assess`, `patch`, or `run` and requires a JSON workflow
-configuration.
+The command accepts `assess`, `patch`, or `run` and requires a YAML workflow
+configuration. See the [example configuration](examples/workflow.yaml).
 
 ## WORK IN PROGRESS
 
@@ -87,7 +87,6 @@ configuration.
 - Code patcher extension: Letting it run ptest
 - Actual integration testing with a real project!
 - Logging for external tool calls, following the bitbake conventions
-- Schema validation for WorkflowConfig
 - Cleanup and refactoring
 
 ## Contributions

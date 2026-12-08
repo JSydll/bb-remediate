@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import argparse
-import json
 import logging
 from collections.abc import Callable
+from functools import cache
+from importlib.resources import files
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
+
+import yamale
+import yaml
+from yamale.schema import Schema
+from yamale.yamale_error import YamaleError
 
 from bb_remediate import RemediationTaskFactory
 from bb_remediate._version import __version__
@@ -31,7 +37,7 @@ from bb_remediate.patching.revision_strategy import (
     RecipeCherryPickStrategy,
 )
 from bb_remediate.remediator import Remediator
-from bb_remediate.workflow_config import AgentCLIName, AgentConfig, WorkflowConfig
+from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 from bb_remediate.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -44,23 +50,45 @@ def _config_path(value: str, config_dir: Path) -> Path:
     return path.resolve()
 
 
+@cache
+def _config_schema() -> Schema:
+    schema_source = (
+        files("bb_remediate")
+        .joinpath("schema/workflow.schema.yaml")
+        .read_text(encoding="utf-8")
+    )
+    return yamale.make_schema(content=schema_source)
+
+
 def load_config(path: Path) -> WorkflowConfig:
-    """Load a workflow configuration from a JSON file.
+    """Load a schema-validated YAML workflow configuration.
 
     Relative paths are resolved relative to the configuration file.
 
     Args:
-        path: JSON configuration file.
+        path: YAML configuration file.
 
     Returns:
         The workflow configuration.
 
     Raises:
         OSError: If the configuration file cannot be read.
-        ValueError: If the file contains invalid JSON.
+        ValueError: If the file contains invalid YAML or does not match the schema.
     """
     path = path.expanduser().resolve()
-    config_values: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    try:
+        config_values: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ValueError(
+            f"Invalid YAML workflow configuration at {path}: {error}"
+        ) from error
+    try:
+        yamale.validate(_config_schema(), [(config_values, str(path))], strict=True)
+    except YamaleError as error:
+        raise ValueError(
+            f"Invalid workflow configuration at {path}: {error}"
+        ) from error
+
     config_dir = path.parent
     path_fields = (
         "product_layer",
@@ -81,8 +109,6 @@ def load_config(path: Path) -> WorkflowConfig:
         ]
     if "agent_config" in config_values:
         config_values["agent_config"] = AgentConfig(**config_values["agent_config"])
-    if "agent_cli" in config_values:
-        config_values["agent_cli"] = cast(AgentCLIName, config_values["agent_cli"])
 
     config_values.setdefault(
         "remediation_records_dir", _config_path("remediation-records", config_dir)
@@ -158,7 +184,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "--config",
             type=Path,
             required=True,
-            help="path to a JSON workflow configuration",
+            help="path to a YAML workflow configuration",
         )
     return parser
 
@@ -171,15 +197,14 @@ def main(argv: list[str] | None = None) -> int:
         level=getattr(logging, args.log_level),
         format="%(levelname)s: %(message)s",
     )
-    remediator = _create_remediator(load_config(args.config))
     try:
-        config = load_config(args.config)
-        operation: Callable[[WorkflowConfig], bool] = {
+        remediator = _create_remediator(load_config(args.config))
+        operation: Callable[[], bool] = {
             "assess": remediator.assess,
             "patch": remediator.patch,
             "run": remediator.run,
         }[args.command]
-        if operation(config):
+        if operation():
             return 0
         logger.error(f"{args.command.capitalize()} workflow failed")
         return 1

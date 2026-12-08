@@ -241,6 +241,8 @@ def test_workflow_config_defaults_to_codex_agent_cli(tmp_path: Path) -> None:
         product_layer=tmp_path / "meta-product",
         sbom_path=tmp_path / "sbom.json",
         product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
         agent_config=AgentConfig(provider="openai", model="gpt-example"),
     )
 
@@ -255,6 +257,8 @@ def test_workflow_config_can_select_aider_agent_cli(tmp_path: Path) -> None:
         product_layer=tmp_path / "meta-product",
         sbom_path=tmp_path / "sbom.json",
         product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
         agent_config=AgentConfig(
             provider="local",
             model="local-model",
@@ -275,6 +279,8 @@ def test_workflow_config_rejects_unknown_agent_cli_at_factory(
         product_layer=tmp_path / "meta-product",
         sbom_path=tmp_path / "sbom.json",
         product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
         agent_cli="unsupported",  # type: ignore[arg-type]
     )
 
