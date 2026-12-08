@@ -1,10 +1,10 @@
 """Task models and orchestration for remediation workflows.
 
 ``RemediationTaskVisitor`` dispatches package and layer tasks to their
-respective handlers. ``SBOMFinding``, ``PackageRemediationTask``,
-``LayerPackageVersion``, and ``LayerRemediationTask`` represent findings and
-the package- or layer-scoped work derived from them. ``RemediationTaskFactory``
-provides a facade over the assessment, patch, and layer task factories.
+respective handlers. ``PackageRemediationTask``, ``LayerPackageVersion``, and
+``LayerRemediationTask`` represent the package- or layer-scoped work derived
+from findings. ``RemediationTaskFactory`` provides a facade over the
+assessment, patch, and layer task factories.
 """
 
 from __future__ import annotations
@@ -63,18 +63,6 @@ class RemediationTaskVisitor:
             The value returned by the layer-task callback.
         """
         return self._on_layer_task(task)
-
-
-@dataclass(frozen=True)
-class SBOMFinding:
-    """Finding metadata extracted from an SPDX 3 package relationship."""
-
-    vulnerability_id: str
-    recipe: str
-    layer: str
-    current_version: str
-    summary: str
-    affected_sources: list[str]
 
 
 @dataclass
@@ -228,13 +216,41 @@ def get_ordered_patch_tasks(
 class RemediationTaskFactory:
     """Facade for creating assessment, patch, and layer remediation tasks."""
 
+    def __init__(
+        self,
+        config: WorkflowConfig,
+        workspace_manager: WorkspaceManager,
+        pull_request_backend: PullRequestBackend,
+    ) -> None:
+        """Initialize task factories for the configured workspace.
+
+        Args:
+            config: Workflow configuration used by all task factories.
+            workspace_manager: Manager providing the integration workspace and
+                Git operations.
+            pull_request_backend: Backend used to discover open assessment
+                pull requests.
+        """
+        from bb_remediate.tasks.assessment_task_factory import AssessmentTaskFactory
+        from bb_remediate.tasks.layer_task_factory import LayerTaskFactory
+        from bb_remediate.tasks.patch_task_factory import PatchTaskFactory
+
+        integration_workspace = Path(workspace_manager.integration_workspace)
+        self.assessment_factory = AssessmentTaskFactory(
+            config,
+            workspace_manager,
+            pull_request_backend,
+        )
+        self.patch_factory = PatchTaskFactory(config, integration_workspace)
+        self.layer_factory = LayerTaskFactory(config, integration_workspace)
+
     def create_assessment_tasks(self) -> list[PackageRemediationTask]:
         """Create package tasks for SBOM findings not yet assessed.
 
         Returns:
             Package tasks for findings not covered by existing proposals.
         """
-        ...
+        return self.assessment_factory.create_assessment_tasks()
 
     def create_patch_tasks(self) -> list[PackageRemediationTask]:
         """Create package tasks from approved remediation records.
@@ -242,7 +258,7 @@ class RemediationTaskFactory:
         Returns:
             Package tasks representing remediation records ready for patching.
         """
-        ...
+        return self.patch_factory.create_patch_tasks()
 
     def create_layer_tasks(
         self,
@@ -257,4 +273,4 @@ class RemediationTaskFactory:
         Returns:
             Layer tasks for applicable package findings.
         """
-        ...
+        return self.layer_factory.create_layer_tasks(package_tasks)

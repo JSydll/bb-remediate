@@ -31,6 +31,7 @@ generic findings from an SBOM into the context of the specific product and
 proposes remediation strategies.
 Only for human-approved strategies, the **patching** stage then performs the 
 actual metadata or code changes and runs per-package and integration builds.
+Remediation records are persisted and loaded as schema-validated YAML.
 
 > ⚠️ The actual verification of patches remains specific to the product. 
 The implemented workflow assumes and requires existing integration and system 
@@ -79,8 +80,6 @@ configuration. See the [example configuration](examples/workflow.yaml).
 
 ## WORK IN PROGRESS
 
-- SBOM import and remediation task creation
-  - Identifying pending and accepted remediation records
 - Revision patcher design and implementation
   - Selection of patch strategies (e.g. skipping layer/recipe upgrades)
   - Check if PatcherBase still needed

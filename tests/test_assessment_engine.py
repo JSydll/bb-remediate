@@ -4,12 +4,12 @@ from threading import Barrier, Lock
 import pytest
 import yaml
 
+from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
-from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.workflow_config import WorkflowConfig
 
 
