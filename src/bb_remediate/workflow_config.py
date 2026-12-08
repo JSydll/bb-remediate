@@ -1,5 +1,14 @@
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
+from typing import Any
+
+import yamale
+import yaml
+from yamale.schema import Schema
+from yamale.yamale_error import YamaleError
+
+from bb_remediate import SCHEMAS_PATH
 
 
 @dataclass(frozen=True)
@@ -74,3 +83,77 @@ class WorkflowConfig:
     agent_config: AgentConfig = field(default_factory=AgentConfig)
     agent_cli: str = "codex"
     pullrequest_backend: str = "github"
+
+
+def _config_path(value: str, config_dir: Path) -> Path:
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = config_dir / path
+    return path.resolve()
+
+
+@cache
+def _config_schema() -> Schema:
+    schema_source = SCHEMAS_PATH.joinpath("workflow.schema.yaml").read_text(
+        encoding="utf-8"
+    )
+    return yamale.make_schema(content=schema_source)
+
+
+def load_workflow_config(path: Path) -> WorkflowConfig:
+    """Load a schema-validated YAML workflow configuration.
+
+    Relative paths are resolved relative to the configuration file.
+
+    Args:
+        path: YAML configuration file.
+
+    Returns:
+        The parsed workflow configuration.
+
+    Raises:
+        OSError: If the configuration file cannot be read.
+        ValueError: If the YAML is invalid or the configuration does not match
+            the schema.
+    """
+    path = path.expanduser().resolve()
+    try:
+        config_values: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as error:
+        raise ValueError(
+            f"Invalid YAML workflow configuration at {path}: {error}"
+        ) from error
+
+    try:
+        yamale.validate(_config_schema(), [(config_values, str(path))], strict=True)
+    except YamaleError as error:
+        raise ValueError(
+            f"Invalid workflow configuration at {path}: {error}"
+        ) from error
+
+    config_dir = path.parent
+    path_fields = (
+        "product_layer",
+        "sbom_path",
+        "product_context",
+        "remediation_records_dir",
+        "state_dir",
+        "templates_dir",
+        "bitbake_init_script",
+        "bitbake_build_dir",
+    )
+    for name in path_fields:
+        if name in config_values and config_values[name] is not None:
+            config_values[name] = _config_path(config_values[name], config_dir)
+    if "workspace_roots" in config_values:
+        config_values["workspace_roots"] = [
+            _config_path(root, config_dir) for root in config_values["workspace_roots"]
+        ]
+    if "agent_config" in config_values:
+        config_values["agent_config"] = AgentConfig(**config_values["agent_config"])
+
+    config_values.setdefault(
+        "remediation_records_dir", _config_path("remediation-records", config_dir)
+    )
+    config_values.setdefault("state_dir", _config_path(".bb-remediate", config_dir))
+    return WorkflowConfig(**config_values)

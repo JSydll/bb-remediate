@@ -5,16 +5,8 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Callable
-from functools import cache
 from pathlib import Path
-from typing import Any
 
-import yamale
-import yaml
-from yamale.schema import Schema
-from yamale.yamale_error import YamaleError
-
-from bb_remediate import SCHEMAS_PATH
 from bb_remediate._version import __version__
 from bb_remediate.adapters.agents import create_agent_cli
 from bb_remediate.adapters.bitbake import Bitbake
@@ -37,82 +29,10 @@ from bb_remediate.patching.revision_strategy import (
 )
 from bb_remediate.remediator import Remediator
 from bb_remediate.tasks import RemediationTaskFactory
-from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
+from bb_remediate.workflow_config import WorkflowConfig, load_workflow_config
 from bb_remediate.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
-
-
-def _config_path(value: str, config_dir: Path) -> Path:
-    path = Path(value).expanduser()
-    if not path.is_absolute():
-        path = config_dir / path
-    return path.resolve()
-
-
-@cache
-def _config_schema() -> Schema:
-    schema_source = SCHEMAS_PATH.joinpath("workflow.schema.yaml").read_text(
-        encoding="utf-8"
-    )
-    return yamale.make_schema(content=schema_source)
-
-
-def load_config(path: Path) -> WorkflowConfig:
-    """Load a schema-validated YAML workflow configuration.
-
-    Relative paths are resolved relative to the configuration file.
-
-    Args:
-        path: YAML configuration file.
-
-    Returns:
-        The workflow configuration.
-
-    Raises:
-        OSError: If the configuration file cannot be read.
-        ValueError: If the file contains invalid YAML or does not match the schema.
-    """
-    path = path.expanduser().resolve()
-    try:
-        config_values: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
-    except yaml.YAMLError as error:
-        raise ValueError(
-            f"Invalid YAML workflow configuration at {path}: {error}"
-        ) from error
-    try:
-        yamale.validate(_config_schema(), [(config_values, str(path))], strict=True)
-    except YamaleError as error:
-        raise ValueError(
-            f"Invalid workflow configuration at {path}: {error}"
-        ) from error
-
-    config_dir = path.parent
-    path_fields = (
-        "product_layer",
-        "sbom_path",
-        "product_context",
-        "remediation_records_dir",
-        "state_dir",
-        "templates_dir",
-        "bitbake_init_script",
-        "bitbake_build_dir",
-    )
-    for name in path_fields:
-        if name in config_values and config_values[name] is not None:
-            config_values[name] = _config_path(config_values[name], config_dir)
-    if "workspace_roots" in config_values:
-        config_values["workspace_roots"] = [
-            _config_path(root, config_dir) for root in config_values["workspace_roots"]
-        ]
-    if "agent_config" in config_values:
-        config_values["agent_config"] = AgentConfig(**config_values["agent_config"])
-
-    config_values.setdefault(
-        "remediation_records_dir", _config_path("remediation-records", config_dir)
-    )
-    config_values.setdefault("state_dir", _config_path(".bb-remediate", config_dir))
-    return WorkflowConfig(**config_values)
 
 
 def _create_remediator(config: WorkflowConfig) -> Remediator:
@@ -201,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s: %(message)s",
     )
     try:
-        remediator = _create_remediator(load_config(args.config))
+        remediator = _create_remediator(load_workflow_config(args.config))
         operation: Callable[[], bool] = {
             "assess": remediator.assess,
             "patch": remediator.patch,
