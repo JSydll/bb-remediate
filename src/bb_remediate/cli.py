@@ -41,18 +41,23 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     git = GitClient()
     workspace_manager = WorkspaceManager(git, config)
 
-    assessment_engine = AssessmentEngine(VulnScoutAgent(config), config)
-
     agent_cli = create_agent_cli(config)
-    recipe_cherry_pick = RecipeCherryPickStrategy()
+    assessment_engine = AssessmentEngine(
+        VulnScoutAgent(config),
+        config,
+    )
+    recipe_version_update_cherrypick = RecipeCherryPickStrategy()
     layer_revision_update = LayerRevisionUpdateStrategy()
-    package_upgrade = PackageUpgradeStrategy()
+    package_upgrade = PackageUpgradeStrategy(
+        build_sbom_path=config.build_sbom_path,
+    )
     revision_patcher = RevisionPatcher(
         strategies=(
-            recipe_cherry_pick,
+            recipe_version_update_cherrypick,
             layer_revision_update,
             package_upgrade,
         ),
+        config=config.patcher_config,
     )
     upstream_patcher = OpenEmbeddedPatcher(config)
     code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake, git=git)
@@ -113,7 +118,14 @@ def _build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run the CLI command and return its process exit status."""
+    """Run the CLI command and return its process exit status.
+
+    Args:
+        argv: Optional command-line arguments; defaults to ``sys.argv``.
+
+    Returns:
+        Process exit status, where zero indicates success.
+    """
     parser = _build_parser()
     args = parser.parse_args(argv)
     logging.basicConfig(

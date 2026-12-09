@@ -98,7 +98,7 @@ def package_record(identifier: str, *, status: str | None = None) -> dict[str, o
         "affected_sources": [],
         "recommendation_rationale": "Upgrade",
         "threat_model_context": "Product context",
-        "strategy": "upstream",
+        "strategy": "layer_revision_update",
         "severity": "HIGH",
         "assessment_status": status,
     }

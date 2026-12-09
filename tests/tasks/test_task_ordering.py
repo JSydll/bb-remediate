@@ -21,7 +21,7 @@ def make_package_task(name: str, *severities: str) -> PackageRemediationTask:
             affected_sources=[],
             recommendation_rationale="",
             threat_model_context="",
-            strategy="code",
+            strategy="custom_patch",
             severity=severity,
         )
         for index, severity in enumerate(severities)

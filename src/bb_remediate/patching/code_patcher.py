@@ -15,7 +15,6 @@ from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment.remediation_records import RemediationRecord
-from bb_remediate.patching.base import PatcherBase
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
@@ -24,7 +23,7 @@ _PROMPT_TEMPLATE = TEMPLATES_PATH.joinpath("code_patcher.prompt")
 _COMMIT_MSG_TEMPLATE = TEMPLATES_PATH.joinpath("code_patcher.commit_msg")
 
 
-class CodePatcher(PatcherBase):
+class CodePatcher:
     """Create per-vulnerability commits in devtool's recipe workspace.
 
     Args:

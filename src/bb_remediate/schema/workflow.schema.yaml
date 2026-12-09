@@ -10,15 +10,25 @@ main_branch: str(required=False)
 staging_branch: str(required=False)
 bitbake_init_script: any(str(), null(), required=True)
 bitbake_build_dir: any(str(), null(), required=False)
+build_sbom_path: any(str(), null(), required=False)
 state_dir: str(required=False)
 max_workers: int(min=1, required=False)
 templates_dir: any(str(), null(), required=False)
 agent_config: include('agent_config', required=False)
 agent_cli: enum('codex', 'aider', required=False)
 pullrequest_backend: enum('github', required=False)
+patching: include('patching', required=False)
 ---
 agent_config:
   provider: str(required=False)
   model: any(str(), null(), required=False)
   base_url: any(str(), null(), required=False)
   credential_env: str(required=False)
+patching:
+  strategies: include('patcher_strategies', required=False)
+  upstream_layers: map(str(), include('upstream_layer'), required=False)
+upstream_layer:
+  enabled: include('patcher_strategies', required=False)
+  fork_url: any(str(), null(), required=False)
+patcher_strategies:
+  list(enum('recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch'))

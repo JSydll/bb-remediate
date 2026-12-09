@@ -6,8 +6,12 @@ The revision patcher should remediate affected recipes with the smallest
 practical change to the product. It must prefer a targeted, single-recipe
 operation over advancing an entire layer revision, and prefer either of those
 over maintaining a product-owned recipe definition. The patcher evaluates
-strategies in this impact order, but chooses an execution plan for the whole
-layer task before applying any of them.
+only the strategy approved for each remediation record. For a known fixed
+version, the initial assessment should select the first enabled strategy in
+this order: recipe version update, layer revision update, then package
+upgrade. Without a known fixed version, it should prefer an upstream patch
+backport, then a custom patch. A custom patch is a last resort. The assessment
+record containing that default must be approved before patching.
 
 All changes are prepared on the task's feature branch in its isolated workspace.
 The patcher must retain enough provenance to explain which strategy it used,
@@ -21,7 +25,7 @@ Implement the three execution alternatives as separate strategies:
 - `RecipeCherryPickStrategy` finds and applies a suitable upstream recipe
   version-bump commit through the configured layer fork.
 - `LayerRevisionUpdateStrategy` evaluates and applies a stable revision change
-  for one community layer.
+  for one upstream layer.
 - `PackageUpgradeStrategy` creates and validates a product-owned recipe
   upgrade, using `devtool` as one possible implementation mechanism.
 
@@ -34,85 +38,71 @@ candidate and returns a structured outcome. Inject enabled strategy instances
 and their required adapters/configuration; do not have `RevisionPatcher`
 instantiate Git, BitBake, devtool, setup-editing, or agent clients internally.
 
-`RevisionPatcher` owns whole-task planning and orchestration. It evaluates all
-enabled strategies without mutation, selects a complete non-redundant plan
-across recipe requirements, rejects uncovered requirements, then executes
-selected candidates through their owning strategies and retains outcomes.
-Layer updates may cover several recipes, so plan selection must consider the
-whole task before execution. Keep candidate discovery, strategy-specific
-commands, agent prompts, and setup-file editing inside the relevant strategy
-or its narrow collaborators; do not extract a separate planner, validator, or
-executor without a demonstrated need.
+`RevisionPatcher` owns whole-task planning and orchestration. Each remediation
+record contains one approved strategy. It evaluates candidates only from those
+strategies, selects a complete non-redundant plan across recipe requirements,
+rejects uncovered requirements, then executes selected candidates through
+their owning strategies and retains outcomes. Layer updates may cover several
+recipes, so plan selection must consider the whole task before execution.
+Keep candidate discovery, strategy-specific commands, agent prompts, and
+setup-file editing inside the relevant strategy or its narrow collaborators;
+do not extract a separate planner, validator, or executor without a
+demonstrated need.
 
-The strategy boundary is not a fallback chain. Candidate evaluation across
-the three strategies happens before mutation. If an execution fails, record
-the failure and any partial state; retrying with a different candidate is
-allowed only after safely restoring task-owned state and explicitly
-revalidating or replacing the plan. A strategy must not silently switch to a
-different strategy or claim success based only on its own command completing.
+The strategy boundary is not an execution fallback chain. Evaluate only the
+approved strategy first. If it has no viable candidate, check subsequent
+enabled strategies in priority order without applying them. When one has a
+viable candidate, update the remediation record on a fresh assessment feature
+branch, publish it for human review, and stop the current patch run. Never
+execute that replacement until its assessment is approved. An execution
+failure is recorded with any partial state; it does not itself authorize a
+different strategy. A strategy must not claim success based only on its own
+command completing.
 
 ## Strategy configuration
 
-`WorkflowConfig` should expose configuration for selecting the patching
-strategies available to a workflow. It should cover the existing package
-patchers as well as layer-revision strategies and their sub-strategies, so a
-user can independently enable or disable, for example, upstream package
-patching, code patching, recipe-level cherry-picks, layer revision updates, or
-`devtool upgrade`.
-
-The evaluation phase must consider only enabled strategies. A disabled
-strategy is unavailable, not a failed attempt, and must not be invoked as an
-implicit fallback. Configuration should make the enabled strategies and their
-preference/order explicit while allowing the evaluator to choose among them
-for whole-layer coverage and impact. Validate configuration up front and
-report invalid or contradictory selections clearly.
+`patching.strategies` is a list of strategy names declared by the workflow
+schema. If omitted, all schema-supported strategies are available; if set,
+only listed strategies are enabled. Select the initial strategy
+deterministically from the fixed-version information and priority order above,
+skipping disabled strategies and strategies whose required fork is missing.
+Record the selected strategy and rationale for review. The approved record,
+rather than the enabled-strategy list, determines which strategy the patcher
+may execute.
 
 The cherry-pick sub-strategy additionally requires downstream-fork
-configuration for the specific community layer being changed: a writable,
-durable fork remote. A product commonly uses several community layers, so any
+configuration for the specific upstream layer being changed: a writable,
+durable fork remote. A product commonly uses several upstream layers, so any
 fork override must be keyed by the layer's identity. Do not duplicate values
 that can be reliably read from the product's existing layer setup, such as the
 layer's upstream URL, current revision, or the path to its setup declaration.
 The product setup remains authoritative for those values. If a fork URL is
 needed, it is new configuration and may be supplied as a per-layer override.
-If the fork is not configured for a layer or the strategy is disabled, exclude
-recipe cherry-picks for that layer and evaluate its other enabled options. Do
-not silently cherry-pick only into the local workspace, since that would not
-provide a reproducible layer revision.
+If the fork is not configured for a layer or the strategy is disabled, mark
+the approved strategy unavailable. Propose a replacement for human review
+rather than executing another enabled strategy. Do not silently cherry-pick
+only into the local workspace, since that would not provide a reproducible
+layer revision.
 
-One possible JSON shape is shown below; this is a design example, not a
-currently supported configuration format:
+For example:
 
-```json
-{
-  "patching": {
-    "strategies": {
-      "recipe_cherry_pick": true,
-      "layer_revision_update": true,
-      "package_upgrade": true,
-      "backport_fixes": true,
-      "custom_patches": true
-    },
-    "community_layers": {
-      "meta-networking": {
-        "recipe_cherry_pick": {
-          "enabled": false,
-          "fork_url": "ssh://git.example.com/team/meta-networking.git"
-        }
-      },
-      "meta-oe": {
-        "recipe_cherry_pick": {
-          "enabled": true,
-          "fork_url": "ssh://git.example.com/team/meta-openembedded.git"
-        }
-      }
-    }
-  }
-}
+```yaml
+patching:
+  strategies:
+    - recipe_version_update_cherrypick
+    - layer_revision_update
+    - package_upgrade
+  upstream_layers:
+    meta-networking:
+      enabled: [layer_revision_update]
+      fork_url: ssh://git.example.com/team/meta-networking.git
+    meta-oe:
+      enabled: [recipe_version_update_cherrypick]
+      fork_url: ssh://git.example.com/team/meta-openembedded.git
 ```
 
-Here, strategy availability is enabled globally, but recipe cherry-picks are
-disabled specifically for `meta-networking` and enabled for `meta-oe`. The
+The example shows the supported YAML shape. A layer's optional `enabled` list
+overrides the global selection for that layer. The
 product setup already identifies each layer's upstream URL, selected revision,
 and where that layer is declared; do not repeat these in patching config.
 `fork_url` is shown because it identifies a new downstream destination, not
@@ -123,7 +113,7 @@ identity to its existing setup entry. Update that entry through the project's
 setup mechanism, preserving unrelated setup values.
 
 Prefer typed nested configuration objects (for example, `PatchingConfig` with
-package and layer settings, plus a mapping of community-layer strategy
+package and layer settings, plus a mapping of upstream-layer strategy
 overrides) over scattered booleans on `WorkflowConfig`. Parse nested JSON into
 those types in `load_config`, and validate cross-field requirements before
 creating workspaces. Define how unknown layer identities are handled; do not
@@ -147,33 +137,32 @@ agent explain the limitation and mark the strategy unavailable rather than
 guessing. Add support for other setup formats behind a small adapter boundary
 when a real product requires them.
 
-Keep strategy choice separate from assessment recommendations: a record may
-recommend a package patch, but user configuration determines which patchers
-are available. A disabled or unavailable strategy should produce a clear
-planning reason, such as `recipe_cherry_pick disabled` or `fork URL missing`,
-not a failed execution attempt.
+The initial assessment records the prioritized default strategy and rationale
+for each affected finding. Approval applies only to that strategy. If its
+non-mutating evaluation finds no viable candidate, record a clear reason, such
+as `recipe_version_update_cherrypick disabled` or `fork URL missing`, then
+evaluate the next enabled strategy. Any viable replacement requires a new
+human review.
 
 ## Evaluation before execution
 
-Before changing the feature branch, evaluate remediation options for every
-affected community layer, grouping recipe requirements by the layer that
+Before changing the feature branch, evaluate the approved strategy for every
+affected upstream layer, grouping recipe requirements by the layer that
 provides their recipes. A layer revision can update several affected recipes
-within that layer at once, so choosing and applying a per-recipe fix
-immediately may create changes that become redundant if that layer is
-subsequently advanced. Do not assume a single upstream revision or downstream
-fork applies across all community layers.
+within that layer at once. If the approved strategy has no viable candidate,
+evaluate subsequent enabled strategies in priority order without applying
+them; a viable replacement is an assessment update for human review, not
+permission to continue patching. Do not assume a single upstream revision or
+downstream fork applies across all upstream layers.
 
 The evaluation should:
 
 - Enumerate the affected recipes and their required fixed versions.
-- Identify candidate upstream recipe commits for each affected recipe.
-- Identify the current layer-revision mechanism and, with an AI agent, assess
-  any plausible stable upstream revision, its recipe-version coverage, and its
-  product-wide side effects.
-- Identify which uncovered recipes could be upgraded with `devtool` if neither
-  upstream option is suitable.
-- Compare the candidates by scope, expected side effects, confidence, and
-  validation effort, then produce an explicit execution plan before applying
+- Identify candidates for the approved strategy and determine their recipe
+  coverage.
+- If no complete candidate plan exists, evaluate the next enabled strategy in
+  the documented priority order, without mutating the feature branch.
+- Record candidate evidence and produce an explicit plan before applying
   changes.
 
 The plan must prefer single-recipe changes where they provide the required
@@ -192,7 +181,7 @@ plan explicitly; do not silently layer additional strategies over partial or
 obsolete changes.
 
 A plan can be represented as structured data rather than free-form agent
-output. Keep independent plans or plan sections for each community layer. For
+output. Keep independent plans or plan sections for each upstream layer. For
 example:
 
 ```json
@@ -208,7 +197,7 @@ example:
       },
       "selected": ["layer_revision_update"],
       "skipped": {
-        "recipe_cherry_pick": "disabled for meta-networking",
+        "recipe_version_update_cherrypick": "disabled for meta-networking",
         "package_upgrade": "requirement covered by layer revision"
       }
     },
@@ -217,10 +206,10 @@ example:
       "requirements": {
         "libfoo": {
           "required_version": "2.4.1",
-          "covered_by": "recipe_cherry_pick"
+          "covered_by": "recipe_version_update_cherrypick"
         }
       },
-      "selected": ["recipe_cherry_pick"],
+      "selected": ["recipe_version_update_cherrypick"],
       "skipped": {
         "layer_revision_update": "broader layer changes not justified",
         "package_upgrade": "upstream recipe commit available"
@@ -343,8 +332,9 @@ Before accepting the result, verify that:
 
 If history cannot be inspected, the recipe or branch cannot be identified
 unambiguously, no suitable commit exists, or the change fails validation, do
-not guess or silently skip verification; continue to the next strategy where
-safe.
+not guess or silently skip verification. If the approved strategy is
+infeasible before execution, propose a replacement for human review; do not
+switch strategies in the current run.
 
 ### 2. Advance the layer to an acceptable stable upstream revision
 
@@ -431,7 +421,7 @@ same. Likewise, keep unavailable/configuration errors distinct from failed
 execution so a disabled or unsafe option is not mistaken for a failed attempt.
 
 The task model provides the layer boundary: a `LayerRemediationTask` represents
-exactly one community layer, and every package in `task.packages` must be
+exactly one upstream layer, and every package in `task.packages` must be
 supplied by that layer. The planner can therefore evaluate one layer's package
 requirements and use that task's layer identity and configuration throughout.
 Maintain this invariant when creating layer tasks. Strategies use the task's
@@ -469,9 +459,9 @@ operation.
 
 The revision patcher is complete when focused tests demonstrate that it:
 
-- Evaluates enabled strategies without mutating the workspace, selects and
-  validates a complete non-redundant plan, and executes only the selected
-  strategy actions with explicit outcomes.
+- Evaluates only approved strategies without mutating the workspace, checks
+  subsequent strategies in priority order when no complete candidate exists,
+  and publishes a viable replacement for human review without executing it.
 - Reconsiders `PatcherBase` and shared `CodePatcher` responsibilities, keeping
   only useful common contracts/helpers and preserving existing patcher
   behavior.
@@ -479,16 +469,17 @@ The revision patcher is complete when focused tests demonstrate that it:
   invalid selections or missing cherry-pick fork prerequisites explicitly.
 - Loads nested strategy configuration from JSON and validates its types,
   defaults, and cross-field requirements.
-- Evaluates all affected recipes and plausible layer updates before changing the
-  feature branch, and produces a plan that avoids redundant recipe changes when
-  a layer update is selected.
+- Evaluates all affected recipes under the approved strategy before changing
+  the feature branch, and produces a plan that avoids redundant recipe changes
+  when that strategy is a layer update.
 - Selects the existing upstream single-recipe commit when it is a valid,
   unambiguous fix, publishes the cherry-pick to the configured downstream fork,
   and pins that fork revision in the feature branch.
 - Refuses unsafe fork operations, including a dirty checkout, unexpected base,
   unconfigured remote, non-immutable layer pin, or unrelated recipe changes.
-- Falls through safely for missing, ambiguous, conflicting, or invalid
-  upstream changes.
+- On missing, ambiguous, conflicting, or invalid candidates, evaluates the
+  next enabled strategy without applying it and requests human approval for
+  any viable replacement.
 - Requests an agent assessment during evaluation before any full layer revision
   update and applies only an update that passes the side-effect and validation
   gates.

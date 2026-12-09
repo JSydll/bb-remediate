@@ -9,6 +9,7 @@ from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
 from bb_remediate import SCHEMAS_PATH
+from bb_remediate.patching.patcher_config import PatcherConfig, parse_patcher_config
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class WorkflowConfig:
         bitbake_build_dir: Build directory relative to each workspace root, or
             an absolute directory shared by all workspaces. Defaults to the
             workspace root.
+        build_sbom_path: Optional SBOM path emitted by a per-task image build.
         state_dir: Persistent workflow state directory.
         templates_dir: Optional directory containing workflow prompts,
             commit-message, and pull-request-body templates. When omitted,
@@ -61,8 +63,10 @@ class WorkflowConfig:
         max_workers: Subprocess concurrency limit.
         agent_config: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
+        patcher_config: Strategy availability and per-layer fork configuration.
 
-    Paths are stored without loading or validation.
+    Paths are stored without loading or validation. ``build_sbom_path`` is
+    absolute or relative to each task workspace's BitBake build directory.
     """
 
     sbom_path: Path
@@ -77,12 +81,19 @@ class WorkflowConfig:
     staging_branch: str = "bb-remediate/staging"
     bitbake_init_script: Path | None = None
     bitbake_build_dir: Path | None = None
+    build_sbom_path: Path | None = field(default=None, kw_only=True)
     state_dir: Path = Path(".bb-remediate")
     templates_dir: Path | None = None
     max_workers: int = 1
     agent_config: AgentConfig = field(default_factory=AgentConfig)
     agent_cli: str = "codex"
     pullrequest_backend: str = "github"
+    patcher_config: PatcherConfig = field(default_factory=PatcherConfig)
+    patching: PatcherConfig = field(default_factory=PatcherConfig, init=False)
+
+    def __post_init__(self) -> None:
+        """Keep the YAML-named field aligned with the patcher config."""
+        self.patching = self.patcher_config
 
 
 def _config_path(value: str, config_dir: Path) -> Path:
@@ -100,10 +111,19 @@ def _config_schema() -> Schema:
     return yamale.make_schema(content=schema_source)
 
 
+@cache
+def patch_strategy_names() -> tuple[str, ...]:
+    """Return the strategy identifiers declared by the workflow schema."""
+    strategy_list = _config_schema().includes["patcher_strategies"]._schema
+    return tuple(strategy_list.validators[0].enums)
+
+
 def load_workflow_config(path: Path) -> WorkflowConfig:
     """Load a schema-validated YAML workflow configuration.
 
-    Relative paths are resolved relative to the configuration file.
+    Relative paths are resolved relative to the configuration file, except
+    ``build_sbom_path``, which remains relative to each workspace's build
+    directory.
 
     Args:
         path: YAML configuration file.
@@ -145,12 +165,20 @@ def load_workflow_config(path: Path) -> WorkflowConfig:
     for name in path_fields:
         if name in config_values and config_values[name] is not None:
             config_values[name] = _config_path(config_values[name], config_dir)
+    if config_values.get("build_sbom_path") is not None:
+        config_values["build_sbom_path"] = Path(
+            config_values["build_sbom_path"]
+        ).expanduser()
     if "workspace_roots" in config_values:
         config_values["workspace_roots"] = [
             _config_path(root, config_dir) for root in config_values["workspace_roots"]
         ]
     if "agent_config" in config_values:
         config_values["agent_config"] = AgentConfig(**config_values["agent_config"])
+    if "patching" in config_values:
+        config_values["patcher_config"] = parse_patcher_config(
+            config_values.pop("patching")
+        )
 
     config_values.setdefault(
         "remediation_records_dir", _config_path("remediation-records", config_dir)

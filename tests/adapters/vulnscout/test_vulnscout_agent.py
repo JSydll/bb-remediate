@@ -7,6 +7,10 @@ from bb_remediate.adapters.vulnscout import worker_pool as worker_pool_module
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.vulnscout.worker import VulnScoutAssessmentResult
 from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.patching.patcher_config import (
+    PatcherConfig,
+    UpstreamLayerPatcherConfig,
+)
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -22,6 +26,13 @@ def make_config(tmp_path: Path, *, max_workers: int = 1) -> WorkflowConfig:
         product_variant="release-2026-11",
         state_dir=tmp_path / "state",
         max_workers=max_workers,
+        patcher_config=PatcherConfig(
+            upstream_layers={
+                "meta-product": UpstreamLayerPatcherConfig(
+                    fork_url="https://example.com/meta-product.git"
+                )
+            }
+        ),
     )
 
 
@@ -110,10 +121,11 @@ def test_assess_records_status_and_enriches_each_finding(
     record = task.records["CVE-2024-1000"]
     assert record.recommendation_rationale == (
         "Justification: The package is used in a reachable component.\n"
-        "Workaround: Disable the exposed service."
+        "Workaround: Disable the exposed service.\n"
+        "Default strategy selected by priority: recipe_version_update_cherrypick."
     )
     assert record.threat_model_context == "A remote actor could exploit this path."
-    assert record.strategy == "upstream"
+    assert record.strategy == "recipe_version_update_cherrypick"
     assert record.assessment_status == "affected"
     assert record.summary == "Summary for CVE-2024-1000"
     not_affected = task.records["CVE-2024-2000"]
@@ -131,7 +143,7 @@ def test_assess_records_status_and_enriches_each_finding(
     assert worker_ids == ["worker-0"]
 
 
-def test_assess_selects_code_strategy_without_a_known_fixed_version(
+def test_assess_selects_upstream_backport_without_a_known_fixed_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     task = PackageRemediationTask(
@@ -174,8 +186,11 @@ def test_assess_selects_code_strategy_without_a_known_fixed_version(
     agent = VulnScoutAgent(make_config(tmp_path))
 
     assert agent.assess(task) is True
-    assert task.records["CVE-2024-1000"].strategy == "code"
+    assert task.records["CVE-2024-1000"].strategy == "upstream_patch_backport"
     assert task.records["CVE-2024-1000"].assessment_status == "affected"
+    assert "Default strategy selected by priority: upstream_patch_backport." in (
+        task.records["CVE-2024-1000"].recommendation_rationale
+    )
 
 
 def test_assess_retains_under_investigation_status_and_rationale(

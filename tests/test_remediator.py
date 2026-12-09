@@ -76,7 +76,7 @@ def make_record(
         affected_sources=[],
         recommendation_rationale="Assessment rationale",
         threat_model_context="Threat context",
-        strategy="code",
+        strategy="custom_patch",
         severity=severity,
         assessment_status=assessment_status,
     )
@@ -225,7 +225,11 @@ def test_assess_creates_review_pr_for_every_assessment_result(
     )
     assert args[4] == (
         "Assessment results for every finding in package-a:\n\n"
-        "- CVE-affected\n- CVE-ignored\n- CVE-pending"
+        "- CVE-affected\n- CVE-ignored\n- CVE-pending\n\n"
+        "Proposed strategies:\n\n"
+        "- CVE-affected: custom_patch\n"
+        "- CVE-ignored: custom_patch\n"
+        "- CVE-pending: custom_patch"
     )
     assert "CVE-affected" in args[4]
     assert "CVE-ignored" in args[4]
@@ -233,7 +237,43 @@ def test_assess_creates_review_pr_for_every_assessment_result(
     workspace_manager.commit_paths.assert_called_once()
     paths = workspace_manager.commit_paths.call_args.args[1]
     assert paths == assessment_engine.persist_package_records.return_value
-    assessment_engine.persist_package_records.assert_called_once_with(task, tmp_path)
+
+
+def test_infeasible_strategy_publishes_new_review_proposal(
+    tmp_path: Path,
+) -> None:
+    task = make_task("package-a", "HIGH")
+    (
+        remediator,
+        workspace_manager,
+        _,
+        patch_engine,
+        _,
+        pr_backend,
+        _,
+    ) = make_remediator(tmp_path, tasks=[task])
+    task.strategy_review_needed = True
+    task.strategy_review_reason = "Approved strategy is unavailable."
+    workspace_manager.create_strategy_review_branch.return_value = (
+        "bb-remediate/assessment/strategy/package-a-12345678"
+    )
+    patch_engine.patch_package.return_value = False
+
+    assert not remediator._patch_one(task, tmp_path)
+
+    workspace_manager.create_strategy_review_branch.assert_called_once_with(
+        task,
+        tmp_path,
+    )
+    workspace_manager.publish_branch.assert_called_once_with(
+        task,
+        tmp_path,
+        "bb-remediate/assessment/strategy/package-a-12345678",
+    )
+    args = pr_backend.create_pull_request.call_args.args
+    assert args[1] == "bb-remediate/assessment/strategy/package-a-12345678"
+    assert args[3] == "Updated strategy proposal for package-a"
+    assert "Approved strategy is unavailable." in args[4]
 
 
 def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:

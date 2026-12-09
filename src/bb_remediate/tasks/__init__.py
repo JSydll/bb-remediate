@@ -10,7 +10,7 @@ assessment, patch, and layer task factories.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -74,6 +74,8 @@ class PackageRemediationTask:
     current_version: str
     records: dict[str, RemediationRecord]
     feature_branch: str | None = None
+    strategy_review_needed: bool = False
+    strategy_review_reason: str | None = None
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this package task.
@@ -94,13 +96,14 @@ class LayerPackageVersion:
     recipe: str
     current_version: str
     first_fixed_versions: dict[str, str]
+    strategies: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
 class LayerRemediationTask:
-    """Work unit for findings addressed by a single community layer.
+    """Work unit for findings addressed by a single upstream layer.
 
-    A task must not combine recipes from multiple community layers. This
+    A task must not combine recipes from multiple upstream layers. This
     boundary lets revision planning evaluate and configure strategies for the
     task's layer as a whole.
     """
@@ -109,6 +112,9 @@ class LayerRemediationTask:
     packages: list[LayerPackageVersion]
     remediation_record: LayerRemediationRecord | None = None
     feature_branch: str | None = None
+    package_tasks: list[PackageRemediationTask] = field(default_factory=list)
+    strategy_review_needed: bool = False
+    strategy_review_reason: str | None = None
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this layer task.
@@ -268,7 +274,7 @@ class RemediationTaskFactory:
 
         Args:
             package_tasks: Package tasks whose findings may be addressed by
-                community layer revisions.
+                upstream layer revisions.
 
         Returns:
             Layer tasks for applicable package findings.

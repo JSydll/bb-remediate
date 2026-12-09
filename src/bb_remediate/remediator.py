@@ -25,6 +25,7 @@ _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.package_assessment.pr_msg"
 _LAYER_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.layer_assessment.pr_msg"
 _PACKAGE_PATCH_PR_BODY_TEMPLATE = "remediator.package_patch.pr_msg"
 _LAYER_PATCH_PR_BODY_TEMPLATE = "remediator.layer_patch.pr_msg"
+_PACKAGE_PATCH_STRATEGIES = {"upstream_patch_backport", "custom_patch"}
 
 
 class Remediator:
@@ -59,19 +60,29 @@ class Remediator:
         self,
         task: PackageRemediationTask,
         workspace: Workspace,
+        *,
+        strategy_review: bool = False,
     ) -> bool:
         if not task.records:
             return True
 
-        branch = self.workspace_manager.create_assessment_branch(task, workspace)
+        branch = (
+            self.workspace_manager.create_strategy_review_branch(task, workspace)
+            if strategy_review
+            else self.workspace_manager.create_assessment_branch(task, workspace)
+        )
         root = workspace.root if isinstance(workspace, Workspace) else workspace
         paths = self.assessment_engine.persist_package_records(task, root)
         if paths is None:
             return False
+        verb = "Update" if strategy_review else "Add"
+        record_description = (
+            "strategy proposals" if strategy_review else "assessment records"
+        )
         if not self.workspace_manager.commit_paths(
             root,
             paths,
-            f"Add assessment records for {task.name}",
+            f"{verb} {record_description} for {task.name}",
         ):
             self.logger.error(
                 "Unable to commit assessment records for %s",
@@ -82,7 +93,20 @@ class Remediator:
         if not self.workspace_manager.publish_branch(task, workspace, branch):
             return False
         vulnerability_ids = sorted(task.records)
-        title = f"Assessment proposal for {task.name}"
+        title_prefix = (
+            "Updated strategy proposal" if strategy_review else "Assessment proposal"
+        )
+        title = f"{title_prefix} for {task.name}"
+        strategy_details = "\n".join(
+            f"- {identifier}: {record.strategy}"
+            for identifier, record in sorted(task.records.items())
+        )
+        review_note = ""
+        if strategy_review and task.strategy_review_reason:
+            review_note = (
+                "A previously approved strategy was infeasible: "
+                f"{task.strategy_review_reason}\n\n"
+            )
         body = self._render_template(
             _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE,
             {
@@ -90,6 +114,8 @@ class Remediator:
                 "finding_ids": "\n".join(
                     f"- {identifier}" for identifier in vulnerability_ids
                 ),
+                "strategy_details": strategy_details,
+                "review_note": review_note,
             },
         )
         if not self.pr_backend.create_pull_request(
@@ -210,11 +236,51 @@ class Remediator:
         return True
 
     def _patch_one(self, task: PatchTask, workspace: Workspace) -> bool:
-        visitor = RemediationTaskVisitor(
-            on_package_task=lambda t: self.patch_engine.patch_package(t, workspace),
-            on_layer_task=lambda t: self.patch_engine.patch_layer(t, workspace),
+        succeeded = task.accept(
+            RemediationTaskVisitor(
+                on_package_task=lambda package_task: self.patch_engine.patch_package(
+                    package_task,
+                    workspace,
+                ),
+                on_layer_task=lambda layer_task: self.patch_engine.patch_layer(
+                    layer_task,
+                    workspace,
+                ),
+            )
         )
-        return task.accept(visitor)
+        if succeeded:
+            return True
+        task.accept(
+            RemediationTaskVisitor(
+                on_package_task=lambda package_task: (
+                    self._publish_package_assessment(
+                        package_task,
+                        workspace,
+                        strategy_review=True,
+                    )
+                    if package_task.strategy_review_needed
+                    else None
+                ),
+                on_layer_task=lambda layer_task: self._publish_strategy_reviews(
+                    layer_task.package_tasks,
+                    workspace,
+                ),
+            )
+        )
+        return False
+
+    def _publish_strategy_reviews(
+        self,
+        package_tasks: list[PackageRemediationTask],
+        workspace: Workspace,
+    ) -> None:
+        for task in package_tasks:
+            if task.strategy_review_needed and not self._publish_package_assessment(
+                task,
+                workspace,
+                strategy_review=True,
+            ):
+                return
 
     def _save_patch_order(self) -> bool:
         path = self.config.state_dir / "patch-order.json"
@@ -369,11 +435,18 @@ class Remediator:
         if not self._save_patch_order():
             return False
 
-        package_tasks = self.task_factory.create_patch_tasks()
+        assessed_package_tasks = self.task_factory.create_patch_tasks()
         layer_tasks = [
             task
-            for task in self.task_factory.create_layer_tasks(package_tasks)
-            if task.remediation_record is not None
+            for task in self.task_factory.create_layer_tasks(assessed_package_tasks)
+        ]
+        package_tasks = [
+            task
+            for task in assessed_package_tasks
+            if any(
+                record.strategy in _PACKAGE_PATCH_STRATEGIES
+                for record in task.records.values()
+            )
         ]
 
         ordered_tasks = get_ordered_patch_tasks(package_tasks, layer_tasks)

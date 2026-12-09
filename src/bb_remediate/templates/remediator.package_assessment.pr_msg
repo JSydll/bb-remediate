@@ -1,3 +1,7 @@
 Assessment results for every finding in {task_name}:
 
 {finding_ids}
+
+{review_note}Proposed strategies:
+
+{strategy_details}

@@ -38,6 +38,9 @@ aggregation is a serial export/import operation.
 - Map VulnScout assessment IDs and fetched assessment objects into remediation
   records, including status, rationale, workaround, impact context, and
   malformed/incomplete-response errors.
+- Select the initial remediation strategy from fixed-version evidence and
+  enabled-strategy priority, then include it in the assessment record for
+  human review.
 - Implement provider configuration and credential handling, including supported
   providers, endpoints, secret environment variables, permissions, and remote
   endpoint consent.

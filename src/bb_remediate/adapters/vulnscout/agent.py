@@ -12,8 +12,9 @@ from bb_remediate.adapters.vulnscout.worker import (
 from bb_remediate.adapters.vulnscout.worker_pool import VulnScoutWorkerPool
 from bb_remediate.assessment import AssessmentAgent
 from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.patching.patcher_config import get_default_strategy
 from bb_remediate.tasks import PackageRemediationTask
-from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
 
 _VALID_STATUSES = {"affected", "not_affected", "under_investigation"}
 
@@ -29,7 +30,10 @@ class VulnScoutAgent(AssessmentAgent):
     duration of its assessment.
     """
 
-    def __init__(self, config: WorkflowConfig) -> None:
+    def __init__(
+        self,
+        config: WorkflowConfig,
+    ) -> None:
         """Create an agent that uses the configured VulnScout workers.
 
         Args:
@@ -42,10 +46,8 @@ class VulnScoutAgent(AssessmentAgent):
         """Assess one package and record each finding's assessment status.
 
         Each record is retained and receives the status reported by VulnScout,
-        along with available rationale and impact context. A fixed version
-        selects the ``upstream`` strategy for ``affected`` findings; otherwise
-        the ``code`` strategy is selected. Other statuses do not select a
-        remediation strategy.
+        a strategy selected from the fixed-version evidence and enabled
+        strategy priority, and available rationale and impact context.
 
         Args:
             task: Package and vulnerability findings to assess.
@@ -65,7 +67,7 @@ class VulnScoutAgent(AssessmentAgent):
 
         with self.worker_factory.acquire() as worker:
             result = worker.run_assessment(self._assessment_arguments(task))
-        self._apply_assessments(task, result)
+        self._apply_assessments(task, result, self.config)
         return True
 
     @staticmethod
@@ -81,6 +83,7 @@ class VulnScoutAgent(AssessmentAgent):
         cls,
         task: PackageRemediationTask,
         result: VulnScoutAssessmentResult,
+        config: WorkflowConfig,
     ) -> None:
         assessment_ids = cls._assessment_ids_by_vulnerability(
             result.report,
@@ -122,7 +125,25 @@ class VulnScoutAgent(AssessmentAgent):
                 raise TypeError("VulnScout impact_statement must be a string")
             strategy = None
             if status == "affected":
-                strategy = "upstream" if record.first_fixed_version.strip() else "code"
+                strategy = get_default_strategy(
+                    has_fixed_version=bool(record.first_fixed_version),
+                    layer=record.layer,
+                    config=config.patcher_config,
+                    known_strategies=patch_strategy_names(),
+                )
+                if strategy is None:
+                    raise ValueError(
+                        "No enabled remediation strategy is available for "
+                        f"{record.vulnerability_id} in layer {record.layer}"
+                    )
+                rationale = "\n".join(
+                    value
+                    for value in (
+                        rationale,
+                        f"Default strategy selected by priority: {strategy}.",
+                    )
+                    if value
+                )
             updates.append((record, rationale, impact, status, strategy))
 
         for record, rationale, impact, status, strategy in updates:

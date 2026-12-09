@@ -1,7 +1,11 @@
-from typing import Protocol, runtime_checkable
+from __future__ import annotations
 
-from bb_remediate.tasks import PackageRemediationTask
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
 from bb_remediate.workspace import Workspace
+
+if TYPE_CHECKING:
+    from bb_remediate.tasks import PackageRemediationTask
 
 
 @runtime_checkable

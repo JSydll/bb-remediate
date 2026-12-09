@@ -26,7 +26,7 @@ def make_task() -> PackageRemediationTask:
         affected_sources=[],
         recommendation_rationale="Upstream fix exists.",
         threat_model_context="",
-        strategy="upstream",
+        strategy="upstream_patch_backport",
         severity="HIGH",
     )
     return PackageRemediationTask(

@@ -51,7 +51,7 @@ def make_task() -> PackageRemediationTask:
             affected_sources=[],
             recommendation_rationale="Apply the minimal fix.",
             threat_model_context="",
-            strategy="code",
+            strategy="custom_patch",
             severity="HIGH",
         )
         for vulnerability_id in ("CVE-2025-0001", "CVE-2025-0002")

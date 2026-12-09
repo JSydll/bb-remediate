@@ -66,6 +66,32 @@ def test_example_config_loads() -> None:
     assert config.agent_cli == "codex"
 
 
+def test_load_config_keeps_build_sbom_path_relative_to_build_directory(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "workflow.yaml"
+    config_path.write_text(
+        """\
+image_name: product-image
+workspace_roots: [workspace]
+product_name: Example
+product_variant: example-1
+product_layer: meta-product
+sbom_path: source.spdx.json
+product_context: context.json
+bitbake_init_script: null
+build_sbom_path: tmp/deploy/images/product-image/image.spdx.json
+""",
+        encoding="utf-8",
+    )
+
+    config = load_workflow_config(config_path)
+
+    assert config.build_sbom_path == Path(
+        "tmp/deploy/images/product-image/image.spdx.json"
+    )
+
+
 def test_config_class_and_schema_follow_example_key_order() -> None:
     repository_root = Path(__file__).parents[1]
     example_values = yaml.safe_load(

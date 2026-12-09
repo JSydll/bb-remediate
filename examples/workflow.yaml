@@ -1,4 +1,4 @@
-sbom_path: /home/ci/workspace/production-build/artifacts/product.spdx.json
+sbom_path: /home/ci/workspace/production-build/artifacts/product-image-machine.rootfs.spdx.json
 workspace_roots:
   - /home/ci/workspaces/cve-remediation
 
@@ -12,6 +12,7 @@ main_branch: main
 staging_branch: cve/staging
 bitbake_init_script: init-env
 bitbake_build_dir: build
+build_sbom_path: tmp/deploy/images/machine/product-image-machine.rootfs.spdx.json
 
 state_dir: .bb-remediate
 max_workers: 2
@@ -24,3 +25,10 @@ agent_config:
 agent_cli: codex
 
 pullrequest_backend: github
+
+patching:
+  strategies: ['recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch']
+  upstream_layers:
+    meta-networking:
+      fork_url: ssh://git@example.com/team/meta-networking.git
+      enabled: [recipe_version_update_cherrypick]

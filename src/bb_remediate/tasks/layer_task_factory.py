@@ -22,6 +22,12 @@ from bb_remediate.tasks import (
 )
 from bb_remediate.workflow_config import WorkflowConfig
 
+_REVISION_STRATEGIES = {
+    "recipe_version_update_cherrypick",
+    "layer_revision_update",
+    "package_upgrade",
+}
+
 
 class LayerTaskFactory:
     """Group fixed-version package requirements by their source layer."""
@@ -52,23 +58,32 @@ class LayerTaskFactory:
             ValueError: If one recipe has conflicting current versions.
         """
         packages_by_layer: dict[str, dict[str, LayerPackageVersion]] = {}
+        tasks_by_layer: dict[str, list[PackageRemediationTask]] = {}
         for task in package_tasks:
             first_fixed_versions = {
                 record.vulnerability_id: record.first_fixed_version
                 for record in task.records.values()
                 if record.first_fixed_version
                 and record.assessment_status in (None, "affected")
+                and record.strategy in _REVISION_STRATEGIES
             }
             if not first_fixed_versions:
                 continue
 
             packages = packages_by_layer.setdefault(task.layer, {})
+            tasks_by_layer.setdefault(task.layer, []).append(task)
+            strategies = {
+                record.vulnerability_id: record.strategy
+                for record in task.records.values()
+                if record.vulnerability_id in first_fixed_versions
+            }
             package = packages.get(task.name)
             if package is None:
                 packages[task.name] = LayerPackageVersion(
                     recipe=task.name,
                     current_version=task.current_version,
                     first_fixed_versions=first_fixed_versions,
+                    strategies=strategies,
                 )
             else:
                 if package.current_version != task.current_version:
@@ -77,6 +92,7 @@ class LayerTaskFactory:
                         f"and recipe {task.name}"
                     )
                 package.first_fixed_versions.update(first_fixed_versions)
+                package.strategies.update(strategies)
 
         records_dir = records_directory(self.config, self.workspace)
         layer_tasks = []
@@ -97,6 +113,7 @@ class LayerTaskFactory:
                     name=layer,
                     packages=list(packages.values()),
                     remediation_record=remediation_record,
+                    package_tasks=tasks_by_layer[layer],
                 )
             )
         return layer_tasks

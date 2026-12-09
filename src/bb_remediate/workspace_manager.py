@@ -10,7 +10,13 @@ import re
 from pathlib import Path
 from zlib import crc32
 
-from bb_remediate import ASSESSMENT_BRANCH_PREFIX, PATCH_BRANCH_PREFIX
+from bb_remediate import (
+    ASSESSMENT_BRANCH_PREFIX,
+    ASSESSMENT_LAYER_BRANCH_PREFIX,
+    ASSESSMENT_STRATEGY_BRANCH_PREFIX,
+    PATCH_BRANCH_PREFIX,
+    PATCH_LAYER_BRANCH_PREFIX,
+)
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
@@ -191,7 +197,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{ASSESSMENT_BRANCH_PREFIX}layer/",
+            ASSESSMENT_LAYER_BRANCH_PREFIX,
             task.name,
         )
         self._prepare_feature_branch(
@@ -246,13 +252,39 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{PATCH_BRANCH_PREFIX}layer/",
+            PATCH_LAYER_BRANCH_PREFIX,
             task.name,
         )
         self._prepare_feature_branch(
             workspace or self.get_workspace(task),
             branch,
         )
+        return branch
+
+    def create_strategy_review_branch(
+        self,
+        task: PackageRemediationTask,
+        workspace: Path | Workspace | None = None,
+    ) -> str:
+        """Create a fresh assessment branch for a replacement strategy proposal.
+
+        Args:
+            task: Package task associated with the strategy proposal.
+            workspace: Optional workspace or path; defaults to the task's
+                assigned workspace.
+
+        Returns:
+            The prepared strategy review branch name.
+
+        Raises:
+            RuntimeError: If the branch cannot be prepared.
+            ValueError: If the generated branch name has no branch-safe characters.
+        """
+        branch = self._task_branch(
+            ASSESSMENT_STRATEGY_BRANCH_PREFIX,
+            task.name,
+        )
+        self._prepare_feature_branch(workspace or self.get_workspace(task), branch)
         return branch
 
     def list_pending_patch_branches(self) -> list[str]:
@@ -312,7 +344,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(
-            f"{PATCH_BRANCH_PREFIX}layer/",
+            PATCH_LAYER_BRANCH_PREFIX,
             task.name,
         )
         return self._collect_on_staging(
