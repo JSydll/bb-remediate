@@ -10,7 +10,7 @@ from bb_remediate._version import __version__
 from bb_remediate.adapters.vulnscout.worker import VulnScoutWorker
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 
-WORKER_PATH = Path(__file__).parents[1] / "docker" / "vulnscout" / "worker.py"
+WORKER_PATH = Path(__file__).parents[3] / "docker" / "vulnscout" / "worker.py"
 
 
 def load_worker_module():
