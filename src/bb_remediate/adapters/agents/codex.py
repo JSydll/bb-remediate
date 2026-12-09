@@ -79,11 +79,12 @@ class CodexCLI:
         *,
         working_directory: Path | None = None,
         timeout: float | None = None,
+        read_only: bool = False,
     ) -> AgentCLIResult:
-        """Run one prompt from a selected directory with workspace-write access.
+        """Run one prompt from a selected directory.
 
         Codex uses the selected directory for both its working directory and
-        sandbox workspace root.
+        sandbox workspace root. ``read_only`` selects the read-only sandbox.
         """
         if not prompt.strip():
             raise ValueError("Codex prompt must not be empty")
@@ -96,7 +97,7 @@ class CodexCLI:
             prompt,
             workspace,
             timeout=deadline,
-            sandbox="workspace-write",
+            sandbox="read-only" if read_only else "workspace-write",
             working_directory=directory,
         )
         return AgentCLIResult(

@@ -62,6 +62,7 @@ class AgentCLI(Protocol):
         *,
         working_directory: Path | None = None,
         timeout: float | None = None,
+        read_only: bool = False,
     ) -> AgentCLIResult:
         """Run one non-interactive request from a selected working directory.
 
@@ -81,6 +82,7 @@ class AgentCLI(Protocol):
                 to ``workspace.root``. This selects the starting directory but
                 does not guarantee a filesystem security boundary.
             timeout: Optional invocation deadline in seconds.
+            read_only: Restrict the invocation to read-only workspace access.
 
         Returns:
             The completed process status and captured text output.

@@ -28,7 +28,7 @@ class AiderCLI:
 
     Aider applies file edits without ``--yes-always`` and automatic commits
     are disabled. The user must run this adapter only where autonomous file
-    edits are authorized.
+    edits are authorized. Read-only requests use Aider's ``--dry-run`` mode.
     """
 
     def __init__(
@@ -87,6 +87,7 @@ class AiderCLI:
         *,
         working_directory: Path | None = None,
         timeout: float | None = None,
+        read_only: bool = False,
     ) -> AgentCLIResult:
         """Run one Aider message from a selected directory without auto-committing.
 
@@ -105,7 +106,7 @@ class AiderCLI:
             prompt,
             workspace,
             timeout=deadline,
-            dry_run=False,
+            dry_run=read_only,
             working_directory=directory,
             subtree_only=working_directory is not None,
         )

@@ -101,6 +101,33 @@ def test_codex_uses_working_directory_for_command_and_process(
     assert command[command.index("--cd") + 1] == str(working_directory.resolve())
 
 
+def test_codex_read_only_invocation_uses_read_only_sandbox(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = make_workspace(tmp_path, OPENAI_API_KEY="secret")
+    captured: dict[str, Any] = {}
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, "candidate JSON", "")
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.agents.codex.shutil.which",
+        lambda executable, path=None: "/usr/bin/codex",
+    )
+    monkeypatch.setattr("bb_remediate.adapters.agents.codex.subprocess.run", run)
+    cli = CodexCLI(AgentConfig(provider="openai", model="gpt-example"))
+
+    result = cli.invoke("Assess without editing.", workspace, read_only=True)
+
+    assert result.succeeded
+    assert captured["command"][captured["command"].index("--sandbox") + 1] == (
+        "read-only"
+    )
+
+
 def test_codex_resolves_relative_working_directory_from_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

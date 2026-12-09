@@ -103,6 +103,31 @@ def test_aider_uses_requested_working_directory_and_subtree_context(
     assert "--subtree-only" in captured["command"]
 
 
+def test_aider_read_only_invocation_uses_dry_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    workspace = make_workspace(tmp_path, OPENAI_API_KEY="secret")
+    captured: dict[str, Any] = {}
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["command"] = command
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(command, 0, "candidate JSON", "")
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.agents.aider.shutil.which",
+        lambda executable, path=None: "/usr/bin/aider",
+    )
+    monkeypatch.setattr("bb_remediate.adapters.agents.aider.subprocess.run", run)
+    cli = AiderCLI(AgentConfig(provider="openai", model="gpt-example"))
+
+    result = cli.invoke("Assess without editing.", workspace, read_only=True)
+
+    assert result.succeeded
+    assert "--dry-run" in captured["command"]
+
+
 def test_aider_rejects_nonexistent_working_directory(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
