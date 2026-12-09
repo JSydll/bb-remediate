@@ -83,9 +83,9 @@ class PatchScheduler:
             return False
         while state.next_to_integrate < state.task_count:
             if state.next_to_integrate in state.ready_to_integrate:
-                if not self._integrate_next_task(state):
+                if not self._integrate_next_task(executor, state):
                     return False
-            elif not self._process_next_completion(executor, state):
+            elif not self._process_next_completion(state):
                 return False
         return True
 
@@ -118,7 +118,6 @@ class PatchScheduler:
 
     def _process_next_completion(
         self,
-        executor: ThreadPoolExecutor,
         state: PatchTaskState,
     ) -> bool:
         future = state.completed.get()
@@ -129,7 +128,7 @@ class PatchScheduler:
             return False
 
         state.ready_to_integrate[state.task_positions[id(task)]] = (task, workspace)
-        return self._start_next_task_in_workspace(executor, workspace, state)
+        return True
 
     def _start_next_task_in_workspace(
         self,
@@ -145,12 +144,14 @@ class PatchScheduler:
         state.next_task_by_workspace[workspace] += 1
         return self._submit(executor, tasks[next_index], workspace, state)
 
-    def _integrate_next_task(self, state: PatchTaskState) -> bool:
+    def _integrate_next_task(
+        self, executor: ThreadPoolExecutor, state: PatchTaskState
+    ) -> bool:
         task, workspace = state.ready_to_integrate.pop(state.next_to_integrate)
         if not self._integrate_task(task, workspace):
             return False
         state.next_to_integrate += 1
-        return True
+        return self._start_next_task_in_workspace(executor, workspace, state)
 
     def run(self, tasks: list[PatchTask]) -> bool:
         """Patch and integrate tasks, preserving the order given.
