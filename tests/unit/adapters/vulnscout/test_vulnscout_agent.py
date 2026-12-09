@@ -77,7 +77,7 @@ def test_assess_records_status_and_enriches_each_finding(
         layer="meta-product",
         current_version="1.0",
         records={
-            "CVE-2024-1000": make_record("CVE-2024-1000", fixed_version="1.2"),
+            "CVE-2024-1000": make_record("CVE-2024-1000"),
             "CVE-2024-2000": make_record("CVE-2024-2000"),
         },
     )
@@ -87,6 +87,7 @@ def test_assess_records_status_and_enriches_each_finding(
                 {
                     "id": "CVE-2024-1000",
                     "targets": [{"assessment_ids": ["assessment-1"]}],
+                    "fix": {"versions_fixing": ["1.2"]},
                 },
                 {
                     "id": "CVE-2024-2000",
@@ -126,10 +127,12 @@ def test_assess_records_status_and_enriches_each_finding(
     )
     assert record.threat_model_context == "A remote actor could exploit this path."
     assert record.strategy == "recipe_version_update_cherrypick"
+    assert record.first_fixed_version == "1.2"
     assert record.assessment_status == "affected"
     assert record.summary == "Summary for CVE-2024-1000"
     not_affected = task.records["CVE-2024-2000"]
     assert not_affected.assessment_status == "not_affected"
+    assert not_affected.first_fixed_version == ""
     assert not_affected.strategy == "unspecified"
     assert worker.arguments == [
         "--ai-assess",
@@ -191,6 +194,29 @@ def test_assess_selects_upstream_backport_without_a_known_fixed_version(
     assert "Default strategy selected by priority: upstream_patch_backport." in (
         task.records["CVE-2024-1000"].recommendation_rationale
     )
+
+
+@pytest.mark.parametrize(
+    "fix",
+    [
+        None,
+        {"versions_fixing": []},
+        {"versions_fixing": ["1.2", "2.0"]},
+        {"versions_fixing": [None]},
+        {"versions_fixing": [""]},
+    ],
+)
+def test_invalid_fixed_version_evidence_means_no_known_fix(fix: object) -> None:
+    report = {
+        "results": [
+            {
+                "id": "CVE-2024-1000",
+                "fix": fix,
+            }
+        ]
+    }
+
+    assert VulnScoutAgent._fixed_versions_by_vulnerability(report) == {}
 
 
 def test_assess_retains_under_investigation_status_and_rationale(
