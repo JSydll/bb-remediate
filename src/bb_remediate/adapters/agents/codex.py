@@ -57,6 +57,9 @@ class CodexCLI:
         This request may incur provider usage charges. Codex is explicitly
         restricted to read-only workspace access during verification.
 
+        Args:
+            workspace: Prepared task workspace used for backend validation.
+
         Raises:
             OSError: If Codex cannot be located or started.
             RuntimeError: If Codex or the configured backend is unusable.
@@ -85,6 +88,18 @@ class CodexCLI:
 
         Codex uses the selected directory for both its working directory and
         sandbox workspace root. ``read_only`` selects the read-only sandbox.
+
+        Args:
+            prompt: Instruction to send to Codex.
+            workspace: Prepared workspace providing environment and repository
+                context.
+            working_directory: Optional starting directory for the process.
+                Relative paths are resolved from the workspace root.
+            timeout: Optional invocation deadline in seconds.
+            read_only: Whether to use Codex's read-only sandbox.
+
+        Returns:
+            The process exit code and captured standard output and error.
         """
         if not prompt.strip():
             raise ValueError("Codex prompt must not be empty")

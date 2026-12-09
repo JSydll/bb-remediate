@@ -48,6 +48,9 @@ class AgentCLI(Protocol):
     def verify_backend(self, workspace: Workspace) -> None:
         """Validate the configured executable and provider before patching.
 
+        Args:
+            workspace: Prepared task workspace used for backend validation.
+
         Raises:
             OSError: If the validation command cannot be started.
             RuntimeError: If the executable or configured backend is unusable.

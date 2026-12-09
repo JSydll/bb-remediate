@@ -184,7 +184,17 @@ class PatchSchedulerFactory:
         request_patch: OnPatchRequested,
         complete_task: OnPatchCompleted,
     ) -> PatchScheduler:
-        """Create a scheduler with the configured workflow callbacks."""
+        """Create a scheduler with the configured workflow callbacks.
+
+        Args:
+            request_workspace: Callback that selects a workspace for a task.
+            prepare_task: Callback that prepares each task before patching.
+            request_patch: Callback that applies a patch to a task.
+            complete_task: Callback that integrates a completed task.
+
+        Returns:
+            Scheduler configured with the supplied callbacks.
+        """
         return PatchScheduler(
             request_workspace=request_workspace,
             prepare_task=prepare_task,

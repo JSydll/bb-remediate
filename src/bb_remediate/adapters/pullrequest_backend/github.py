@@ -48,7 +48,18 @@ class GitHubBackend:
         title: str,
         body: str,
     ) -> str:
-        """Create a pull request, or return the matching existing open request."""
+        """Create a pull request, or return the matching existing open request.
+
+        Args:
+            workspace: Repository containing the source and target branches.
+            source_branch: Branch to publish in the pull request.
+            target_branch: Branch that the pull request targets.
+            title: Pull-request title.
+            body: Pull-request description.
+
+        Returns:
+            URL of the created or matching open pull request.
+        """
         existing = self._execute_and_parse_json(
             workspace,
             "pr",
@@ -128,11 +139,27 @@ class GitHubBackend:
         workspace: Path,
         source_branch_prefix: str,
     ) -> dict[str, str]:
-        """Return matching open pull-request URLs mapped to source branches."""
+        """Return matching open pull-request URLs mapped to source branches.
+
+        Args:
+            workspace: Repository in which to list pull requests.
+            source_branch_prefix: Prefix used to select source branches.
+
+        Returns:
+            Mapping from pull-request URL to its source branch.
+        """
         return self._list_open_pull_requests(workspace, source_branch_prefix)
 
     def is_merged(self, workspace: Path, pull_request: str) -> bool:
-        """Return whether the identified pull request has been merged."""
+        """Return whether the identified pull request has been merged.
+
+        Args:
+            workspace: Repository associated with the pull request.
+            pull_request: Pull-request identifier or URL accepted by GitHub CLI.
+
+        Returns:
+            ``True`` if the pull request is merged; otherwise, ``False``.
+        """
         state = self._execute_and_parse_json(
             workspace,
             "pr",

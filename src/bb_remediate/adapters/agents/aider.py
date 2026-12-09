@@ -64,6 +64,9 @@ class AiderCLI:
         The verification request may incur provider usage charges. Aider's
         ``--dry-run`` mode prevents changes to the task worktree.
 
+        Args:
+            workspace: Prepared task workspace used for backend validation.
+
         Raises:
             OSError: If Aider cannot be located or started.
             RuntimeError: If the configured model cannot be reached.
@@ -94,6 +97,18 @@ class AiderCLI:
         Aider starts in ``working_directory`` and uses subtree-only repository
         context when a directory is explicitly selected. This is a best-effort
         scope, not a filesystem security boundary.
+
+        Args:
+            prompt: Instruction to send to Aider.
+            workspace: Prepared workspace providing environment and repository
+                context.
+            working_directory: Optional starting directory for the process.
+                Relative paths are resolved from the workspace root.
+            timeout: Optional invocation deadline in seconds.
+            read_only: Whether to request Aider's dry-run mode.
+
+        Returns:
+            The process exit code and captured standard output and error.
         """
         if not prompt.strip():
             raise ValueError("Aider prompt must not be empty")

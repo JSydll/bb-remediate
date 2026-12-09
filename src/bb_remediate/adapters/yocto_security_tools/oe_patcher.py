@@ -59,6 +59,9 @@ class OpenEmbeddedPatcher(UpstreamPatcher):
     def setup(self, workspace: Workspace) -> None:
         """Validate the Yocto environment and selected AI backend once.
 
+        Args:
+            workspace: Prepared task workspace with the sourced Yocto environment.
+
         Raises:
             RuntimeError: If the Yocto environment is not sourced, required
                 tools are missing, or backend verification fails.
@@ -206,6 +209,9 @@ class CveAgent:
 
     def verify_backend(self, workspace: Workspace | None = None) -> None:
         """Verify that the configured AI backend responds before patching.
+
+        Args:
+            workspace: Optional prepared workspace used to run verification.
 
         Raises:
             RuntimeError: If the backend verification process exits unsuccessfully.
