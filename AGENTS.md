@@ -1,0 +1,18 @@
+# Repository Instructions
+
+## General setup and development approach
+
+- Before running tests, activate the project virtual environment: `source .venv/bin/activate`, then run `pytest`.
+- Keep workflow logic deterministic; isolate Git, BitBake, AI tools, and other external integrations in adapters.
+
+## Design considerations
+
+- Inject collaborators through constructors to make behavior replaceable in tests.
+- Add `Protocol`s only for externally supplied or intentionally extensible interfaces; mock internal collaborators instead.
+- In tests, use `Mock(spec=...)` or autospecced mocks so interface changes fail loudly. Prefer pytest fixtures, `tmp_path`, and `monkeypatch` for filesystem and environment isolation.
+
+## Coding conventions
+
+- Start every Python file with a short module docstring. Give every public function and method a concise Google-style docstring.
+- Keep language concise. Add comments only to explain non-obvious intent; do not restate code.
+- Break up long methods into smaller, private ones with speaking names.
