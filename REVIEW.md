@@ -8,6 +8,28 @@ implementation notes, with more weight given to actual code. The main risks are 
 
 Static inspection only; tests were not run.
 
+## Requirements clarified after review
+
+- Keep workflow and pull-request sequencing portable across Git hosting
+  providers; do not rely on provider-specific merge queues.
+- Each vulnerability affects one layer and recipe, and recipe names are
+  unique across layers. Use collision-safe identities for branch and record
+  paths.
+- VulnScout is the initial source for fixed-version evidence. Missing or
+  invalid evidence means no known fix. If a patcher changes the evidence,
+  update the existing record and require renewed human review.
+- Treat remote assessment branches as authoritative and ignore local-only
+  assessment branches. Assessment proposals are independent and may all have
+  open PRs simultaneously.
+- Push patch branches promptly, but open patch PRs one at a time in priority
+  order. Keep pending branches resumable. After a predecessor merges, rebase
+  the next patch branch onto updated main and retest it before opening its PR.
+  If a patch PR closes without merging, skip it and continue. Higher-priority
+  patch work discovered while a PR is open waits for it to resolve, then leads
+  the remaining sequence.
+- If existing branches or records cannot be reconciled unambiguously, skip
+  affected work for manual resolution rather than silently migrating it.
+
 ## Critical findings
 
 ### 1. A completed task loses its workspace before publication
@@ -88,8 +110,8 @@ therefore yield a PR containing changes that were not included in the staging
 image build.
 
 **Proposed fix:** Integrate the complete feature-branch delta and record both
-the feature head and tested staging head. For example, use a verified merge
-operation rather than cherry-picking only the tip:
+the feature head and tested staging head. Use a verified merge or an explicit
+commit-range operation rather than cherry-picking only the tip:
 
 ```python
 feature_head = git.head_commit_at_ref(target, reference)
@@ -101,7 +123,8 @@ record_tested_heads(task, feature_head, staging_head)
 ```
 
 The implementation must define conflict handling and verify that the PR head
-still matches the tested changes. Add a multi-commit branch test.
+still matches the tested changes. On conflicts, abort without marking the
+branch tested. Add a multi-commit branch test.
 
 ## High-priority findings
 
@@ -118,8 +141,8 @@ revision strategies without operations; those strategies explicitly report
 themselves unavailable. This leaves the advertised layer-revision path
 inoperable.
 
-**Proposed fix:** Until concrete adapters exist, reject unsupported strategy
-configuration early:
+**Proposed fix:** Until concrete adapters and approval checks exist, reject
+unsupported strategy configuration early:
 
 ```python
 unsupported = configured_revision_strategies - implemented_revision_strategies
@@ -141,8 +164,10 @@ Assessment records begin with an empty `first_fixed_version`. VulnScout
 selects a strategy based on that field but does not populate it, so normal
 assessment cannot choose revision strategies based on known fix versions.
 
-**Proposed fix:** Retrieve and validate fixed-version evidence before strategy
-selection:
+**Proposed fix:** Read fixed-version evidence from the VulnScout assessment,
+validate it, and populate the existing remediation record before strategy
+selection. Missing or invalid evidence means no known fix. If a patcher later
+changes the evidence, update that record and route it for renewed human review:
 
 ```python
 fixed_version = fixed_version_provider.lookup(
@@ -158,8 +183,8 @@ record.strategy = get_default_strategy(
 )
 ```
 
-Define the evidence source and behavior for conflicting or malformed results;
-test known and unknown fixed versions.
+Test known and missing/invalid fixed versions. Never silently apply changed
+patcher recommendations without renewed review.
 
 ### 6. The revision patcher does not enforce layer-level approval
 
@@ -198,21 +223,30 @@ PRs independently target `main`, so staging order does not enforce merge
 order or restore a tested sequence after interruption.
 
 **Proposed fix:** Persist and reconcile task status, immutable commit IDs,
-build results, and PR state:
+build results, and PR state. Push patch branches promptly but expose only the
+next eligible patch PR. Resume pending branches after restart, rebase each
+onto updated main and retest before opening its PR. Assessment PRs are not
+sequenced. If a patch PR closes without merging, skip it; higher-priority
+patches discovered while a PR is open wait until it resolves, then lead the
+remaining sequence. Keep this policy in hosting-neutral interfaces:
 
 ```python
 state = load_patch_state(config.state_dir)
 state = reconcile_with_git_and_pull_requests(state, git, pr_backend)
 
-if not state.predecessors_merged(task):
-    return defer(task, "Earlier patch PRs are still pending")
+if state.has_open_patch_pull_request():
+    return defer(task, "A patch pull request is already open")
 
+task = state.next_patch_task()
+rebase_onto_updated_main(task)
+retest(task)
 state.record_tested(task, feature_head, staging_head, build_result)
 state.save_atomically()
 ```
 
-Enforce ordering through branch protection, a merge queue, or another explicit
-gate. Define behavior when higher-priority work appears during a run.
+Advance after the current patch PR merges or closes; skip closed-unmerged
+proposals. Reconcile remote PR state and branch heads without requiring
+provider-specific queue or branch-protection features.
 
 ### 8. Assessment discovery does not distinguish approved, open, and rejected work
 
@@ -223,8 +257,9 @@ but does not explicitly read approved records from the authoritative main
 branch. Approved records may be assessed again after branch cleanup; stale
 local branches from closed, unmerged PRs can suppress assessment indefinitely.
 
-**Proposed fix:** Reconcile authoritative approved records separately from
-active proposals:
+**Proposed fix:** Reconcile approved records on authoritative main separately
+from active remote proposals. Ignore local-only assessment branches;
+assessment PRs remain independent and may be open simultaneously:
 
 ```python
 approved = read_records_at_ref(integration_workspace, config.main_branch)
@@ -232,8 +267,10 @@ open_proposals = read_records_from_open_assessment_prs(pr_backend, git)
 pending = findings - keys(approved) - keys(open_proposals)
 ```
 
-Define whether unpublished local branches are resumable drafts, and reconcile
-closed or rejected PRs rather than treating every local branch as active.
+Discover remote assessment branches through the Git adapter, not local branch
+enumeration. Closed-unmerged remote proposals do not suppress future work.
+Skip ambiguous legacy state for manual resolution rather than automatically
+migrating it.
 
 ### 9. Package identity collides across layers and branch slugs
 
@@ -242,9 +279,10 @@ closed or rejected PRs rather than treating every local branch as active.
 `/home/runner/work/bb-remediate/bb-remediate/src/bb_remediate/assessment/assessment_engine.py:63-70`.
 
 Tasks are grouped by layer and recipe, but branches and record filenames use
-the recipe alone. Identically named recipes in different layers can share
-branches or overwrite records. Slug normalization can also collide for
-distinct identifiers.
+the recipe alone. Slug normalization can collide for distinct identifiers.
+The clarified project constraints are that recipe names are unique across
+layers and each vulnerability affects one layer/recipe, but collision-safe
+identities are still required.
 
 **Proposed fix:** Use a stable, layer-qualified identity consistently:
 
@@ -255,8 +293,9 @@ def package_identity(layer: str, recipe: str) -> str:
     return f"{branch_slug(recipe)}-{digest}"
 ```
 
-Use the identity for branches, records, workspace assignment, and state. Plan a
-migration for existing record filenames and branches.
+Use the identity for branches, records, workspace assignment, and state. Do
+not silently migrate ambiguous existing record filenames or branches; skip
+affected work for manual resolution.
 
 ### 10. Approved records can be applied after the package version changes
 
@@ -291,7 +330,7 @@ The scheduler creates one worker per assigned workspace, regardless of
 `max_workers`, which can exceed resource and provider limits.
 
 **Proposed fix:** Inject and enforce the configured limit while retaining
-per-workspace exclusion:
+per-workspace exclusion and workspace ownership through publication:
 
 ```python
 worker_count = min(self.max_workers, len(state.tasks_by_workspace))
@@ -350,7 +389,7 @@ over severity across task types.
 `/home/runner/work/bb-remediate/bb-remediate/src/bb_remediate/adapters/pullrequest_backend/github.py:11-20`,
 `/home/runner/work/bb-remediate/bb-remediate/src/bb_remediate/workspace.py:130-140`.
 
-Git, GitHub CLI, and workspace subprocesses have no timeout. Network
+Git, the configured hosting CLI, and workspace subprocesses have no timeout. Network
 operations, prompts, or hung processes can block automation indefinitely.
 
 **Proposed fix:** Add configurable operation-specific timeouts and
@@ -399,7 +438,9 @@ def test_shared_workspace_is_not_reassigned_before_publication(
 ```
 
 Also cover multi-commit staging, changed PR heads, restart reconciliation,
-package-version changes, and per-workspace build directories.
+remote-only assessment discovery, closed-unmerged assessment proposals,
+package-version changes, ordered patch PR publication/rebase/retest, and
+per-workspace build directories.
 
 ## Recommended implementation order
 
