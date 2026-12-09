@@ -56,10 +56,8 @@ agent_config:
     )
 
 
-def test_example_config_loads() -> None:
-    config = load_workflow_config(
-        Path(__file__).parents[1] / "examples" / "workflow.yaml"
-    )
+def test_example_config_loads(repository_root: Path) -> None:
+    config = load_workflow_config(repository_root / "examples" / "workflow.yaml")
 
     assert config.image_name == "product-image"
     assert config.max_workers == 2
@@ -92,8 +90,9 @@ build_sbom_path: tmp/deploy/images/product-image/image.spdx.json
     )
 
 
-def test_config_class_and_schema_follow_example_key_order() -> None:
-    repository_root = Path(__file__).parents[1]
+def test_config_class_and_schema_follow_example_key_order(
+    repository_root: Path,
+) -> None:
     example_values = yaml.safe_load(
         (repository_root / "examples" / "workflow.yaml").read_text(encoding="utf-8")
     )

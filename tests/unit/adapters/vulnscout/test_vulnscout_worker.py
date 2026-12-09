@@ -3,6 +3,7 @@ import stat
 import subprocess
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -10,13 +11,11 @@ from bb_remediate._version import __version__
 from bb_remediate.adapters.vulnscout.worker import VulnScoutWorker
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 
-WORKER_PATH = Path(__file__).parents[3] / "docker" / "vulnscout" / "worker.py"
-
-
-def load_worker_module():
-    spec = spec_from_file_location("bb_remediate_vulnscout_worker", WORKER_PATH)
+def load_worker_module(repository_root: Path) -> ModuleType:
+    worker_path = repository_root / "docker" / "vulnscout" / "worker.py"
+    spec = spec_from_file_location("bb_remediate_vulnscout_worker", worker_path)
     if spec is None or spec.loader is None:
-        raise RuntimeError(f"Unable to load worker helper from {WORKER_PATH}")
+        raise RuntimeError(f"Unable to load worker helper from {worker_path}")
     worker = module_from_spec(spec)
     spec.loader.exec_module(worker)
     return worker
@@ -443,12 +442,12 @@ def test_object_json_parser_rejects_invalid_output(
 
 
 def test_worker_result_collection_fetches_unique_assessment_records(
-    monkeypatch: pytest.MonkeyPatch,
+    repository_root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Given repeated and escaped assessment IDs, collection fetches each unique record safely."""
     from io import BytesIO
 
-    worker = load_worker_module()
+    worker = load_worker_module(repository_root)
 
     requested_urls: list[str] = []
 
@@ -500,10 +499,10 @@ def test_workers_have_independent_persistent_caches(tmp_path: Path) -> None:
 
 
 def test_worker_writes_result_atomically_with_private_permissions(
-    tmp_path: Path,
+    repository_root: Path, tmp_path: Path
 ) -> None:
     """Given a result payload, the helper writes valid JSON with private permissions and no temp files."""
-    worker = load_worker_module()
+    worker = load_worker_module(repository_root)
 
     output = tmp_path / "results" / "report.json"
     result = {"project": "product-a", "assessments": {"id": {"status": "affected"}}}
@@ -515,9 +514,13 @@ def test_worker_writes_result_atomically_with_private_permissions(
     assert list(output.parent.iterdir()) == [output]
 
 
-def test_custom_image_context_copies_worker_to_runner_path() -> None:
+def test_custom_image_context_copies_worker_to_runner_path(
+    repository_root: Path,
+) -> None:
     """Given the custom image Dockerfile, it uses the pinned upstream and expected helper path."""
-    dockerfile = (WORKER_PATH.parent / "Dockerfile").read_text(encoding="utf-8")
+    dockerfile = (
+        repository_root / "docker" / "vulnscout" / "Dockerfile"
+    ).read_text(encoding="utf-8")
 
     assert "FROM docker.io/sflinux/vulnscout:v0.25.1" in dockerfile
     assert "COPY worker.py /opt/bb-remediate/vulnscout-worker.py" in dockerfile
