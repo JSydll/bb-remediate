@@ -78,6 +78,12 @@ bb-remediate --help
 The command accepts `assess`, `patch`, or `run` and requires a YAML workflow
 configuration. See the [example configuration](examples/workflow.yaml).
 
+Relative configuration paths are resolved against the configuration file,
+except `remediation_records_dir` and `bitbake_build_dir`, which are relative
+to each workspace root, and `build_sbom_path`, which is relative to each
+workspace's build directory. Each configured workspace must have a distinct
+build directory; an absolute build directory cannot be shared.
+
 ## WORK IN PROGRESS
 
 - Revision patcher design and implementation

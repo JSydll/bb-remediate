@@ -44,6 +44,17 @@ class WorkspaceManager:
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
         if not config.workspace_roots:
             raise ValueError("At least one workspace root is required")
+        roots = [root.resolve() for root in config.workspace_roots]
+        if len(set(roots)) != len(roots):
+            raise ValueError("Workspace roots must be distinct")
+        build_dirs = [
+            (root / config.bitbake_build_dir).resolve()
+            if config.bitbake_build_dir is not None
+            else root
+            for root in roots
+        ]
+        if len(set(build_dirs)) != len(build_dirs):
+            raise ValueError("Workspaces must not share a build directory")
         self.git = git
         self.config = config
         self._workspaces: dict[Path, Workspace] = {}

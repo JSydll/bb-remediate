@@ -1,3 +1,5 @@
+"""Tests for workflow configuration."""
+
 from dataclasses import fields
 from pathlib import Path
 
@@ -44,9 +46,7 @@ agent_config:
     assert config.product_layer == (tmp_path / "workspace/meta-product").resolve()
     assert config.sbom_path == (tmp_path / "artifacts/product.spdx.json").resolve()
     assert config.product_context == (config_dir / "product-context.json").resolve()
-    assert (
-        config.remediation_records_dir == (config_dir / "remediation-records").resolve()
-    )
+    assert config.remediation_records_dir == Path("remediation-records")
     assert config.state_dir == (config_dir / ".bb-remediate").resolve()
     assert config.agent_config == AgentConfig(
         provider="openai",
@@ -62,6 +62,34 @@ def test_example_config_loads(repository_root: Path) -> None:
     assert config.image_name == "product-image"
     assert config.max_workers == 2
     assert config.agent_cli == "codex"
+
+
+def test_workspace_paths_remain_relative_for_multiple_workspaces(tmp_path: Path) -> None:
+    config_path = tmp_path / "workflow.yaml"
+    config_path.write_text(
+        """\
+image_name: product-image
+workspace_roots: [workspace-a, workspace-b]
+product_name: Example
+product_variant: example-1
+product_layer: meta-product
+sbom_path: source.spdx.json
+product_context: context.json
+remediation_records_dir: records
+bitbake_init_script: null
+bitbake_build_dir: build
+""",
+        encoding="utf-8",
+    )
+
+    config = load_workflow_config(config_path)
+
+    assert config.remediation_records_dir == Path("records")
+    assert config.bitbake_build_dir == Path("build")
+    assert [root / config.bitbake_build_dir for root in config.workspace_roots] == [
+        tmp_path / "workspace-a/build",
+        tmp_path / "workspace-b/build",
+    ]
 
 
 def test_load_config_keeps_build_sbom_path_relative_to_build_directory(

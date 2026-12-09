@@ -1,3 +1,5 @@
+"""Tests for workspaces and Git operations."""
+
 import subprocess
 from pathlib import Path
 from unittest.mock import Mock
@@ -210,6 +212,19 @@ def test_workspace_manager_creates_layer_assessment_branch(
 def test_workspace_manager_requires_a_workspace_root() -> None:
     with pytest.raises(ValueError, match="At least one workspace"):
         WorkspaceManager(GitClient(), make_config())
+
+
+def test_workspace_manager_rejects_shared_build_directory(tmp_path: Path) -> None:
+    config = make_config(tmp_path / "integration", tmp_path / "worker")
+    config.bitbake_build_dir = tmp_path / "shared-build"
+
+    with pytest.raises(ValueError, match="must not share a build directory"):
+        WorkspaceManager(GitClient(), config)
+
+
+def test_workspace_manager_rejects_duplicate_roots(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="roots must be distinct"):
+        WorkspaceManager(GitClient(), make_config(tmp_path, tmp_path / "."))
 
 
 def test_task_workspace_captures_bitbake_and_ai_environment(
