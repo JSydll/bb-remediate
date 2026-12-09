@@ -151,9 +151,11 @@ def test_workspace_manager_collects_task_into_staging(tmp_path: Path) -> None:
     git = Mock()
     git.is_clean.return_value = True
     git.checkout_branch.return_value = True
-    git.is_merged.return_value = False
+    git.is_merged.side_effect = [False, True]
     git.list_branches.return_value = ["bb-remediate/patch/package-a"]
-    git.cherry_pick.return_value = True
+    git.head_commit_at_ref.return_value = "feature-head"
+    git.head_commit.return_value = "staging-head"
+    git.merge_branch.return_value = True
     manager = WorkspaceManager(git, make_config(integration, worker))
 
     assert manager.collect_on_staging(make_package_task())
@@ -162,10 +164,11 @@ def test_workspace_manager_collects_task_into_staging(tmp_path: Path) -> None:
         integration,
         "bb-remediate/patch/package-a",
     )
-    git.cherry_pick.assert_called_once_with(
+    git.head_commit_at_ref.assert_called_once_with(
         integration,
         "origin/bb-remediate/patch/package-a",
     )
+    git.merge_branch.assert_called_once_with(integration, "feature-head")
 
 
 def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
@@ -294,6 +297,43 @@ def test_worker_branch_is_pushed_and_fetched_for_integration(
     assert manager.recreate_staging_branch()
     assert manager.collect_on_staging(task, workspace)
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "patched\n"
+
+
+def test_staging_merges_all_commits_from_feature_branch(
+    tmp_path: Path, repository: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+    worker = tmp_path / "worker"
+    subprocess.run(
+        ["git", "clone", str(remote), str(worker)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    run_git(worker, "config", "user.name", "Test User")
+    run_git(worker, "config", "user.email", "test@example.com")
+    task = make_package_task("multi-commit")
+    manager = WorkspaceManager(
+        GitClient(),
+        make_config(repository, worker),
+    )
+    workspace = manager.get_workspace(task)
+    branch = manager.create_patch_branch(task, workspace)
+    (worker / "first.txt").write_text("first\n", encoding="utf-8")
+    run_git(worker, "add", "first.txt")
+    run_git(worker, "commit", "-m", "first change")
+    (worker / "second.txt").write_text("second\n", encoding="utf-8")
+    run_git(worker, "add", "second.txt")
+    run_git(worker, "commit", "-m", "second change")
+
+    assert manager.publish_branch(task, workspace, branch)
+    assert manager.recreate_staging_branch()
+    assert manager.collect_on_staging(task, workspace)
+    assert (repository / "first.txt").read_text(encoding="utf-8") == "first\n"
+    assert (repository / "second.txt").read_text(encoding="utf-8") == "second\n"
 
 
 def test_scheduler_publishes_before_reassigning_workspace(

@@ -481,9 +481,20 @@ class WorkspaceManager:
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
         reference = f"origin/{branch}" if source_root != target else branch
-        if self.git.is_merged(target, reference, self.config.staging_branch):
+        feature_head = self.git.head_commit_at_ref(target, reference)
+        if self.git.is_merged(target, feature_head, self.config.staging_branch):
             return True
-        return self.git.cherry_pick(target, reference)
+        if not self.git.merge_branch(target, feature_head):
+            self.logger.error(
+                "Unable to merge complete task branch %s into staging",
+                branch,
+            )
+            return False
+        staging_head = self.git.head_commit(target)
+        if not self.git.is_merged(target, feature_head, staging_head):
+            self.logger.error("Staging does not contain tested task head %s", feature_head)
+            return False
+        return True
 
     @staticmethod
     def _task_branch(prefix: str, identifier: str) -> str:

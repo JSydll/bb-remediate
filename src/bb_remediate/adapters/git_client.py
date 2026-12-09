@@ -119,6 +119,29 @@ class GitClient:
             )
         return result.stdout.strip()
 
+    def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
+        """Return the commit hash identified by a Git reference.
+
+        Args:
+            workspace: Repository path to inspect.
+            reference: Branch, tag, or commit to resolve.
+
+        Returns:
+            The full commit hash.
+
+        Raises:
+            RuntimeError: If the reference cannot be resolved.
+        """
+        result = self._run(
+            workspace, "rev-parse", "--verify", f"{reference}^{{commit}}"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to resolve Git reference {reference} in {workspace}: "
+                f"{result.stderr.strip()}"
+            )
+        return result.stdout.strip()
+
     def is_clean(
         self,
         workspace: Path,
@@ -206,6 +229,27 @@ class GitClient:
             self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
             return False
         return self._succeeded(workspace, ("cherry-pick", commit))
+
+    def merge_branch(self, workspace: Path, branch: str) -> bool:
+        """Merge a complete branch into the checked-out branch.
+
+        A failed merge is aborted so the workspace is not left in a partially
+        integrated state.
+
+        Args:
+            workspace: Repository path in which to merge.
+            branch: Reference to merge.
+
+        Returns:
+            ``True`` if the merge succeeded, otherwise ``False``.
+        """
+        if not self.is_clean(workspace):
+            self.logger.warning("Cannot merge into dirty workspace %s", workspace)
+            return False
+        if self._succeeded(workspace, ("merge", "--no-ff", "--no-edit", branch)):
+            return True
+        self._succeeded(workspace, ("merge", "--abort"))
+        return False
 
     def commit_paths(
         self,
