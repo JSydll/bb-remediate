@@ -247,13 +247,32 @@ class WorkspaceManager:
 
     def _prepare_patch_branch(self, workspace: Path, branch: str) -> bool:
         """Resume a published branch when available, otherwise create it."""
-        remote_exists = self.git.fetch_branch(workspace, branch)
+        remote_exists = self.git.remote_branch_exists(workspace, branch)
+        if remote_exists is None:
+            raise RuntimeError(f"Unable to check remote branch {branch}")
         local_branches = self.git.list_branches(workspace, branch)
-        if branch in local_branches:
-            succeeded = self.git.checkout_branch(workspace, branch)
-        elif remote_exists:
-            succeeded = self.git.checkout_remote_branch(workspace, branch)
+        if remote_exists:
+            if not self.git.fetch_branch(workspace, branch):
+                raise RuntimeError(f"Unable to fetch remote branch {branch}")
+            if branch in local_branches:
+                succeeded = self.git.checkout_branch(workspace, branch)
+                if succeeded:
+                    succeeded = self.git.reset_branch(
+                        workspace, f"origin/{branch}"
+                    )
+            else:
+                succeeded = self.git.checkout_remote_branch(workspace, branch)
         else:
+            if branch in local_branches:
+                if self.git.current_branch(workspace) == branch:
+                    if not self.git.checkout_branch(
+                        workspace, self.config.main_branch
+                    ):
+                        raise RuntimeError(
+                            f"Unable to leave local-only branch {branch}"
+                        )
+                if not self.git.delete_unpublished_branch(workspace, branch):
+                    raise RuntimeError(f"Unable to discard local-only branch {branch}")
             succeeded = self.git.create_branch(
                 workspace,
                 branch,

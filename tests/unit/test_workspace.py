@@ -75,6 +75,25 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
     assert git.current_branch(repository) == "feature/test"
 
 
+def test_workspace_commands_report_timeouts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = Workspace(
+        root=tmp_path,
+        build_dir=tmp_path,
+        state_dir=tmp_path / "state",
+        env={},
+    )
+
+    def timeout(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(["long-running"], 1)
+
+    monkeypatch.setattr("bb_remediate.workspace.subprocess.run", timeout)
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        workspace.run(["long-running"], timeout=1)
+
+
 def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
     git = GitClient()
     assert git.create_branch(repository, "feature/fix", "main")
@@ -121,6 +140,73 @@ def test_git_client_rebases_pending_branch_onto_remote_main(
     ) == ""
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "updated main\n"
     assert (repository / "patch.txt").read_text(encoding="utf-8") == "patch\n"
+
+
+def test_git_client_treats_timed_out_commands_as_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def timeout(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(["git", "status"], 1)
+
+    monkeypatch.setattr("bb_remediate.adapters.git_client.subprocess.run", timeout)
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        GitClient(timeout_seconds=1).is_clean(tmp_path)
+
+
+def test_git_client_aborts_conflicting_rebase(
+    tmp_path: Path, repository: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+    client = GitClient()
+    branch = "bb-remediate/patch/package-a"
+    assert client.create_branch(repository, branch, "main")
+    (repository / "tracked.txt").write_text("patch version\n", encoding="utf-8")
+    run_git(repository, "commit", "-am", "patch version")
+    assert client.push_branch(repository, branch)
+    assert client.checkout_branch(repository, "main")
+    (repository / "tracked.txt").write_text("main version\n", encoding="utf-8")
+    run_git(repository, "commit", "-am", "main version")
+    assert client.push_branch(repository, "main")
+    assert client.fetch_branch(repository, "main")
+    assert client.checkout_branch(repository, branch)
+
+    assert not client.rebase_branch(repository, "origin/main")
+    assert client.is_clean(repository)
+    assert client.current_branch(repository) == branch
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_patch_branch_uses_remote_state_as_authority(
+    tmp_path: Path, repository: Path, published: bool
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+    task = make_package_task()
+    branch = f"bb-remediate/patch/{task.name}"
+    git = GitClient()
+    assert git.create_branch(repository, branch, "main")
+    (repository / "remote-change.txt").write_text("published\n", encoding="utf-8")
+    run_git(repository, "add", "remote-change.txt")
+    run_git(repository, "commit", "-m", "published change")
+    if published:
+        assert git.push_branch(repository, branch)
+    (repository / "local-only.txt").write_text("unpublished\n", encoding="utf-8")
+    run_git(repository, "add", "local-only.txt")
+    run_git(repository, "commit", "-m", "local-only change")
+    assert git.checkout_branch(repository, "main")
+
+    manager = WorkspaceManager(git, make_config(repository))
+    assert manager.create_patch_branch(task, repository) == branch
+
+    assert task.resume_existing_branch is published
+    assert not (repository / "local-only.txt").exists()
+    assert (repository / "remote-change.txt").exists() is published
 
 
 def test_git_client_commits_only_selected_paths(repository: Path) -> None:

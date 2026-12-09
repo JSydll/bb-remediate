@@ -19,9 +19,12 @@ class GitClient:
     exceptions.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Git operations adapter and its instance logger."""
+    def __init__(self, timeout_seconds: float = 300.0) -> None:
+        """Initialize the Git adapter with a bounded command timeout."""
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+        if timeout_seconds <= 0:
+            raise ValueError("Git command timeout must be positive")
+        self.timeout_seconds = timeout_seconds
 
     def _run(
         self,
@@ -30,14 +33,24 @@ class GitClient:
         log_failure: bool = True,
         env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=workspace,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        command = ["git", *args]
+        try:
+            result = subprocess.run(
+                command,
+                cwd=workspace,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            result = subprocess.CompletedProcess(
+                command,
+                124,
+                stdout=error.stdout or "",
+                stderr=f"Git command timed out after {self.timeout_seconds:g}s",
+            )
         if result.returncode != 0 and log_failure:
             self.logger.warning(
                 "Git command failed in %s (git %s): %s",
@@ -232,6 +245,25 @@ class GitClient:
             return True
         self._succeeded(workspace, ("rebase", "--abort"))
         return False
+
+    def reset_branch(self, workspace: Path, reference: str) -> bool:
+        """Reset the checked-out branch to a reference when the worktree is clean."""
+        return self.is_clean(workspace) and self._succeeded(
+            workspace, ("reset", "--hard", reference)
+        )
+
+    def remote_branch_exists(self, workspace: Path, branch: str) -> bool | None:
+        """Check a remote branch, returning ``None`` when the remote is unavailable."""
+        result = self._run(
+            workspace,
+            "ls-remote",
+            "--heads",
+            "origin",
+            f"refs/heads/{branch}",
+        )
+        if result.returncode != 0:
+            return None
+        return bool(result.stdout.strip())
 
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
         """Cherry-pick a commit or reference into the current branch.
@@ -579,6 +611,12 @@ class GitClient:
             ``True`` if the branch was deleted successfully.
         """
         return self._succeeded(workspace, ("branch", "--delete", branch))
+
+    def delete_unpublished_branch(self, workspace: Path, branch: str) -> bool:
+        """Delete a clean local-only branch that has no authoritative remote ref."""
+        if not self.is_clean(workspace) or self.current_branch(workspace) == branch:
+            return False
+        return self._succeeded(workspace, ("branch", "--delete", "--force", branch))
 
     def synchronize_branch(self, workspace: Path, branch: str, upstream: str) -> bool:
         """Recreate a branch at its upstream reference.

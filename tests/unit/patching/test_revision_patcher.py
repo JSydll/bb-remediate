@@ -1,5 +1,7 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
@@ -480,3 +482,20 @@ def test_cherry_pick_requires_a_layer_scoped_fork_url(tmp_path: Path) -> None:
     assert saved["unavailable_strategies"]["recipe_version_update_cherrypick"] == [
         "fork URL missing for layer meta-networking"
     ]
+
+
+def test_revision_patcher_diagnostics_are_isolated_between_workers() -> None:
+    patcher = _patcher()
+    barrier = Barrier(2)
+
+    def diagnostics_for(name: str) -> dict[str, tuple[str, ...]]:
+        patcher.unavailable_reasons = {name: (f"{name} unavailable",)}
+        barrier.wait()
+        return patcher.unavailable_reasons
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(diagnostics_for, "first")
+        second = executor.submit(diagnostics_for, "second")
+
+    assert first.result() == {"first": ("first unavailable",)}
+    assert second.result() == {"second": ("second unavailable",)}

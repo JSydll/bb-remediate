@@ -3,6 +3,7 @@
 import json
 import logging
 from dataclasses import dataclass, field
+from threading import local
 from pathlib import Path
 from typing import Any
 
@@ -52,18 +53,45 @@ class RevisionPatcher:
     strategies: tuple[RevisionStrategy, ...]
     config: PatcherConfig = field(default_factory=PatcherConfig)
     logger: logging.Logger = field(init=False, repr=False)
-    last_plan: RevisionPlan | None = field(init=False, default=None)
-    last_outcomes: tuple[dict[str, Any], ...] = field(init=False, default=())
-    unavailable_reasons: dict[str, tuple[str, ...]] = field(
-        init=False,
-        default_factory=dict,
-    )
+    _diagnostics: local = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         names = [strategy.name for strategy in self.strategies]
         if len(names) != len(set(names)):
             raise ValueError("Revision strategy names must be unique")
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+        self._diagnostics = local()
+
+    @property
+    def last_plan(self) -> RevisionPlan | None:
+        """Return the last plan evaluated by the current worker thread."""
+        return getattr(self._diagnostics, "last_plan", None)
+
+    @last_plan.setter
+    def last_plan(self, value: RevisionPlan | None) -> None:
+        self._diagnostics.last_plan = value
+
+    @property
+    def last_outcomes(self) -> tuple[dict[str, Any], ...]:
+        """Return execution outcomes recorded by the current worker thread."""
+        return getattr(self._diagnostics, "last_outcomes", ())
+
+    @last_outcomes.setter
+    def last_outcomes(self, value: tuple[dict[str, Any], ...]) -> None:
+        self._diagnostics.last_outcomes = value
+
+    @property
+    def unavailable_reasons(self) -> dict[str, tuple[str, ...]]:
+        """Return unavailable strategy reasons for the current worker thread."""
+        reasons = getattr(self._diagnostics, "unavailable_reasons", None)
+        if reasons is None:
+            reasons = {}
+            self._diagnostics.unavailable_reasons = reasons
+        return reasons
+
+    @unavailable_reasons.setter
+    def unavailable_reasons(self, value: dict[str, tuple[str, ...]]) -> None:
+        self._diagnostics.unavailable_reasons = value
 
     def patch(
         self,
