@@ -2,6 +2,8 @@ import json
 from pathlib import Path
 from unittest.mock import Mock
 
+import pytest
+
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
@@ -431,7 +433,6 @@ def test_patch_prioritizes_tasks_and_integrates_each_before_next(
         "pr:bb-remediate/patch/package-high",
         "collect:package-low",
         "build",
-        "pr:bb-remediate/patch/package-low",
     ]
     assert workspace_manager.create_patch_branch.call_args_list[0].args == (
         high,
@@ -530,7 +531,6 @@ def test_patch_applies_layer_revisions_before_package_changes(
         "patch-package",
         "collect-package",
         "build",
-        "pr-package",
     ]
     assert layer_task.feature_branch == "bb-remediate/patch/layer/meta-product"
     assert package_task.feature_branch == "bb-remediate/patch/package-a"
@@ -540,9 +540,6 @@ def test_patch_applies_layer_revisions_before_package_changes(
     } == {
         "Layer revision proposal for meta-product": (
             "Custom layer patch for meta-product: - package-a"
-        ),
-        "Patch proposal for package-a": (
-            "Custom package patch for package-a: - CVE-package-a"
         ),
     }
     assessment_engine.assess_layers.assert_not_called()
@@ -568,9 +565,72 @@ def test_staging_build_failure_keeps_integrated_branch_order(
             "sequence": 1,
             "task": "package-a",
             "branch": "bb-remediate/patch/package-a",
+            "status": "pending",
+            "feature_head": "",
+            "staging_head": "",
         }
     ]
     pr_backend.create_pull_request.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("predecessor_merged", "predecessor_status"),
+    [(True, "merged"), (False, "skipped")],
+)
+def test_patch_resumes_next_branch_after_predecessor_resolves(
+    tmp_path: Path, predecessor_merged: bool, predecessor_status: str
+) -> None:
+    high = make_task("package-high", "CRITICAL")
+    low = make_task("package-low", "LOW")
+    (
+        remediator,
+        workspace_manager,
+        _assessment_engine,
+        patch_engine,
+        _bitbake,
+        pr_backend,
+        task_factory,
+    ) = make_remediator(tmp_path, tasks=[low, high])
+    task_factory.create_patch_tasks.return_value = [low, high]
+    resume_pending = False
+    workspace_manager.patch_branch_name.side_effect = lambda task: (
+        f"bb-remediate/patch/{task.name}"
+    )
+
+    def prepare_branch(task: PackageRemediationTask, _workspace: Path) -> str:
+        task.resume_existing_branch = resume_pending and task is low
+        return f"bb-remediate/patch/{task.name}"
+
+    workspace_manager.create_patch_branch.side_effect = prepare_branch
+    workspace_manager.rebase_patch_branch.return_value = True
+    workspace_manager.collect_on_staging.return_value = True
+
+    assert remediator.patch()
+    assert pr_backend.create_pull_request.call_count == 1
+    assert pr_backend.create_pull_request.call_args.args[1] == (
+        "bb-remediate/patch/package-high"
+    )
+    assert patch_engine.patch_package.call_count == 2
+
+    resume_pending = True
+    pr_backend.list_open.return_value = {}
+    pr_backend.is_merged.return_value = predecessor_merged
+    patch_engine.patch_package.reset_mock()
+    pr_backend.create_pull_request.reset_mock()
+
+    assert remediator.patch()
+    assert pr_backend.create_pull_request.call_count == 1
+    assert pr_backend.create_pull_request.call_args.args[1] == (
+        "bb-remediate/patch/package-low"
+    )
+    patch_engine.patch_package.assert_not_called()
+    workspace_manager.rebase_patch_branch.assert_called_once_with(low, tmp_path)
+    order = json.loads(
+        (remediator.config.state_dir / "patch-order.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert order[0]["status"] == predecessor_status
 
 
 def test_run_stops_if_assessment_fails(tmp_path: Path) -> None:

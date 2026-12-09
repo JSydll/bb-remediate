@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
-from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.assessment.remediation_records import (
+    LayerRemediationRecord,
+    RemediationRecord,
+)
 from bb_remediate.patching.patcher_config import (
     PatcherConfig,
     UpstreamLayerPatcherConfig,
@@ -72,6 +75,14 @@ def _task(
                 strategies={"CVE-2025-0002": strategy},
             ),
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirements",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001", "CVE-2025-0002"],
+        ),
     )
 
 
@@ -213,6 +224,14 @@ def test_plan_does_not_select_overlapping_candidate_coverage(tmp_path: Path) -> 
                 },
             ),
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirements",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001"],
+        ),
     )
     layer_candidate = RevisionCandidate(
         strategy="layer_revision_update",
@@ -285,6 +304,31 @@ def test_uncovered_requirement_fails_without_executing_partial_plan(
     assert plan_data["uncovered_requirements"] == [
         {"recipe": "libssh", "vulnerability_id": "CVE-2025-0002"}
     ]
+
+
+def test_revision_patcher_rejects_missing_approved_layer_record(
+    tmp_path: Path,
+) -> None:
+    task = _task("layer_revision_update")
+    task.remediation_record = None
+    strategy = FakeStrategy("recipe_version_update_cherrypick", ())
+
+    assert not _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert strategy.evaluated == 0
+
+
+def test_revision_patcher_rejects_layer_revision_outside_approved_record(
+    tmp_path: Path,
+) -> None:
+    task = _task("layer_revision_update")
+    task.remediation_record.recommended_revision = "other"
+    candidate = _layer_update()
+    strategy = FakeStrategy("layer_revision_update", (candidate,))
+    workspace = _workspace(tmp_path)
+
+    assert not _patcher(strategy).patch(task, workspace)
+    assert strategy.executed == []
+    assert strategy.evaluated == 1
 
 
 def test_execution_stops_after_first_failed_action(tmp_path: Path) -> None:
@@ -389,6 +433,14 @@ def test_incomplete_approved_strategy_proposes_next_feasible_strategy_for_review
                 strategies={"CVE-2025-0001": "recipe_version_update_cherrypick"},
             )
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirement",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001"],
+        ),
         package_tasks=[package_task],
     )
     unavailable = FakeStrategy("recipe_version_update_cherrypick", ())

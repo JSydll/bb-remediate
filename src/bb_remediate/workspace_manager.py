@@ -135,10 +135,14 @@ class WorkspaceManager:
         Returns:
             ``True`` if the staging branch was synchronized successfully.
         """
+        workspace = self.integration_workspace
+        if not self.git.fetch_branch(workspace, self.config.main_branch):
+            return False
+        upstream = f"origin/{self.config.main_branch}"
         return self.git.synchronize_branch(
-            self.integration_workspace,
+            workspace,
             self.config.staging_branch,
-            self.config.main_branch,
+            upstream,
         )
 
     def commit_paths(
@@ -237,11 +241,45 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        root = self.workspace_root(workspace or self.get_workspace(task))
+        task.resume_existing_branch = self._prepare_patch_branch(root, branch)
         return branch
+
+    def _prepare_patch_branch(self, workspace: Path, branch: str) -> bool:
+        """Resume a published branch when available, otherwise create it."""
+        remote_exists = self.git.fetch_branch(workspace, branch)
+        local_branches = self.git.list_branches(workspace, branch)
+        if branch in local_branches:
+            succeeded = self.git.checkout_branch(workspace, branch)
+        elif remote_exists:
+            succeeded = self.git.checkout_remote_branch(workspace, branch)
+        else:
+            succeeded = self.git.create_branch(
+                workspace,
+                branch,
+                self.config.main_branch,
+            )
+        if not succeeded:
+            raise RuntimeError(f"Unable to prepare branch {branch} in {workspace}")
+        return remote_exists
+
+    def rebase_patch_branch(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+        workspace: Path | Workspace,
+    ) -> bool:
+        """Rebase a resumed patch branch onto the latest remote main."""
+        root = self.workspace_root(workspace)
+        branch = task.feature_branch
+        if branch is None or not self.git.fetch_branch(root, self.config.main_branch):
+            return False
+        if self.git.current_branch(root) != branch and not self.git.checkout_branch(
+            root, branch
+        ):
+            return False
+        if not self.git.rebase_branch(root, f"origin/{self.config.main_branch}"):
+            return False
+        return self.git.push_branch(root, branch, force_with_lease=True)
 
     def create_layer_patch_branch(
         self,
@@ -271,6 +309,22 @@ class WorkspaceManager:
             branch,
         )
         return branch
+
+    def patch_branch_name(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+    ) -> str:
+        """Return the deterministic feature-branch name for a patch task."""
+        return task.accept(
+            RemediationTaskVisitor(
+                on_package_task=lambda package: self._task_branch(
+                    PATCH_BRANCH_PREFIX, package.name
+                ),
+                on_layer_task=lambda layer: self._task_branch(
+                    PATCH_LAYER_BRANCH_PREFIX, layer.name
+                ),
+            )
+        )
 
     def create_strategy_review_branch(
         self,

@@ -93,6 +93,36 @@ def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "fixed\n"
 
 
+def test_git_client_rebases_pending_branch_onto_remote_main(
+    tmp_path: Path, repository: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+    client = GitClient()
+    branch = "bb-remediate/patch/package-a"
+    assert client.create_branch(repository, branch, "main")
+    (repository / "patch.txt").write_text("patch\n", encoding="utf-8")
+    run_git(repository, "add", "patch.txt")
+    run_git(repository, "commit", "-m", "patch")
+    assert client.push_branch(repository, branch)
+    assert client.checkout_branch(repository, "main")
+    (repository / "tracked.txt").write_text("updated main\n", encoding="utf-8")
+    run_git(repository, "commit", "-am", "update main")
+    assert client.push_branch(repository, "main")
+
+    assert client.checkout_branch(repository, branch)
+    assert client.fetch_branch(repository, "main")
+    assert client.rebase_branch(repository, "origin/main")
+    assert client.push_branch(repository, branch, force_with_lease=True)
+    assert run_git(
+        repository, "merge-base", "--is-ancestor", "origin/main", branch
+    ) == ""
+    assert (repository / "tracked.txt").read_text(encoding="utf-8") == "updated main\n"
+    assert (repository / "patch.txt").read_text(encoding="utf-8") == "patch\n"
+
+
 def test_git_client_commits_only_selected_paths(repository: Path) -> None:
     git = GitClient()
     record_path = Path("remediation-records/CVE-2025-1234.yaml")

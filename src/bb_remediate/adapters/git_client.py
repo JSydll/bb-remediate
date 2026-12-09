@@ -215,6 +215,24 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("switch", branch))
 
+    def checkout_remote_branch(self, workspace: Path, branch: str) -> bool:
+        """Create a local tracking branch for an already fetched remote ref."""
+        if not self.is_clean(workspace):
+            return False
+        return self._succeeded(
+            workspace,
+            ("switch", "--track", "--create", branch, f"origin/{branch}"),
+        )
+
+    def rebase_branch(self, workspace: Path, upstream: str) -> bool:
+        """Rebase the checked-out branch and abort if conflicts occur."""
+        if not self.is_clean(workspace):
+            return False
+        if self._succeeded(workspace, ("rebase", upstream)):
+            return True
+        self._succeeded(workspace, ("rebase", "--abort"))
+        return False
+
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
         """Cherry-pick a commit or reference into the current branch.
 
@@ -345,20 +363,28 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
-    def push_branch(self, workspace: Path, branch: str) -> bool:
+    def push_branch(
+        self,
+        workspace: Path,
+        branch: str,
+        *,
+        force_with_lease: bool = False,
+    ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
         Args:
             workspace: Repository path containing the local branch.
             branch: Local branch name to push.
+            force_with_lease: Safely update a remote branch after rebasing.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
-        return self._succeeded(
-            workspace,
-            ("push", "origin", f"{branch}:refs/heads/{branch}"),
-        )
+        args = ["push"]
+        if force_with_lease:
+            args.append("--force-with-lease")
+        args.extend(("origin", f"{branch}:refs/heads/{branch}"))
+        return self._succeeded(workspace, tuple(args))
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.

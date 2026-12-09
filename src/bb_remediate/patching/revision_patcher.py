@@ -8,6 +8,7 @@ from typing import Any
 
 from bb_remediate.patching.patcher_config import PatcherConfig, get_strategy_priority
 from bb_remediate.patching.revision_strategy import (
+    LayerRevisionUpdateAction,
     RevisionCandidate,
     RevisionStrategy,
     StrategyEvaluation,
@@ -81,15 +82,59 @@ class RevisionPatcher:
         """
         if not _requirements(task):
             return self._fail_empty_task(task, workspace)
+        if task.remediation_record is None:
+            self.logger.error("Layer task %s has no approved revision proposal", task.name)
+            return False
 
         candidates = self._evaluate_strategies(task, workspace)
         plan = self._plan(task, candidates)
         self.last_plan = plan
         self.last_outcomes = ()
+        if not self._plan_matches_approved_record(plan, task):
+            self.logger.error(
+                "Revision plan for %s does not match its approved proposal",
+                task.name,
+            )
+            self._persist(task, workspace, succeeded=False)
+            return False
         if plan.uncovered_requirements:
             return self._fail_incomplete_plan(task, workspace, plan)
 
         return self._execute_and_persist(plan, task, workspace)
+
+    @staticmethod
+    def _plan_matches_approved_record(
+        plan: RevisionPlan,
+        task: LayerRemediationTask,
+    ) -> bool:
+        record = task.remediation_record
+        if record is None:
+            return False
+        layer_actions = [
+            candidate
+            for candidate in plan.actions
+            if isinstance(candidate.action, LayerRevisionUpdateAction)
+        ]
+        if not layer_actions:
+            return True
+
+        approved_ids = set(record.affected_vulnerabilities)
+        approved_requirements = {
+            (package.recipe, vulnerability_id)
+            for package in task.packages
+            for vulnerability_id in package.first_fixed_versions
+            if vulnerability_id in approved_ids
+        }
+        if {vulnerability_id for _, vulnerability_id in approved_requirements} != (
+            approved_ids
+        ):
+            return False
+        return all(
+            candidate.action.base_revision == record.current_revision
+            and candidate.action.target_revision == record.recommended_revision
+            and candidate.covered_requirements == approved_requirements
+            for candidate in layer_actions
+        )
 
     def _fail_empty_task(
         self,
