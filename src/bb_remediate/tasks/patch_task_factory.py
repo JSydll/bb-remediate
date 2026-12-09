@@ -5,6 +5,7 @@ A task is created only for an affected record that still matches the SBOM.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from bb_remediate.assessment.remediation_records import (
@@ -30,6 +31,7 @@ class PatchTaskFactory:
         """
         self.config = config
         self.workspace = Path(workspace).resolve()
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def create_patch_tasks(self) -> list[PackageRemediationTask]:
         """Create patch tasks from approved records that match the SBOM.
@@ -67,6 +69,26 @@ class PatchTaskFactory:
             finding_key = (record.layer, record.recipe, record.vulnerability_id)
             finding = findings.get(finding_key)
             if finding is None:
+                continue
+            if not record.current_version or not finding.current_version:
+                self.logger.warning(
+                    "Skipping remediation record with a missing package version: "
+                    "%s/%s (%s)",
+                    record.layer,
+                    record.recipe,
+                    record.vulnerability_id,
+                )
+                continue
+            if record.current_version != finding.current_version:
+                self.logger.warning(
+                    "Skipping stale remediation record for %s/%s (%s): "
+                    "assessed %s, current %s",
+                    record.layer,
+                    record.recipe,
+                    record.vulnerability_id,
+                    record.current_version,
+                    finding.current_version,
+                )
                 continue
 
             task_key = (record.layer, record.recipe)

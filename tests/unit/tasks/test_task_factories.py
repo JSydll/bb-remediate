@@ -216,6 +216,24 @@ def test_package_record_schema_rejects_invalid_yaml_payload() -> None:
         )
 
 
+@pytest.mark.parametrize("record_version", ["", "1.1"])
+def test_patch_factory_skips_missing_or_stale_package_versions(
+    tmp_path: Path, record_version: str
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    record_dir = tmp_path / "remediation-records"
+    record_dir.mkdir()
+    payload = package_record("CVE-2025-0001", status="affected")
+    payload["current_version"] = record_version
+    (record_dir / "demo-CVE-2025-0001.yaml").write_text(
+        yaml.safe_dump(payload),
+        encoding="utf-8",
+    )
+
+    assert PatchTaskFactory(config, tmp_path).create_patch_tasks() == []
+
+
 def test_package_record_schema_rejects_non_mapping_root() -> None:
     with pytest.raises(ValueError, match="Invalid remediation record"):
         package_record_from_payload(
