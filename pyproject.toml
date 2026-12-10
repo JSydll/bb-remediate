@@ -22,6 +22,7 @@ bb-remediate = "bb_remediate.cli:main"
 [project.optional-dependencies]
 test = [
     "pytest>=8.0",
+    "ruff>=0.8",
 ]
 docs = [
     "mkdocs-material>=9.5",
