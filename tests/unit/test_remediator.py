@@ -139,6 +139,9 @@ def make_remediator(
     workspace_manager.ensure_clean_state.return_value = True
     workspace_manager.recreate_staging_branch.return_value = True
     workspace_manager.cleanup_completed_branches.return_value = True
+    workspace_manager.git.head_commit.return_value = "feature-head"
+    workspace_manager.git.head_commit_at_ref.return_value = "feature-head"
+    workspace_manager.git.fetch_branch.return_value = True
 
     assessment_engine = Mock()
     assessment_engine.assess_packages.return_value = True
@@ -432,7 +435,7 @@ def test_patch_prioritizes_tasks_and_integrates_each_before_next(
         return True
 
     patch_engine.patch_package.side_effect = patch_package
-    workspace_manager.collect_on_staging.side_effect = lambda task, _workspace: (
+    workspace_manager.collect_on_staging.side_effect = lambda task, _workspace, **_kwargs: (
         events.append(f"collect:{task.name}") or True
     )
     bitbake.build_image.side_effect = lambda _workspace, _image: (
@@ -528,10 +531,10 @@ def test_patch_applies_layer_revisions_before_package_changes(
 
     patch_engine.patch_layer.side_effect = patch_layer
     patch_engine.patch_package.side_effect = patch_package
-    workspace_manager.collect_layer_on_staging.side_effect = lambda _task, _workspace: (
+    workspace_manager.collect_layer_on_staging.side_effect = lambda _task, _workspace, **_kwargs: (
         events.append("collect-layer") or True
     )
-    workspace_manager.collect_on_staging.side_effect = lambda _task, _workspace: (
+    workspace_manager.collect_on_staging.side_effect = lambda _task, _workspace, **_kwargs: (
         events.append("collect-package") or True
     )
     bitbake.build_image.side_effect = lambda _workspace, _image: (
@@ -593,11 +596,35 @@ def test_staging_build_failure_keeps_integrated_branch_order(
             "task": "package-a",
             "branch": "bb-remediate/patch/package-a",
             "status": "pending",
-            "feature_head": "",
+            "feature_head": "feature-head",
             "staging_head": "",
         }
     ]
     pr_backend.create_pull_request.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["fetch", "missing-ref", "empty-ref", "changed"])
+def test_staging_build_fails_closed_when_remote_head_cannot_be_verified(
+    tmp_path: Path, failure: str
+) -> None:
+    task = make_task("package-a", "CRITICAL")
+    task.feature_branch = "bb-remediate/patch/package-a"
+    remediator, manager, _, _, bitbake, backend, _ = make_remediator(tmp_path)
+    if failure == "fetch":
+        manager.git.fetch_branch.return_value = False
+    elif failure == "missing-ref":
+        manager.git.head_commit_at_ref.side_effect = RuntimeError("missing")
+    elif failure == "empty-ref":
+        manager.git.head_commit_at_ref.return_value = ""
+    else:
+        manager.git.head_commit_at_ref.return_value = "other-head"
+
+    assert not remediator._integrate_and_publish(task, tmp_path)
+    bitbake.build_image.assert_called_once()
+    backend.create_pull_request.assert_not_called()
+    manager.collect_on_staging.assert_called_once_with(
+        task, tmp_path, feature_head="feature-head"
+    )
 
 
 @pytest.mark.parametrize(

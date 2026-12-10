@@ -466,19 +466,23 @@ class Remediator:
             return False
         git = self.workspace_manager.git
         source_root = workspace.root if isinstance(workspace, Workspace) else workspace
-        feature_head = git.head_commit(source_root)
-        if not isinstance(feature_head, str):
-            feature_head = ""
+        try:
+            feature_head = git.head_commit(source_root)
+        except RuntimeError:
+            return False
+        if not isinstance(feature_head, str) or not feature_head:
+            self.logger.error("Unable to determine feature head for %s", branch)
+            return False
         if not self._record_patch_order(task, branch, feature_head=feature_head):
             return False
 
         collected = task.accept(
             RemediationTaskVisitor(
                 on_package_task=lambda t: self.workspace_manager.collect_on_staging(
-                    t, workspace
+                    t, workspace, feature_head=feature_head
                 ),
                 on_layer_task=lambda t: self.workspace_manager.collect_layer_on_staging(
-                    t, workspace
+                    t, workspace, feature_head=feature_head
                 ),
             )
         )
@@ -500,12 +504,15 @@ class Remediator:
                 task.name,
             )
             return False
-        published_head = git.head_commit_at_ref(source_root, branch)
-        if (
-            feature_head
-            and isinstance(published_head, str)
-            and published_head != feature_head
-        ):
+        try:
+            fetched = git.fetch_branch(source_root, branch)
+            published_head = (
+                git.head_commit_at_ref(source_root, f"origin/{branch}")
+                if fetched else ""
+            )
+        except RuntimeError:
+            published_head = ""
+        if not isinstance(published_head, str) or published_head != feature_head:
             self.logger.error(
                 "Patch branch %s changed after its staging build",
                 branch,

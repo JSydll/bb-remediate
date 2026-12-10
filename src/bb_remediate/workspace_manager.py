@@ -299,9 +299,17 @@ class WorkspaceManager:
             root, branch
         ):
             return False
+        try:
+            expected_head = self.git.head_commit(root)
+            if not expected_head or self.git.head_commit_at_ref(
+                root, f"origin/{branch}"
+            ) != expected_head:
+                return False
+        except RuntimeError:
+            return False
         if not self.git.rebase_branch(root, f"origin/{self.config.main_branch}"):
             return False
-        return self.git.push_branch(root, branch, force_with_lease=True)
+        return self.git.push_branch(root, branch, expected_remote_head=expected_head)
 
     def create_layer_patch_branch(
         self,
@@ -326,10 +334,8 @@ class WorkspaceManager:
             PATCH_LAYER_BRANCH_PREFIX,
             task.name,
         )
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        root = self.workspace_root(workspace or self.get_workspace(task))
+        task.resume_existing_branch = self._prepare_patch_branch(root, branch)
         return branch
 
     def patch_branch_name(
@@ -464,16 +470,19 @@ class WorkspaceManager:
         self,
         task: PackageRemediationTask,
         workspace: Path | Workspace | None = None,
+        *,
+        feature_head: str,
     ) -> bool:
-        """Cherry-pick a package task branch into staging.
+        """Merge the expected package task head into staging.
 
         Args:
             task: Package remediation task whose patch branch is collected.
             workspace: Optional source workspace or path; defaults to the
                 task's assigned workspace.
+            feature_head: Published feature commit to integrate.
 
         Returns:
-            ``True`` if the branch was already collected or cherry-picked.
+            ``True`` if the expected commit was already collected or merged.
 
         Raises:
             ValueError: If the task name has no branch-safe characters.
@@ -481,23 +490,26 @@ class WorkspaceManager:
         branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
         return self._collect_on_staging(
             branch,
-            workspace or self.get_workspace(task),
+            feature_head,
         )
 
     def collect_layer_on_staging(
         self,
         task: LayerRemediationTask,
         workspace: Path | Workspace | None = None,
+        *,
+        feature_head: str,
     ) -> bool:
-        """Cherry-pick a layer task branch into staging.
+        """Merge the expected layer task head into staging.
 
         Args:
             task: Layer remediation task whose patch branch is collected.
             workspace: Optional source workspace or path; defaults to the
                 task's assigned workspace.
+            feature_head: Published feature commit to integrate.
 
         Returns:
-            ``True`` if the branch was already collected or cherry-picked.
+            ``True`` if the expected commit was already collected or merged.
 
         Raises:
             ValueError: If the task name has no branch-safe characters.
@@ -508,7 +520,7 @@ class WorkspaceManager:
         )
         return self._collect_on_staging(
             branch,
-            workspace or self.get_workspace(task),
+            feature_head,
         )
 
     def cleanup_completed_branches(self) -> bool:
@@ -611,10 +623,11 @@ class WorkspaceManager:
     def _collect_on_staging(
         self,
         branch: str,
-        source_workspace: Path | Workspace,
+        feature_head: str,
     ) -> bool:
-        source_root = self.workspace_root(source_workspace)
         target = self.integration_workspace
+        if not feature_head:
+            return False
         if not self.git.is_clean(target):
             self.logger.warning(
                 "Cannot collect %s into dirty staging workspace %s",
@@ -625,11 +638,16 @@ class WorkspaceManager:
 
         if not self.git.checkout_branch(target, self.config.staging_branch):
             return False
-        if source_root != target and not self.git.fetch_branch(target, branch):
+        if not self.git.fetch_branch(target, branch):
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
-        reference = f"origin/{branch}" if source_root != target else branch
-        feature_head = self.git.head_commit_at_ref(target, reference)
+        try:
+            remote_head = self.git.head_commit_at_ref(target, f"origin/{branch}")
+        except RuntimeError:
+            return False
+        if remote_head != feature_head:
+            self.logger.error("Published task branch %s changed before staging", branch)
+            return False
         if self.git.is_merged(target, feature_head, self.config.staging_branch):
             return True
         if not self.git.merge_branch(target, feature_head):

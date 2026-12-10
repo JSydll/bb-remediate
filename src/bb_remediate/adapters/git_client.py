@@ -433,6 +433,7 @@ class GitClient:
         branch: str,
         *,
         force_with_lease: bool = False,
+        expected_remote_head: str | None = None,
     ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
@@ -440,12 +441,17 @@ class GitClient:
             workspace: Repository path containing the local branch.
             branch: Local branch name to push.
             force_with_lease: Safely update a remote branch after rebasing.
+            expected_remote_head: Exact remote commit required for a forced update.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
         args = ["push"]
-        if force_with_lease:
+        if expected_remote_head is not None:
+            if not expected_remote_head:
+                return False
+            args.append(f"--force-with-lease=refs/heads/{branch}:{expected_remote_head}")
+        elif force_with_lease:
             args.append("--force-with-lease")
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
