@@ -1,12 +1,15 @@
 """Package workflow scenarios driven through ``bb_remediate.cli.main``."""
 
+import json
+
 import yaml
-from environment import RECIPE, VULNERABILITY, WorkflowEnv
+from environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
 
 from bb_remediate.assessment.remediation_records import package_record_from_payload
 
 REMEDIATION_RECORD_DIR = "remediation-records"
 ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
+DEFAULT_STAGING_BRANCH = "bb-remediate/staging"
 
 
 def _assert_no_patching_or_build(workflow: WorkflowEnv) -> None:
@@ -42,3 +45,44 @@ def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None
     )
     assert pull_request.source_branch in git.pushed(workflow.workspace)
     _assert_no_patching_or_build(workflow)
+
+
+def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
+    """``patch`` patches a seeded record, builds staging and opens a PR."""
+    workflow.seed_record()
+
+    assert workflow.run("patch") == 0
+
+    ((task, patch_workspace),) = workflow.code_patcher.patched
+    assert task.name == RECIPE
+    assert list(task.records) == [VULNERABILITY]
+    assert task.records[VULNERABILITY].strategy == "custom_patch"
+    assert (patch_workspace.root / "patches" / f"{RECIPE}.patch").is_file()
+    branch = task.feature_branch
+    assert branch is not None
+
+    events = workflow.git.events
+    order = [
+        events.index(("synchronize_branch", DEFAULT_STAGING_BRANCH, "main")),
+        events.index(("create_branch", branch, "main")),
+        events.index(("push_branch", branch)),
+        events.index(("cherry_pick", branch)),
+    ]
+    assert order == sorted(order)
+    assert workflow.git.pushed(workflow.workspace) == {branch}
+
+    ((build_workspace, image),) = workflow.bitbake.builds
+    assert build_workspace.root == workflow.workspace.resolve()
+    assert image == IMAGE
+
+    patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
+    assert patch_order == [{"sequence": 1, "task": RECIPE, "branch": branch}]
+
+    (pull_request,) = workflow.pull_requests.created
+    assert pull_request.source_branch == branch
+    assert pull_request.target_branch == "main"
+    assert RECIPE in pull_request.title
+    assert RECIPE in pull_request.body
+    assert VULNERABILITY in pull_request.body
+    assert workflow.assessor.assessed == []
+    assert workflow.agent_cli.mock_calls == []
