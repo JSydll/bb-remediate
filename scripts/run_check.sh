@@ -14,7 +14,6 @@ echo "==> Checking linting (ruff check)"
 python -m ruff check --output-format=full .
 
 echo "==> Running unit tests"
-
 python -m pytest -vv tests/unit
 
 if [[ -d tests/integration ]]; then
