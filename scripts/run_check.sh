@@ -11,7 +11,6 @@ echo "==> Checking formatting (ruff format --check)"
 python -m ruff format --check --diff .
 
 echo "==> Checking linting (ruff check)"
-
 python -m ruff check --output-format=full .
 
 echo "==> Running unit tests"
