@@ -86,3 +86,24 @@ def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
     assert VULNERABILITY in pull_request.body
     assert workflow.assessor.assessed == []
     assert workflow.agent_cli.mock_calls == []
+
+
+def test_patch_stops_when_staging_build_fails(workflow: WorkflowEnv) -> None:
+    """A failing staging build returns 1 and opens no patch pull request.
+
+    Branch publication, staging collection and the patch order are not rolled
+    back; they happen before the build gate.
+    """
+    workflow.seed_record()
+    workflow.bitbake.build_result = False
+
+    assert workflow.run("patch") == 1
+
+    ((task, _),) = workflow.code_patcher.patched
+    branch = task.feature_branch
+    assert workflow.pull_requests.created == []
+    assert len(workflow.bitbake.builds) == 1
+    assert workflow.git.pushed(workflow.workspace) == {branch}
+    assert ("cherry_pick", branch) in workflow.git.events
+    patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
+    assert patch_order == [{"sequence": 1, "task": RECIPE, "branch": branch}]
