@@ -13,6 +13,7 @@ from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.patching.patch_engine import PatchEngine
+from bb_remediate.patching.patch_scheduler import PatchScheduler
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.patching.revision_strategy import (
     PackageUpgradeAction,
@@ -701,3 +702,44 @@ def test_rebase_does_not_overwrite_concurrent_remote_change(
         repository, "ls-remote", "origin", task.feature_branch
     ).split()[0]
     assert remote_head == run_git(other, "rev-parse", "HEAD")
+
+
+def test_scheduler_publishes_before_reassigning_workspace(
+    tmp_path: Path, repository: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "--set-upstream", "origin", "main")
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    tasks = [make_package_task("first"), make_package_task("second")]
+    published: list[str] = []
+
+    def prepare(task: PackageRemediationTask, workspace: Workspace) -> bool:
+        task.feature_branch = manager.create_patch_branch(task, workspace)
+        return True
+
+    def patch(task: PackageRemediationTask, workspace: Workspace) -> bool:
+        (workspace.root / f"{task.name}.txt").write_text(task.name, encoding="utf-8")
+        return True
+
+    def publish(task: PackageRemediationTask, workspace: Workspace) -> bool:
+        assert (
+            run_git(workspace.root, "branch", "--show-current") == task.feature_branch
+        )
+        published.append(task.name)
+        return manager.publish_branch(task, workspace)
+
+    scheduler = PatchScheduler(manager.get_workspace, prepare, patch, publish)
+    assert scheduler.run(tasks)
+    assert published == ["first", "second"]
+    for task in tasks:
+        assert (
+            run_git(
+                tmp_path,
+                f"--git-dir={remote}",
+                "show",
+                f"{task.feature_branch}:{task.name}.txt",
+            )
+            == task.name
+        )
