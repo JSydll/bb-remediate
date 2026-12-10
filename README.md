@@ -90,6 +90,12 @@ The CLI currently requires `patching.strategies` to exclude
 `package_upgrade`: these strategies are not implemented. Omitting the list
 enables all strategies, and layer overrides must also exclude these strategies.
 
+Relative configuration paths are resolved against the configuration file,
+except `remediation_records_dir` and `bitbake_build_dir`, which are relative
+to each workspace root, and `build_sbom_path`, which is relative to each
+workspace's build directory. Each configured workspace must have a distinct
+build directory; an absolute build directory cannot be shared.
+
 ## WORK IN PROGRESS
 
 - Revision patcher design and implementation
