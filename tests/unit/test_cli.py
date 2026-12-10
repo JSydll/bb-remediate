@@ -125,7 +125,7 @@ def test_main_rejects_enabled_revision_strategies_before_construction(
 
     assert not (tmp_path / "workspace").exists()
     assert caplog.messages == [
-        "CLI revision strategies have no operations configured: "
+        "CLI revision strategies are not implemented: "
         f"{', '.join(sorted(expected))}. "
         "Disable them globally and in layer overrides."
     ]

@@ -87,7 +87,7 @@ configuration. See the [example configuration](examples/workflow.yaml).
 
 The CLI currently requires `patching.strategies` to exclude
 `recipe_version_update_cherrypick`, `layer_revision_update`, and
-`package_upgrade`: their operations are not configured. Omitting the list
+`package_upgrade`: these strategies are not implemented. Omitting the list
 enables all strategies, and layer overrides must also exclude these strategies.
 
 Relative configuration paths are resolved against the configuration file,

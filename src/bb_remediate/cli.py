@@ -53,7 +53,7 @@ def _validate_cli_strategies(config: WorkflowConfig) -> None:
     }
     if unsupported:
         raise ValueError(
-            "CLI revision strategies have no operations configured: "
+            "CLI revision strategies are not implemented: "
             f"{', '.join(sorted(unsupported))}. "
             "Disable them globally and in layer overrides."
         )

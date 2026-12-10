@@ -1,8 +1,11 @@
 from pathlib import Path
 
+import pytest
+
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateAction,
     LayerRevisionUpdateStrategy,
+    PackageUpgradeAction,
     PackageUpgradeStrategy,
     RecipeCherryPickAction,
     RecipeCherryPickStrategy,
@@ -12,33 +15,6 @@ from bb_remediate.patching.revision_strategy import (
 )
 from bb_remediate.tasks import LayerPackageVersion, LayerRemediationTask
 from bb_remediate.workspace import Workspace
-
-
-class FakeOperations:
-    def __init__(
-        self,
-        evaluation: StrategyEvaluation,
-        outcome: StrategyOutcome,
-    ) -> None:
-        self.evaluation = evaluation
-        self.outcome = outcome
-        self.executed: list[RevisionCandidate] = []
-
-    def evaluate(
-        self,
-        _task: LayerRemediationTask,
-        _workspace: Workspace,
-    ) -> StrategyEvaluation:
-        return self.evaluation
-
-    def execute(
-        self,
-        candidate: RevisionCandidate,
-        _task: LayerRemediationTask,
-        _workspace: Workspace,
-    ) -> StrategyOutcome:
-        self.executed.append(candidate)
-        return self.outcome
 
 
 def _task() -> LayerRemediationTask:
@@ -59,15 +35,27 @@ def _workspace(tmp_path: Path) -> Workspace:
     return Workspace(tmp_path, tmp_path, tmp_path / "state", {})
 
 
-def test_unconfigured_strategy_reports_unavailable_reason(
+@pytest.mark.parametrize(
+    ("strategy", "name"),
+    [
+        (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
+        (LayerRevisionUpdateStrategy(), "layer_revision_update"),
+        (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
+    ],
+)
+def test_unimplemented_strategy_reports_unavailable_reason(
+    strategy: (
+        RecipeCherryPickStrategy
+        | LayerRevisionUpdateStrategy
+        | PackageUpgradeStrategy
+    ),
+    name: str,
     tmp_path: Path,
 ) -> None:
-    result = RecipeCherryPickStrategy().evaluate(_task(), _workspace(tmp_path))
+    result = strategy.evaluate(_task(), _workspace(tmp_path))
 
     assert result.candidates == ()
-    assert result.unavailable_reasons == (
-        "recipe_version_update_cherrypick has no strategy operations configured",
-    )
+    assert result.unavailable_reasons == (f"{name} strategy is not implemented",)
 
 
 def test_package_upgrade_requires_configured_sbom_artifact_path(
@@ -81,45 +69,79 @@ def test_package_upgrade_requires_configured_sbom_artifact_path(
     )
 
 
-def test_strategy_delegates_candidate_evaluation_and_execution(
+@pytest.mark.parametrize(
+    ("strategy", "name", "action"),
+    [
+        (
+            RecipeCherryPickStrategy(),
+            "recipe_version_update_cherrypick",
+            RecipeCherryPickAction(
+                recipe="curl",
+                upstream_commit="commit",
+                target_version="8.1",
+                fork_url="ssh://example.com/team/meta-oe.git",
+            ),
+        ),
+        (
+            LayerRevisionUpdateStrategy(),
+            "layer_revision_update",
+            LayerRevisionUpdateAction(
+                base_revision="base",
+                target_revision="fixed",
+                impact_assessment="Reviewed.",
+            ),
+        ),
+        (
+            PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")),
+            "package_upgrade",
+            PackageUpgradeAction(recipe="curl", target_version="8.1"),
+        ),
+    ],
+)
+def test_unimplemented_strategy_fails_closed_on_owned_candidate(
+    strategy: (
+        RecipeCherryPickStrategy
+        | LayerRevisionUpdateStrategy
+        | PackageUpgradeStrategy
+    ),
+    name: str,
+    action: RecipeCherryPickAction | LayerRevisionUpdateAction | PackageUpgradeAction,
     tmp_path: Path,
 ) -> None:
     candidate = RevisionCandidate(
-        strategy="layer_revision_update",
-        action=LayerRevisionUpdateAction(
-            base_revision="base",
-            target_revision="fixed",
-            impact_assessment="Reviewed.",
-        ),
+        strategy=name,
+        action=action,
         covered_requirements=frozenset({("curl", "CVE-2025-0001")}),
         impact_rank=10,
-        evidence=("Layer assessment",),
+        evidence=(),
     )
-    operations = FakeOperations(
-        StrategyEvaluation(candidates=(candidate,)),
-        StrategyOutcome(
-            succeeded=True,
-            reason="Layer revision pinned and recipe built",
-            evidence=("build: curl",),
-        ),
+    outcome = strategy.execute(candidate, _task(), _workspace(tmp_path))
+
+    assert outcome == StrategyOutcome(
+        succeeded=False,
+        reason=f"{name} strategy is not implemented",
     )
-    strategy = LayerRevisionUpdateStrategy(operations)
-    workspace = _workspace(tmp_path)
-
-    assert strategy.evaluate(_task(), workspace) == StrategyEvaluation(
-        candidates=(candidate,)
-    )
-    outcome = strategy.execute(candidate, _task(), workspace)
-
-    assert outcome.succeeded
-    assert operations.executed == [candidate]
 
 
+@pytest.mark.parametrize(
+    ("strategy", "name"),
+    [
+        (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
+        (LayerRevisionUpdateStrategy(), "layer_revision_update"),
+        (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
+    ],
+)
 def test_strategy_does_not_execute_candidate_owned_by_another_strategy(
+    strategy: (
+        RecipeCherryPickStrategy
+        | LayerRevisionUpdateStrategy
+        | PackageUpgradeStrategy
+    ),
+    name: str,
     tmp_path: Path,
 ) -> None:
     candidate = RevisionCandidate(
-        strategy="recipe_version_update_cherrypick",
+        strategy="another_strategy",
         action=RecipeCherryPickAction(
             recipe="curl",
             upstream_commit="commit",
@@ -130,13 +152,9 @@ def test_strategy_does_not_execute_candidate_owned_by_another_strategy(
         impact_rank=1,
         evidence=(),
     )
-    operations = FakeOperations(
-        StrategyEvaluation(candidates=(candidate,)),
-        StrategyOutcome(succeeded=True),
-    )
-    strategy = LayerRevisionUpdateStrategy(operations)
-
     outcome = strategy.execute(candidate, _task(), _workspace(tmp_path))
 
-    assert not outcome.succeeded
-    assert operations.executed == []
+    assert outcome == StrategyOutcome(
+        succeeded=False,
+        reason=f"Candidate does not belong to {name}",
+    )
