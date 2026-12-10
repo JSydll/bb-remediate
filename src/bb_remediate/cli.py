@@ -34,6 +34,30 @@ from bb_remediate.workspace_manager import WorkspaceManager
 
 logger = logging.getLogger(__name__)
 
+_UNSUPPORTED_REVISION_STRATEGIES = frozenset(
+    {
+        "recipe_version_update_cherrypick",
+        "layer_revision_update",
+        "package_upgrade",
+    }
+)
+
+
+def _validate_cli_strategies(config: WorkflowConfig) -> None:
+    patching = config.patcher_config
+    unsupported = {
+        name
+        for name in _UNSUPPORTED_REVISION_STRATEGIES
+        if patching.is_enabled(name)
+        or any(patching.is_enabled(name, layer) for layer in patching.upstream_layers)
+    }
+    if unsupported:
+        raise ValueError(
+            "CLI revision strategies have no operations configured: "
+            f"{', '.join(sorted(unsupported))}. "
+            "Disable them globally and in layer overrides."
+        )
+
 
 def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
@@ -133,7 +157,9 @@ def main(argv: list[str] | None = None) -> int:
         format="%(levelname)s: %(message)s",
     )
     try:
-        remediator = _create_remediator(load_workflow_config(args.config))
+        config = load_workflow_config(args.config)
+        _validate_cli_strategies(config)
+        remediator = _create_remediator(config)
         operation: Callable[[], bool] = {
             "assess": remediator.assess,
             "patch": remediator.patch,

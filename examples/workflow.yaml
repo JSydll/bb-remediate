@@ -27,8 +27,4 @@ agent_cli: codex
 pullrequest_backend: github
 
 patching:
-  strategies: ['recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch']
-  upstream_layers:
-    meta-networking:
-      fork_url: ssh://git@example.com/team/meta-networking.git
-      enabled: [recipe_version_update_cherrypick]
+  strategies: [upstream_patch_backport, custom_patch]
