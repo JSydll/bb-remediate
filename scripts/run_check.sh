@@ -2,7 +2,6 @@
 
 # Run the repository checks (format, lint, unit and integration tests).
 # Stops on the first failure. Used by the "check" GitHub workflow and locally.
-
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
