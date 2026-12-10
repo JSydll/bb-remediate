@@ -19,9 +19,12 @@ class GitClient:
     exceptions.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Git operations adapter and its instance logger."""
+    def __init__(self, timeout_seconds: float = 300.0) -> None:
+        """Initialize the Git adapter with a bounded command timeout."""
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
+        if timeout_seconds <= 0:
+            raise ValueError("Git command timeout must be positive")
+        self.timeout_seconds = timeout_seconds
 
     def _run(
         self,
@@ -30,14 +33,24 @@ class GitClient:
         log_failure: bool = True,
         env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        result = subprocess.run(
-            ["git", *args],
-            cwd=workspace,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        command = ["git", *args]
+        try:
+            result = subprocess.run(
+                command,
+                cwd=workspace,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=self.timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            result = subprocess.CompletedProcess(
+                command,
+                124,
+                stdout=error.stdout or "",
+                stderr=f"Git command timed out after {self.timeout_seconds:g}s",
+            )
         if result.returncode != 0 and log_failure:
             self.logger.warning(
                 "Git command failed in %s (git %s): %s",
@@ -119,6 +132,29 @@ class GitClient:
             )
         return result.stdout.strip()
 
+    def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
+        """Return the commit hash identified by a Git reference.
+
+        Args:
+            workspace: Repository path to inspect.
+            reference: Branch, tag, or commit to resolve.
+
+        Returns:
+            The full commit hash.
+
+        Raises:
+            RuntimeError: If the reference cannot be resolved.
+        """
+        result = self._run(
+            workspace, "rev-parse", "--verify", f"{reference}^{{commit}}"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to resolve Git reference {reference} in {workspace}: "
+                f"{result.stderr.strip()}"
+            )
+        return result.stdout.strip()
+
     def is_clean(
         self,
         workspace: Path,
@@ -149,6 +185,38 @@ class GitClient:
                 f"Unable to inspect workspace {workspace}: {result.stderr.strip()}"
             )
         return not result.stdout.strip()
+
+    def add_review_worktree(self, workspace: Path, path: Path, base: str) -> bool:
+        """Create an isolated detached worktree for an assessment review.
+
+        Args:
+            workspace: Existing repository.
+            path: New worktree location.
+            base: Commit to check out.
+
+        Returns:
+            Whether the worktree was created.
+        """
+        return self._succeeded(
+            workspace, ("worktree", "add", "--detach", str(path), base)
+        )
+
+    def remove_review_worktree(self, workspace: Path, path: Path) -> bool:
+        """Remove a clean review worktree without discarding changes.
+
+        Args:
+            workspace: Existing repository.
+            path: Worktree to remove.
+
+        Returns:
+            Whether the worktree was safely removed.
+        """
+        status = self._run(
+            path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
+        )
+        if status.returncode != 0 or status.stdout.strip():
+            return False
+        return self._succeeded(workspace, ("worktree", "remove", str(path)))
 
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create and check out a branch from a base reference.
@@ -192,6 +260,43 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("switch", branch))
 
+    def checkout_remote_branch(self, workspace: Path, branch: str) -> bool:
+        """Create a local tracking branch for an already fetched remote ref."""
+        if not self.is_clean(workspace):
+            return False
+        return self._succeeded(
+            workspace,
+            ("switch", "--track", "--create", branch, f"origin/{branch}"),
+        )
+
+    def rebase_branch(self, workspace: Path, upstream: str) -> bool:
+        """Rebase the checked-out branch and abort if conflicts occur."""
+        if not self.is_clean(workspace):
+            return False
+        if self._succeeded(workspace, ("rebase", upstream)):
+            return True
+        self._succeeded(workspace, ("rebase", "--abort"))
+        return False
+
+    def reset_branch(self, workspace: Path, reference: str) -> bool:
+        """Reset the checked-out branch to a reference when the worktree is clean."""
+        return self.is_clean(workspace) and self._succeeded(
+            workspace, ("reset", "--hard", reference)
+        )
+
+    def remote_branch_exists(self, workspace: Path, branch: str) -> bool | None:
+        """Check a remote branch, returning ``None`` when the remote is unavailable."""
+        result = self._run(
+            workspace,
+            "ls-remote",
+            "--heads",
+            "origin",
+            f"refs/heads/{branch}",
+        )
+        if result.returncode != 0:
+            return None
+        return bool(result.stdout.strip())
+
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
         """Cherry-pick a commit or reference into the current branch.
 
@@ -206,6 +311,27 @@ class GitClient:
             self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
             return False
         return self._succeeded(workspace, ("cherry-pick", commit))
+
+    def merge_branch(self, workspace: Path, branch: str) -> bool:
+        """Merge a complete branch into the checked-out branch.
+
+        A failed merge is aborted so the workspace is not left in a partially
+        integrated state.
+
+        Args:
+            workspace: Repository path in which to merge.
+            branch: Reference to merge.
+
+        Returns:
+            ``True`` if the merge succeeded, otherwise ``False``.
+        """
+        if not self.is_clean(workspace):
+            self.logger.warning("Cannot merge into dirty workspace %s", workspace)
+            return False
+        if self._succeeded(workspace, ("merge", "--no-ff", "--no-edit", branch)):
+            return True
+        self._succeeded(workspace, ("merge", "--abort"))
+        return False
 
     def commit_paths(
         self,
@@ -301,19 +427,53 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
-    def push_branch(self, workspace: Path, branch: str) -> bool:
+    def push_branch(
+        self,
+        workspace: Path,
+        branch: str,
+        *,
+        force_with_lease: bool = False,
+        expected_remote_head: str | None = None,
+    ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
         Args:
             workspace: Repository path containing the local branch.
             branch: Local branch name to push.
+            force_with_lease: Safely update a remote branch after rebasing.
+            expected_remote_head: Exact remote commit required for a forced update.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
+        args = ["push"]
+        if expected_remote_head is not None:
+            if not expected_remote_head:
+                return False
+            args.append(f"--force-with-lease=refs/heads/{branch}:{expected_remote_head}")
+        elif force_with_lease:
+            args.append("--force-with-lease")
+        args.extend(("origin", f"{branch}:refs/heads/{branch}"))
+        return self._succeeded(workspace, tuple(args))
+
+    def push_new_branch(self, workspace: Path, branch: str) -> bool:
+        """Create a remote branch only if it does not already exist.
+
+        Args:
+            workspace: Repository containing the local branch.
+            branch: Branch name to publish.
+
+        Returns:
+            Whether the absent remote branch was created.
+        """
         return self._succeeded(
             workspace,
-            ("push", "origin", f"{branch}:refs/heads/{branch}"),
+            (
+                "push",
+                f"--force-with-lease=refs/heads/{branch}:",
+                "origin",
+                f"{branch}:refs/heads/{branch}",
+            ),
         )
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
@@ -479,6 +639,12 @@ class GitClient:
             ``True`` if the branch was deleted successfully.
         """
         return self._succeeded(workspace, ("branch", "--delete", branch))
+
+    def delete_unpublished_branch(self, workspace: Path, branch: str) -> bool:
+        """Delete a clean local-only branch that has no authoritative remote ref."""
+        if not self.is_clean(workspace) or self.current_branch(workspace) == branch:
+            return False
+        return self._succeeded(workspace, ("branch", "--delete", "--force", branch))
 
     def synchronize_branch(self, workspace: Path, branch: str, upstream: str) -> bool:
         """Recreate a branch at its upstream reference.

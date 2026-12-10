@@ -81,11 +81,27 @@ class RevisionCandidate:
 
 
 @dataclass(frozen=True)
+class FirstFixedVersionRevision:
+    """Report a revised first fixed version for one recipe and finding.
+
+    Attributes:
+        recipe: Recipe associated with the finding.
+        vulnerability_id: Finding identifier.
+        first_fixed_version: Earliest fixed version, or empty if unknown.
+    """
+
+    recipe: str
+    vulnerability_id: str
+    first_fixed_version: str
+
+
+@dataclass(frozen=True)
 class StrategyEvaluation:
     """Candidates and explicit reasons why strategy options are unavailable."""
 
     candidates: tuple[RevisionCandidate, ...] = ()
     unavailable_reasons: tuple[str, ...] = ()
+    fixed_version_revisions: tuple[FirstFixedVersionRevision, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +111,7 @@ class StrategyOutcome:
     succeeded: bool
     reason: str = ""
     evidence: tuple[str, ...] = ()
+    fixed_version_revisions: tuple[FirstFixedVersionRevision, ...] = ()
 
 
 class RevisionStrategy(Protocol):

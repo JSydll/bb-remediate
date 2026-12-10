@@ -1,6 +1,9 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
+
+import pytest
 
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
@@ -116,6 +119,7 @@ def make_remediator(
     config = make_config(workspace)
     workspace_manager = Mock()
     workspace_manager.integration_workspace = workspace
+    workspace_manager.review_workspace.side_effect = lambda value: nullcontext(value)
     workspace_manager.get_workspace.return_value = workspace
     workspace_manager.create_assessment_branch.return_value = (
         "bb-remediate/assessment/package-a"
@@ -135,6 +139,9 @@ def make_remediator(
     workspace_manager.ensure_clean_state.return_value = True
     workspace_manager.recreate_staging_branch.return_value = True
     workspace_manager.cleanup_completed_branches.return_value = True
+    workspace_manager.git.head_commit.return_value = "feature-head"
+    workspace_manager.git.head_commit_at_ref.return_value = "feature-head"
+    workspace_manager.git.fetch_branch.return_value = True
 
     assessment_engine = Mock()
     assessment_engine.assess_packages.return_value = True
@@ -276,6 +283,31 @@ def test_infeasible_strategy_publishes_new_review_proposal(
     assert "Approved strategy is unavailable." in args[4]
 
 
+def test_failed_patch_without_review_does_not_create_review_workspace(tmp_path: Path) -> None:
+    task = make_task("package-a", "HIGH")
+    remediator, manager, _, patch_engine, _, _, _ = make_remediator(tmp_path, tasks=[task])
+    patch_engine.patch_package.return_value = False
+    assert not remediator._patch_one(task, tmp_path)
+    manager.review_workspace.assert_not_called()
+    manager.publish_branch.assert_not_called()
+
+
+def test_failed_reassessment_persistence_is_not_published(tmp_path: Path, caplog) -> None:
+    task = make_task("package-a", "HIGH")
+    remediator, manager, assessment, patch_engine, _, backend, _ = make_remediator(
+        tmp_path, tasks=[task]
+    )
+    task.strategy_review_needed = True
+    task.fixed_version_review_originals = {next(iter(task.records)): ""}
+    manager.create_reassessment_branch.return_value = "review-branch"
+    assessment.persist_reassessment_records.return_value = None
+    patch_engine.patch_package.return_value = False
+    assert not remediator._patch_one(task, tmp_path)
+    manager.publish_branch.assert_not_called()
+    backend.create_pull_request.assert_not_called()
+    assert "Unable to publish reassessment" in caplog.text
+
+
 def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     events: list[str] = []
     package_task = make_task("package-a", "HIGH")
@@ -403,7 +435,7 @@ def test_patch_prioritizes_tasks_and_integrates_each_before_next(
         return True
 
     patch_engine.patch_package.side_effect = patch_package
-    workspace_manager.collect_on_staging.side_effect = lambda task, _workspace: (
+    workspace_manager.collect_on_staging.side_effect = lambda task, _workspace, **_kwargs: (
         events.append(f"collect:{task.name}") or True
     )
     bitbake.build_image.side_effect = lambda _workspace, _image: (
@@ -431,7 +463,6 @@ def test_patch_prioritizes_tasks_and_integrates_each_before_next(
         "pr:bb-remediate/patch/package-high",
         "collect:package-low",
         "build",
-        "pr:bb-remediate/patch/package-low",
     ]
     assert workspace_manager.create_patch_branch.call_args_list[0].args == (
         high,
@@ -500,10 +531,10 @@ def test_patch_applies_layer_revisions_before_package_changes(
 
     patch_engine.patch_layer.side_effect = patch_layer
     patch_engine.patch_package.side_effect = patch_package
-    workspace_manager.collect_layer_on_staging.side_effect = lambda _task, _workspace: (
+    workspace_manager.collect_layer_on_staging.side_effect = lambda _task, _workspace, **_kwargs: (
         events.append("collect-layer") or True
     )
-    workspace_manager.collect_on_staging.side_effect = lambda _task, _workspace: (
+    workspace_manager.collect_on_staging.side_effect = lambda _task, _workspace, **_kwargs: (
         events.append("collect-package") or True
     )
     bitbake.build_image.side_effect = lambda _workspace, _image: (
@@ -530,7 +561,6 @@ def test_patch_applies_layer_revisions_before_package_changes(
         "patch-package",
         "collect-package",
         "build",
-        "pr-package",
     ]
     assert layer_task.feature_branch == "bb-remediate/patch/layer/meta-product"
     assert package_task.feature_branch == "bb-remediate/patch/package-a"
@@ -540,9 +570,6 @@ def test_patch_applies_layer_revisions_before_package_changes(
     } == {
         "Layer revision proposal for meta-product": (
             "Custom layer patch for meta-product: - package-a"
-        ),
-        "Patch proposal for package-a": (
-            "Custom package patch for package-a: - CVE-package-a"
         ),
     }
     assessment_engine.assess_layers.assert_not_called()
@@ -568,9 +595,96 @@ def test_staging_build_failure_keeps_integrated_branch_order(
             "sequence": 1,
             "task": "package-a",
             "branch": "bb-remediate/patch/package-a",
+            "status": "pending",
+            "feature_head": "feature-head",
+            "staging_head": "",
         }
     ]
     pr_backend.create_pull_request.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["fetch", "missing-ref", "empty-ref", "changed"])
+def test_staging_build_fails_closed_when_remote_head_cannot_be_verified(
+    tmp_path: Path, failure: str
+) -> None:
+    task = make_task("package-a", "CRITICAL")
+    task.feature_branch = "bb-remediate/patch/package-a"
+    remediator, manager, _, _, bitbake, backend, _ = make_remediator(tmp_path)
+    if failure == "fetch":
+        manager.git.fetch_branch.return_value = False
+    elif failure == "missing-ref":
+        manager.git.head_commit_at_ref.side_effect = RuntimeError("missing")
+    elif failure == "empty-ref":
+        manager.git.head_commit_at_ref.return_value = ""
+    else:
+        manager.git.head_commit_at_ref.return_value = "other-head"
+
+    assert not remediator._integrate_and_publish(task, tmp_path)
+    bitbake.build_image.assert_called_once()
+    backend.create_pull_request.assert_not_called()
+    manager.collect_on_staging.assert_called_once_with(
+        task, tmp_path, feature_head="feature-head"
+    )
+
+
+@pytest.mark.parametrize(
+    ("predecessor_merged", "predecessor_status"),
+    [(True, "merged"), (False, "skipped")],
+)
+def test_patch_resumes_next_branch_after_predecessor_resolves(
+    tmp_path: Path, predecessor_merged: bool, predecessor_status: str
+) -> None:
+    high = make_task("package-high", "CRITICAL")
+    low = make_task("package-low", "LOW")
+    (
+        remediator,
+        workspace_manager,
+        _assessment_engine,
+        patch_engine,
+        _bitbake,
+        pr_backend,
+        task_factory,
+    ) = make_remediator(tmp_path, tasks=[low, high])
+    task_factory.create_patch_tasks.return_value = [low, high]
+    resume_pending = False
+    workspace_manager.patch_branch_name.side_effect = lambda task: (
+        f"bb-remediate/patch/{task.name}"
+    )
+
+    def prepare_branch(task: PackageRemediationTask, _workspace: Path) -> str:
+        task.resume_existing_branch = resume_pending and task is low
+        return f"bb-remediate/patch/{task.name}"
+
+    workspace_manager.create_patch_branch.side_effect = prepare_branch
+    workspace_manager.rebase_patch_branch.return_value = True
+    workspace_manager.collect_on_staging.return_value = True
+
+    assert remediator.patch()
+    assert pr_backend.create_pull_request.call_count == 1
+    assert pr_backend.create_pull_request.call_args.args[1] == (
+        "bb-remediate/patch/package-high"
+    )
+    assert patch_engine.patch_package.call_count == 2
+
+    resume_pending = True
+    pr_backend.list_open.return_value = {}
+    pr_backend.is_merged.return_value = predecessor_merged
+    patch_engine.patch_package.reset_mock()
+    pr_backend.create_pull_request.reset_mock()
+
+    assert remediator.patch()
+    assert pr_backend.create_pull_request.call_count == 1
+    assert pr_backend.create_pull_request.call_args.args[1] == (
+        "bb-remediate/patch/package-low"
+    )
+    patch_engine.patch_package.assert_not_called()
+    workspace_manager.rebase_patch_branch.assert_called_once_with(low, tmp_path)
+    order = json.loads(
+        (remediator.config.state_dir / "patch-order.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert order[0]["status"] == predecessor_status
 
 
 def test_run_stops_if_assessment_fails(tmp_path: Path) -> None:

@@ -32,6 +32,13 @@ proposes remediation strategies.
 Only for human-approved strategies, the **patching** stage then performs the 
 actual metadata or code changes and runs per-package and integration builds.
 Remediation records are persisted and loaded as schema-validated YAML.
+If a revision strategy discovers a different first fixed version, patching
+stops and a new assessment PR is proposed from the latest remote main branch.
+Any partial patch work remains in its workspace for inspection. Strategy
+implementations report these discoveries using `FirstFixedVersionRevision`
+in `StrategyEvaluation` or `StrategyOutcome`; an empty version means no
+known fix, and a candidate's target version is not a first fixed version.
+An existing reassessment branch is left untouched for manual resolution.
 
 > ⚠️ The actual verification of patches remains specific to the product. 
 The implemented workflow assumes and requires existing integration and system 

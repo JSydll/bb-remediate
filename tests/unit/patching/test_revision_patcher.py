@@ -1,7 +1,14 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 
-from bb_remediate.assessment.remediation_records import RemediationRecord
+import pytest
+
+from bb_remediate.assessment.remediation_records import (
+    LayerRemediationRecord,
+    RemediationRecord,
+)
 from bb_remediate.patching.patcher_config import (
     PatcherConfig,
     UpstreamLayerPatcherConfig,
@@ -12,6 +19,9 @@ from bb_remediate.patching.revision_strategy import (
     PackageUpgradeAction,
     RecipeCherryPickAction,
     RevisionCandidate,
+    FirstFixedVersionRevision,
+    StrategyEvaluation,
+    StrategyOutcome,
 )
 from bb_remediate.tasks import (
     LayerPackageVersion,
@@ -72,6 +82,14 @@ def _task(
                 strategies={"CVE-2025-0002": strategy},
             ),
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirements",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001", "CVE-2025-0002"],
+        ),
     )
 
 
@@ -146,6 +164,174 @@ def _patcher(*strategies: FakeStrategy) -> RevisionPatcher:
     )
 
 
+def _with_package_records(task: LayerRemediationTask) -> LayerRemediationTask:
+    for package in task.packages:
+        records = {
+            finding: RemediationRecord(
+                vulnerability_id=finding, recipe=package.recipe, layer=task.name,
+                current_version=package.current_version, first_fixed_version=version,
+                summary="summary", affected_sources=[], recommendation_rationale="reason",
+                threat_model_context="context", strategy=package.strategies[finding],
+                severity="HIGH",
+            )
+            for finding, version in package.first_fixed_versions.items()
+        }
+        task.package_tasks.append(
+            PackageRemediationTask(package.recipe, task.name, package.current_version, records)
+        )
+    return task
+
+
+class ReportingStrategy(FakeStrategy):
+    def __init__(self, candidates, evaluation=(), outcomes=()):
+        super().__init__("recipe_version_update_cherrypick", candidates)
+        self.revisions = evaluation
+        self.outcomes = iter(outcomes)
+
+    def evaluate(self, task, workspace):
+        self.evaluated += 1
+        return StrategyEvaluation(self.candidates, fixed_version_revisions=self.revisions)
+
+    def execute(self, candidate, task, workspace):
+        self.executed.append(candidate)
+        return next(self.outcomes, StrategyOutcome(True))
+
+
+@pytest.mark.parametrize("version", ["8.2+git${SRCPV}", "", "8.0", "1:2.0+gitAUTOINC"])
+def test_evaluation_changed_fixed_version_requires_review(tmp_path, version):
+    task = _with_package_records(_task())
+    report = FirstFixedVersionRevision("curl", "CVE-2025-0001", version)
+    strategy = ReportingStrategy((_cherry_pick("curl", "CVE-2025-0001"),), (report,))
+    assert not _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert task.packages[0].first_fixed_versions["CVE-2025-0001"] == version
+    package = task.package_tasks[0]
+    assert package.records["CVE-2025-0001"].first_fixed_version == version
+    assert package.fixed_version_review_originals == {"CVE-2025-0001": "8.1"}
+    assert package.strategy_review_needed and task.strategy_review_needed
+    assert not strategy.executed
+
+
+def test_unchanged_fixed_version_does_not_trigger_review(tmp_path):
+    task = _with_package_records(_task())
+    candidates = (_cherry_pick("curl", "CVE-2025-0001"),
+                  _cherry_pick("libssh", "CVE-2025-0002"))
+    strategy = ReportingStrategy(candidates, (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "8.1"),
+    ))
+    assert _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert len(strategy.executed) == 2
+    assert not task.strategy_review_needed
+
+
+@pytest.mark.parametrize("reports,missing", [
+    ((FirstFixedVersionRevision("unknown", "CVE-2025-0001", "9"),), False),
+    ((FirstFixedVersionRevision("curl", "CVE-2025-0001", "  "),), False),
+    ((FirstFixedVersionRevision("curl", "CVE-2025-0001", "9\n"),), False),
+    ((FirstFixedVersionRevision("curl", "CVE-2025-0001", None),), False),
+    ((FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),
+      FirstFixedVersionRevision("curl", "CVE-2025-0001", "10")), False),
+    ((FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),), True),
+])
+def test_invalid_reports_fail_closed_without_partial_update(tmp_path, reports, missing):
+    task = _with_package_records(_task())
+    if missing:
+        task.package_tasks[0].records.clear()
+    strategy = ReportingStrategy((_cherry_pick("curl", "CVE-2025-0001"),), reports)
+    assert not _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert task.packages[0].first_fixed_versions["CVE-2025-0001"] == "8.1"
+    assert not task.strategy_review_needed
+    assert not strategy.executed
+
+
+def test_execution_revision_stops_remaining_actions(tmp_path):
+    task = _with_package_records(_task())
+    candidates = (_cherry_pick("curl", "CVE-2025-0001"),
+                  _cherry_pick("libssh", "CVE-2025-0002"))
+    strategy = ReportingStrategy(candidates, outcomes=(
+        StrategyOutcome(True, fixed_version_revisions=(
+            FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),
+        )),
+    ))
+    patcher = _patcher(strategy)
+    assert not patcher.patch(task, _workspace(tmp_path))
+    assert len(strategy.executed) == 1
+    assert task.package_tasks[0].strategy_review_needed
+    assert not patcher.last_outcomes[0]["success"]
+
+
+@pytest.mark.parametrize("version,should_succeed", [("8.1", True), (" \n", False)])
+def test_execution_unchanged_or_invalid_report(tmp_path, version, should_succeed):
+    task = _with_package_records(_task())
+    candidates = (
+        _cherry_pick("curl", "CVE-2025-0001"),
+        _cherry_pick("libssh", "CVE-2025-0002"),
+    )
+    strategy = ReportingStrategy(candidates, outcomes=(
+        StrategyOutcome(True, fixed_version_revisions=(
+            FirstFixedVersionRevision("curl", "CVE-2025-0001", version),
+        )),
+    ))
+    assert _patcher(strategy).patch(task, _workspace(tmp_path)) is should_succeed
+    assert len(strategy.executed) == (2 if should_succeed else 1)
+    assert not task.strategy_review_needed
+
+
+def test_initial_fixed_version_is_a_revision(tmp_path):
+    task = _task()
+    task.packages[0].first_fixed_versions["CVE-2025-0001"] = ""
+    _with_package_records(task)
+    strategy = ReportingStrategy((), (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "8.1"),
+    ))
+    assert not _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert task.package_tasks[0].fixed_version_review_originals == {"CVE-2025-0001": ""}
+
+
+def test_conflicting_reports_from_different_strategies_fail_atomically(tmp_path):
+    task = _with_package_records(_task())
+    task.packages[1].strategies["CVE-2025-0002"] = "package_upgrade"
+    first = ReportingStrategy((), (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),
+    ))
+    second = ReportingStrategy((), (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "10"),
+    ))
+    second.name = "package_upgrade"
+    assert not _patcher(first, second).patch(task, _workspace(tmp_path))
+    assert task.packages[0].first_fixed_versions["CVE-2025-0001"] == "8.1"
+    assert not task.strategy_review_needed
+
+
+def test_fallback_discovery_also_requires_fixed_version_review(tmp_path):
+    task = _with_package_records(_task())
+    approved = FakeStrategy("recipe_version_update_cherrypick", ())
+    fallback = ReportingStrategy((), (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),
+    ))
+    fallback.name = "package_upgrade"
+    assert not _patcher(approved, fallback).patch(task, _workspace(tmp_path))
+    assert task.package_tasks[0].records["CVE-2025-0001"].first_fixed_version == "9"
+    assert task.package_tasks[0].records["CVE-2025-0001"].strategy == approved.name
+    assert task.strategy_review_needed
+    assert not fallback.executed
+
+
+def test_concurrent_retries_do_not_execute_unreviewed_task(tmp_path):
+    task = _with_package_records(_task())
+    strategy = ReportingStrategy((), (
+        FirstFixedVersionRevision("curl", "CVE-2025-0001", "9"),
+    ))
+    patcher = _patcher(strategy)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(
+            lambda index: patcher.patch(task, _workspace(tmp_path / str(index))),
+            range(2),
+        ))
+    assert results == [False, False]
+    assert strategy.evaluated == 1
+    assert not strategy.executed
+
+
 def test_plan_selects_complete_least_impact_actions_before_execution(
     tmp_path: Path,
 ) -> None:
@@ -213,6 +399,14 @@ def test_plan_does_not_select_overlapping_candidate_coverage(tmp_path: Path) -> 
                 },
             ),
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirements",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001"],
+        ),
     )
     layer_candidate = RevisionCandidate(
         strategy="layer_revision_update",
@@ -285,6 +479,31 @@ def test_uncovered_requirement_fails_without_executing_partial_plan(
     assert plan_data["uncovered_requirements"] == [
         {"recipe": "libssh", "vulnerability_id": "CVE-2025-0002"}
     ]
+
+
+def test_revision_patcher_rejects_missing_approved_layer_record(
+    tmp_path: Path,
+) -> None:
+    task = _task("layer_revision_update")
+    task.remediation_record = None
+    strategy = FakeStrategy("recipe_version_update_cherrypick", ())
+
+    assert not _patcher(strategy).patch(task, _workspace(tmp_path))
+    assert strategy.evaluated == 0
+
+
+def test_revision_patcher_rejects_layer_revision_outside_approved_record(
+    tmp_path: Path,
+) -> None:
+    task = _task("layer_revision_update")
+    task.remediation_record.recommended_revision = "other"
+    candidate = _layer_update()
+    strategy = FakeStrategy("layer_revision_update", (candidate,))
+    workspace = _workspace(tmp_path)
+
+    assert not _patcher(strategy).patch(task, workspace)
+    assert strategy.executed == []
+    assert strategy.evaluated == 1
 
 
 def test_execution_stops_after_first_failed_action(tmp_path: Path) -> None:
@@ -389,6 +608,14 @@ def test_incomplete_approved_strategy_proposes_next_feasible_strategy_for_review
                 strategies={"CVE-2025-0001": "recipe_version_update_cherrypick"},
             )
         ],
+        remediation_record=LayerRemediationRecord(
+            layer="meta-networking",
+            current_revision="base",
+            recommended_revision="fixed",
+            rationale="Addresses the reviewed requirement",
+            side_effects="None known",
+            affected_vulnerabilities=["CVE-2025-0001"],
+        ),
         package_tasks=[package_task],
     )
     unavailable = FakeStrategy("recipe_version_update_cherrypick", ())
@@ -428,3 +655,20 @@ def test_cherry_pick_requires_a_layer_scoped_fork_url(tmp_path: Path) -> None:
     assert saved["unavailable_strategies"]["recipe_version_update_cherrypick"] == [
         "fork URL missing for layer meta-networking"
     ]
+
+
+def test_revision_patcher_diagnostics_are_isolated_between_workers() -> None:
+    patcher = _patcher()
+    barrier = Barrier(2)
+
+    def diagnostics_for(name: str) -> dict[str, tuple[str, ...]]:
+        patcher.unavailable_reasons = {name: (f"{name} unavailable",)}
+        barrier.wait()
+        return patcher.unavailable_reasons
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(diagnostics_for, "first")
+        second = executor.submit(diagnostics_for, "second")
+
+    assert first.result() == {"first": ("first unavailable",)}
+    assert second.result() == {"second": ("second unavailable",)}
