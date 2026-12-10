@@ -11,6 +11,7 @@ from bb_remediate._version import __version__
 from bb_remediate.adapters.vulnscout.worker import VulnScoutWorker
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 
+
 def load_worker_module(repository_root: Path) -> ModuleType:
     worker_path = repository_root / "docker" / "vulnscout" / "worker.py"
     spec = spec_from_file_location("bb_remediate_vulnscout_worker", worker_path)
@@ -518,9 +519,9 @@ def test_custom_image_context_copies_worker_to_runner_path(
     repository_root: Path,
 ) -> None:
     """Given the custom image Dockerfile, it uses the pinned upstream and expected helper path."""
-    dockerfile = (
-        repository_root / "docker" / "vulnscout" / "Dockerfile"
-    ).read_text(encoding="utf-8")
+    dockerfile = (repository_root / "docker" / "vulnscout" / "Dockerfile").read_text(
+        encoding="utf-8"
+    )
 
     assert "FROM docker.io/sflinux/vulnscout:v0.25.1" in dockerfile
     assert "COPY worker.py /opt/bb-remediate/vulnscout-worker.py" in dockerfile

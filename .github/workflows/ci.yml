@@ -1,4 +1,4 @@
-name: Check
+name: Continuous integration
 
 on:
   push:
