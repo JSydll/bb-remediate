@@ -6,11 +6,25 @@ Every fake records its interactions for later assertions and fails loudly
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workspace import Workspace
+
+
+@dataclass
+class _Repository:
+    main_branch: str
+    branches: set[str] = field(default_factory=set)
+    pushed: set[str] = field(default_factory=set)
+    integrated: dict[str, set[str]] = field(default_factory=dict)
+    dirty: bool = False
+    current: str = ""
+
+    def __post_init__(self) -> None:
+        self.branches.add(self.main_branch)
+        self.current = self.main_branch
 
 
 class FakeGit:
@@ -26,62 +40,116 @@ class FakeGit:
         """Create a fake whose workspaces all start clean on ``main_branch``."""
         self.main_branch = main_branch
         self.events: list[tuple[str, ...]] = []
+        self._repos: dict[Path, _Repository] = {}
+
+    def _repo(self, workspace: Path) -> _Repository:
+        key = Path(workspace).resolve()
+        if key not in self._repos:
+            self._repos[key] = _Repository(self.main_branch)
+        return self._repos[key]
+
+    def _log(self, *event: str) -> None:
+        self.events.append(event)
 
     def mark_dirty(self, workspace: Path) -> None:
         """Flag a workspace as having uncommitted changes."""
-        raise NotImplementedError
+        self._repo(workspace).dirty = True
 
     def branches(self, workspace: Path) -> set[str]:
         """Return the local branches of a workspace."""
-        raise NotImplementedError
+        return set(self._repo(workspace).branches)
 
     def pushed(self, workspace: Path) -> set[str]:
         """Return the branches pushed to the fake ``origin``."""
-        raise NotImplementedError
+        return set(self._repo(workspace).pushed)
+
+    @staticmethod
+    def _require_known(repo: _Repository, *references: str) -> None:
+        for reference in references:
+            if reference not in repo.branches:
+                raise RuntimeError(f"Git reference {reference} is unavailable")
 
     def current_branch(self, workspace: Path) -> str:
         """Return the checked-out branch."""
-        raise NotImplementedError
+        self._log("current_branch")
+        return self._repo(workspace).current
 
     def is_clean(self, workspace: Path, *, env: object = None) -> bool:
         """Return whether the workspace has no uncommitted changes."""
-        raise NotImplementedError
+        self._log("is_clean")
+        return not self._repo(workspace).dirty
 
     def list_branches(self, workspace: Path, prefix: str) -> list[str]:
         """List local branches starting with ``prefix``."""
-        raise NotImplementedError
+        self._log("list_branches", prefix)
+        return sorted(b for b in self._repo(workspace).branches if b.startswith(prefix))
 
     def is_merged(self, workspace: Path, branch: str, base: str) -> bool:
         """Return whether ``branch`` was integrated into ``base``."""
-        raise NotImplementedError
+        self._log("is_merged", branch, base)
+        repo = self._repo(workspace)
+        self._require_known(repo, branch, base)
+        return branch == base or branch in repo.integrated.get(base, set())
 
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create ``branch`` from ``base`` and check it out."""
-        raise NotImplementedError
+        self._log("create_branch", branch, base)
+        repo = self._repo(workspace)
+        if repo.dirty or branch in repo.branches or base not in repo.branches:
+            return False
+        repo.branches.add(branch)
+        repo.current = branch
+        return True
 
     def checkout_branch(self, workspace: Path, branch: str) -> bool:
         """Check out an existing branch of a clean workspace."""
-        raise NotImplementedError
+        self._log("checkout_branch", branch)
+        repo = self._repo(workspace)
+        if repo.dirty or branch not in repo.branches:
+            return False
+        repo.current = branch
+        return True
 
     def synchronize_branch(self, workspace: Path, branch: str, upstream: str) -> bool:
         """Recreate ``branch`` at ``upstream`` and check it out."""
-        raise NotImplementedError
+        self._log("synchronize_branch", branch, upstream)
+        repo = self._repo(workspace)
+        if repo.dirty or upstream not in repo.branches:
+            return False
+        repo.branches.add(branch)
+        repo.integrated[branch] = set(repo.integrated.get(upstream, set()))
+        repo.current = branch
+        return True
 
     def commit_paths(self, workspace: Path, paths: list[Path], message: str) -> bool:
         """Commit existing files on the current branch."""
-        raise NotImplementedError
+        self._log("commit_paths", message)
+        root = Path(workspace).resolve()
+        return bool(paths) and all((root / path).is_file() for path in paths)
 
     def commit_all(self, workspace: Path, message: str, *, env: object = None) -> bool:
         """Commit pending changes; a clean workspace is a successful no-op."""
-        raise NotImplementedError
+        self._log("commit_all", message)
+        self._repo(workspace).dirty = False
+        return True
 
     def push_branch(self, workspace: Path, branch: str) -> bool:
         """Publish an existing local branch to the fake ``origin``."""
-        raise NotImplementedError
+        self._log("push_branch", branch)
+        repo = self._repo(workspace)
+        if branch not in repo.branches or repo.dirty:
+            return False
+        repo.pushed.add(branch)
+        return True
 
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
         """Integrate a known branch into the current branch."""
-        raise NotImplementedError
+        self._log("cherry_pick", commit)
+        repo = self._repo(workspace)
+        if repo.dirty or commit not in repo.branches or commit == repo.current:
+            return False
+        repo.integrated.setdefault(repo.current, set()).add(commit)
+        return True
 
 
 @dataclass
@@ -110,10 +178,12 @@ class FakePullRequestBackend:
         self.open_pull_requests: dict[str, str] = {}
         self.create_result = "PR-1"
         self.created: list[PullRequest] = []
+        self.list_open_calls: list[str] = []
 
     def list_open(self, workspace: Path, source_branch_prefix: str) -> dict[str, str]:
         """Return the configured open pull requests."""
-        raise NotImplementedError
+        self.list_open_calls.append(source_branch_prefix)
+        return dict(self.open_pull_requests)
 
     def create_pull_request(
         self,
@@ -124,7 +194,10 @@ class FakePullRequestBackend:
         body: str,
     ) -> str:
         """Record the pull request and return ``create_result``."""
-        raise NotImplementedError
+        self.created.append(
+            PullRequest(workspace, source_branch, target_branch, title, body)
+        )
+        return self.create_result
 
     def is_merged(self, workspace: Path, pull_request: str) -> bool:
         """Not expected in the first scenarios."""
@@ -141,7 +214,8 @@ class FakeBitbake:
 
     def build_image(self, workspace: Workspace, image_name: str) -> bool:
         """Record the build and return ``build_result``."""
-        raise NotImplementedError
+        self.builds.append((workspace, image_name))
+        return self.build_result
 
     def run_ptests(self, workspace: Workspace, image_name: str) -> bool:
         """Not expected in the first scenarios."""
@@ -159,7 +233,15 @@ class FakeAssessmentAgent:
 
     def assess(self, task: PackageRemediationTask) -> bool:
         """Fill the task's records and report success."""
-        raise NotImplementedError
+        self.assessed.append(task)
+        for record in task.records.values():
+            record.assessment_status = "affected"
+            record.strategy = self.strategy
+            record.severity = self.severity
+            record.first_fixed_version = "9.9"
+            record.recommendation_rationale = "Fake assessment"
+            record.threat_model_context = "Fake context"
+        return True
 
 
 class FakeCodePatcher:
@@ -173,7 +255,12 @@ class FakeCodePatcher:
 
     def patch(self, task: PackageRemediationTask, workspace: Workspace) -> bool:
         """Record the call, write the marker file and return ``result``."""
-        raise NotImplementedError
+        self.patched.append((task, workspace))
+        marker = workspace.root / "patches" / f"{task.name}.patch"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("fake patch\n", encoding="utf-8")
+        self.git.mark_dirty(workspace.root)
+        return self.result
 
 
 class FakeUpstreamPatcher:
