@@ -89,6 +89,7 @@ class VulnScoutAgent(AssessmentAgent):
             result.report,
             package_name=task.name,
         )
+        fixed_versions = cls._fixed_versions_by_vulnerability(result.report)
         assessed_records: dict[str, tuple[RemediationRecord, Mapping[str, Any]]] = {}
         for key, record in task.records.items():
             ids = assessment_ids.get(record.vulnerability_id)
@@ -116,9 +117,12 @@ class VulnScoutAgent(AssessmentAgent):
                 )
             assessed_records[key] = (record, assessment)
 
-        updates: list[tuple[RemediationRecord, str, str | None, str, str | None]] = []
+        updates: list[
+            tuple[RemediationRecord, str, str | None, str, str | None, str]
+        ] = []
         for record, assessment in assessed_records.values():
             status = assessment["status"]
+            fixed_version = fixed_versions.get(record.vulnerability_id, "")
             rationale = cls._format_rationale(assessment)
             impact = assessment.get("impact_statement")
             if impact is not None and not isinstance(impact, str):
@@ -126,7 +130,7 @@ class VulnScoutAgent(AssessmentAgent):
             strategy = None
             if status == "affected":
                 strategy = get_default_strategy(
-                    has_fixed_version=bool(record.first_fixed_version),
+                    has_fixed_version=bool(fixed_version),
                     layer=record.layer,
                     config=config.patcher_config,
                     known_strategies=patch_strategy_names(),
@@ -144,16 +148,49 @@ class VulnScoutAgent(AssessmentAgent):
                     )
                     if value
                 )
-            updates.append((record, rationale, impact, status, strategy))
+            updates.append(
+                (record, rationale, impact, status, strategy, fixed_version)
+            )
 
-        for record, rationale, impact, status, strategy in updates:
+        for record, rationale, impact, status, strategy, fixed_version in updates:
             if rationale:
                 record.recommendation_rationale = rationale
             if impact:
                 record.threat_model_context = impact
             record.assessment_status = status
+            record.first_fixed_version = fixed_version
             if strategy is not None:
                 record.strategy = strategy
+
+    @staticmethod
+    def _fixed_versions_by_vulnerability(
+        report: Mapping[str, Any],
+    ) -> dict[str, str]:
+        """Return unambiguous fixed-version evidence from VulnScout results.
+
+        A vulnerability with missing, malformed, or multiple fixing versions
+        is treated as having no known fix.
+        """
+        results = report.get("results")
+        if not isinstance(results, list):
+            return {}
+        fixed_versions: dict[str, str] = {}
+        for item in results:
+            if not isinstance(item, Mapping):
+                continue
+            vulnerability_id = item.get("id")
+            fix = item.get("fix")
+            versions = fix.get("versions_fixing") if isinstance(fix, Mapping) else None
+            if (
+                not isinstance(vulnerability_id, str)
+                or not isinstance(versions, list)
+                or len(versions) != 1
+                or not isinstance(versions[0], str)
+                or not versions[0].strip()
+            ):
+                continue
+            fixed_versions[vulnerability_id] = versions[0].strip()
+        return fixed_versions
 
     @staticmethod
     def _assessment_ids_by_vulnerability(
