@@ -59,6 +59,8 @@ class PatchTaskFactory:
             finding = findings.get(finding_key)
             if finding is None:
                 continue
+            if not self._version_matches(record, finding.current_version):
+                continue
 
             task_key = (record.layer, record.recipe)
             task = tasks.get(task_key)
@@ -78,6 +80,29 @@ class PatchTaskFactory:
             task.records[record.vulnerability_id] = record
 
         return list(tasks.values())
+
+    def _version_matches(self, record: RemediationRecord, current_version: str) -> bool:
+        if not record.current_version or not current_version:
+            self.logger.warning(
+                "Skipping remediation record with a missing package version: "
+                "%s/%s (%s)",
+                record.layer,
+                record.recipe,
+                record.vulnerability_id,
+            )
+            return False
+        if record.current_version != current_version:
+            self.logger.warning(
+                "Skipping stale remediation record for %s/%s (%s): "
+                "assessed %s, current %s",
+                record.layer,
+                record.recipe,
+                record.vulnerability_id,
+                record.current_version,
+                current_version,
+            )
+            return False
+        return True
 
     def _unambiguous_records(self, directory: Path) -> list[RemediationRecord]:
         """Load package records, dropping findings recorded more than once.
