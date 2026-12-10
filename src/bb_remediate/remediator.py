@@ -603,6 +603,7 @@ class Remediator:
             prepare_task=self._prepare_patch_task,
             request_patch=self._patch_one,
             complete_task=self._integrate_and_publish,
+            max_workers=self.config.max_workers,
         )
         return scheduler.run(tasks)
 

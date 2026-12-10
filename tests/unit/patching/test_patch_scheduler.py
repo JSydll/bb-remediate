@@ -1,4 +1,6 @@
 from pathlib import Path
+from threading import Lock
+from time import sleep
 from threading import Barrier, Event, Thread
 
 from bb_remediate.patching.patch_scheduler import PatchScheduler
@@ -90,3 +92,31 @@ def test_scheduler_stops_when_patch_fails() -> None:
 
     assert not scheduler.run([task])
     assert integrations == []
+
+
+def test_scheduler_honors_worker_limit_across_workspaces() -> None:
+    tasks = [make_task("first"), make_task("second")]
+    lock = Lock()
+    active = 0
+    maximum_active = 0
+
+    def patch(_task: PackageRemediationTask, _workspace: Path) -> bool:
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        sleep(0.02)
+        with lock:
+            active -= 1
+        return True
+
+    scheduler = PatchScheduler(
+        request_workspace=lambda task: Path(f"/work/{task.name}"),
+        prepare_task=lambda *_args: True,
+        request_patch=patch,
+        complete_task=lambda *_args: True,
+        max_workers=1,
+    )
+
+    assert scheduler.run(tasks)
+    assert maximum_active == 1

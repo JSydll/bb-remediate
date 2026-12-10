@@ -46,6 +46,7 @@ class PatchScheduler:
         prepare_task: OnTaskStarted,
         request_patch: OnPatchRequested,
         complete_task: OnPatchCompleted,
+        max_workers: int | None = None,
     ) -> None:
         """Create a scheduler using the supplied workflow operations.
 
@@ -55,12 +56,16 @@ class PatchScheduler:
                 including creating its feature branch.
             request_patch: Request patching of a prepared task.
             complete_task: Complete a patched task.
+            max_workers: Optional limit on concurrent patch operations.
         """
+        if max_workers is not None and max_workers < 1:
+            raise ValueError("max_workers must be positive")
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
         self._workspace_for_task = request_workspace
         self._prepare_task = prepare_task
         self._patch_task = request_patch
         self._integrate_task = complete_task
+        self._max_workers = max_workers
 
     def _create_state(self, tasks: list[PatchTask]) -> PatchTaskState:
         tasks_by_workspace: dict[Workspace, list[PatchTask]] = {}
@@ -171,7 +176,10 @@ class PatchScheduler:
             return True
 
         state = self._create_state(tasks)
-        with ThreadPoolExecutor(max_workers=len(state.tasks_by_workspace)) as executor:
+        worker_count = len(state.tasks_by_workspace)
+        if self._max_workers is not None:
+            worker_count = min(worker_count, self._max_workers)
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
             return self._run(executor, state)
 
 
@@ -184,6 +192,7 @@ class PatchSchedulerFactory:
         prepare_task: OnTaskStarted,
         request_patch: OnPatchRequested,
         complete_task: OnPatchCompleted,
+        max_workers: int | None = None,
     ) -> PatchScheduler:
         """Create a scheduler with the configured workflow callbacks.
 
@@ -192,6 +201,7 @@ class PatchSchedulerFactory:
             prepare_task: Callback that prepares each task before patching.
             request_patch: Callback that applies a patch to a task.
             complete_task: Callback that integrates a completed task.
+            max_workers: Optional limit on concurrent patch operations.
 
         Returns:
             Scheduler configured with the supplied callbacks.
@@ -201,4 +211,5 @@ class PatchSchedulerFactory:
             prepare_task=prepare_task,
             request_patch=request_patch,
             complete_task=complete_task,
+            max_workers=max_workers,
         )
