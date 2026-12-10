@@ -1,3 +1,6 @@
+"""Tests for assessment coordination and record persistence."""
+
+import logging
 from pathlib import Path
 from threading import Barrier, Lock
 
@@ -8,6 +11,7 @@ from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
+    persist_records,
 )
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
@@ -260,3 +264,161 @@ def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
     assert content["recommended_revision"] == "new"
     assert task.remediation_record is not None
     assert task.remediation_record.source_path == paths[0]
+
+
+def make_layer_record(layer: str = "meta-product") -> LayerRemediationRecord:
+    return LayerRemediationRecord(
+        layer=layer,
+        current_revision="old",
+        recommended_revision="new",
+        rationale="Provides fixes",
+        side_effects="None known",
+        affected_vulnerabilities=[],
+    )
+
+
+@pytest.mark.parametrize("kind", ["package", "layer"])
+def test_persistence_allows_same_identity_updates(tmp_path: Path, kind: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    if kind == "package":
+        task = make_task("package-a")
+        persist = lambda: engine.persist_package_records(task, workspace)
+        record = task.records["CVE-2024-1000"]
+    else:
+        record = make_layer_record()
+        task = LayerRemediationTask(name=record.layer, packages=[], remediation_record=record)
+        persist = lambda: engine.persist_layer_record(task, workspace)
+    paths = persist()
+    assert paths
+    if kind == "package":
+        record.summary = "Updated"
+    else:
+        record.rationale = "Updated"
+    assert persist() == paths
+    assert "Updated" in (workspace / paths[0]).read_text()
+
+
+@pytest.mark.parametrize(
+    "existing_kind,incoming_kind,difference",
+    [
+        ("package", "package", "finding"),
+        ("package", "package", "recipe"),
+        ("package", "package", "layer"),
+        ("package", "layer", ""),
+        ("layer", "package", ""),
+        ("layer", "layer", ""),
+    ],
+)
+def test_existing_destination_with_different_identity_is_preserved(
+    tmp_path: Path, existing_kind: str, incoming_kind: str, difference: str
+) -> None:
+    config = make_config(tmp_path, max_workers=1)
+    existing = make_record("CVE-1", None) if existing_kind == "package" else make_layer_record()
+    incoming = make_record("CVE-1", None) if incoming_kind == "package" else make_layer_record("other")
+    if difference == "finding":
+        incoming.vulnerability_id = "CVE-2"
+    elif difference == "recipe":
+        incoming.recipe = "other"
+    elif difference == "layer":
+        incoming.layer = "other"
+    logger = logging.getLogger(__name__)
+    path = Path("remediation-records/collision.yaml")
+    assert persist_records(config, tmp_path, [(existing, path.name)], logger) == [path]
+    original = (tmp_path / path).read_bytes()
+
+    assert persist_records(config, tmp_path, [(incoming, path.name)], logger) is None
+    assert (tmp_path / path).read_bytes() == original
+    assert incoming.source_path is None
+
+
+@pytest.mark.parametrize("condition", ["malformed", "symlink", "hardlink"])
+def test_ambiguous_destination_preserves_entire_batch(tmp_path: Path, condition: str) -> None:
+    config = make_config(tmp_path, max_workers=1)
+    directory = tmp_path / "remediation-records"
+    directory.mkdir()
+    first, second = make_record("CVE-1", None), make_record("CVE-2", None)
+    logger = logging.getLogger(__name__)
+    assert persist_records(config, tmp_path, [(first, "first.yaml")], logger)
+    original_first = (directory / "first.yaml").read_bytes()
+    first.summary = "Changed"
+    destination = directory / "second.yaml"
+    other = directory / "other.yaml"
+    if condition == "malformed":
+        destination.write_text("invalid: [")
+    else:
+        other.write_text("valuable data")
+        if condition == "symlink":
+            destination.symlink_to(other)
+        else:
+            destination.hardlink_to(other)
+    before = destination.read_bytes()
+    assert persist_records(
+        config, tmp_path, [(first, "first.yaml"), (second, "second.yaml")],
+        logger,
+    ) is None
+    assert (directory / "first.yaml").read_bytes() == original_first
+    assert destination.read_bytes() == before
+    assert first.source_path == Path("remediation-records/first.yaml")
+    assert second.source_path is None
+
+
+def test_duplicate_batch_destination_is_rejected_before_writing(tmp_path: Path) -> None:
+    first, second = make_record("CVE-1", None), make_record("CVE-2", None)
+    assert persist_records(
+        make_config(tmp_path, max_workers=1), tmp_path,
+        [(first, "collision.yaml"), (second, "collision.yaml")],
+        logging.getLogger(__name__),
+    ) is None
+    assert not (tmp_path / "remediation-records").exists()
+    assert first.source_path is None and second.source_path is None
+
+
+@pytest.mark.parametrize("collision", ["package", "layer"])
+def test_generated_filenames_do_not_overwrite_other_identities(
+    tmp_path: Path, collision: str
+) -> None:
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    first = make_record("CVE-1", None, recipe="layer-meta")
+    first_task = PackageRemediationTask(
+        name=first.recipe, layer=first.layer, current_version="1.0",
+        records={first.vulnerability_id: first},
+    )
+    paths = engine.persist_package_records(first_task, tmp_path)
+    assert paths
+    before = (tmp_path / paths[0]).read_bytes()
+    if collision == "package":
+        second = make_record("meta-CVE-1", None, recipe="layer")
+        second_task = PackageRemediationTask(
+            name=second.recipe, layer=second.layer, current_version="1.0",
+            records={second.vulnerability_id: second},
+        )
+        result = engine.persist_package_records(second_task, tmp_path)
+    else:
+        second = make_layer_record("meta-CVE-1")
+        layer_task = LayerRemediationTask(
+            name=second.layer, packages=[], remediation_record=second
+        )
+        result = engine.persist_layer_record(layer_task, tmp_path)
+    assert result is None
+    assert (tmp_path / paths[0]).read_bytes() == before
+
+
+@pytest.mark.parametrize("mismatch", ["key", "recipe", "layer", "layer_task"])
+def test_task_record_identity_mismatch_fails_closed(tmp_path: Path, mismatch: str) -> None:
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    if mismatch == "layer_task":
+        task = LayerRemediationTask(name="other", packages=[], remediation_record=make_layer_record())
+        result = engine.persist_layer_record(task, tmp_path)
+    else:
+        task = make_task("package-a")
+        record = task.records.pop("CVE-2024-1000")
+        task.records["other" if mismatch == "key" else record.vulnerability_id] = record
+        if mismatch == "recipe":
+            record.recipe = "other"
+        elif mismatch == "layer":
+            record.layer = "other"
+        result = engine.persist_package_records(task, tmp_path)
+    assert result is None
+    assert not (tmp_path / "remediation-records").exists()

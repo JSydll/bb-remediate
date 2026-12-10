@@ -62,13 +62,23 @@ class AssessmentEngine:
             the records cannot be serialized or persisted. An empty list is
             returned when the task has no records.
         """
-        records = [
-            (
-                record,
-                f"{quote(task.name, safe='')}-{quote(record.vulnerability_id, safe='')}.yaml",
+        records = []
+        for finding, record in task.records.items():
+            if (
+                record.recipe != task.name
+                or record.layer != task.layer
+                or record.vulnerability_id != finding
+            ):
+                self.logger.error(
+                    "Mismatched package record for %s; resolve manually", finding
+                )
+                return None
+            records.append(
+                (
+                    record,
+                    f"{quote(task.name, safe='')}-{quote(record.vulnerability_id, safe='')}.yaml",
+                )
             )
-            for record in task.records.values()
-        ]
         return persist_records(self.config, workspace, records, self.logger)
 
     def persist_reassessment_records(
@@ -142,6 +152,11 @@ class AssessmentEngine:
         record = task.remediation_record
         if record is None:
             return []
+        if record.layer != task.name:
+            self.logger.error(
+                "Mismatched layer record for %s; resolve manually", task.name
+            )
+            return None
         filename = f"layer-{quote(task.name, safe='')}.yaml"
         return persist_records(
             self.config, workspace, [(record, filename)], self.logger
