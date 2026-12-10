@@ -1,0 +1,40 @@
+{
+  "@context": "https://spdx.org/rdf/3.0.1/spdx-context.jsonld",
+  "@graph": [
+    {
+      "type": "CreationInfo",
+      "@id": "_:ci",
+      "created": "2026-01-01T00:00:00Z",
+      "createdBy": ["https://example.com/tool"],
+      "specVersion": "3.0.1"
+    },
+    {
+      "type": "software_Package",
+      "spdxId": "https://example.com/package/demo",
+      "creationInfo": "_:ci",
+      "name": "demo",
+      "software_packageUrl": "pkg:yocto/core/demo@1.2",
+      "software_packageVersion": "1.2"
+    },
+    {
+      "type": "security_Vulnerability",
+      "spdxId": "https://example.com/vulnerability/CVE-2025-0001",
+      "creationInfo": "_:ci",
+      "externalIdentifier": [
+        {
+          "type": "ExternalIdentifier",
+          "externalIdentifierType": "cve",
+          "identifier": "CVE-2025-0001"
+        }
+      ]
+    },
+    {
+      "type": "Relationship",
+      "spdxId": "https://example.com/relationship/vulnerabilities",
+      "creationInfo": "_:ci",
+      "from": "https://example.com/package/demo",
+      "relationshipType": "hasAssociatedVulnerability",
+      "to": ["https://example.com/vulnerability/CVE-2025-0001"]
+    }
+  ]
+}
