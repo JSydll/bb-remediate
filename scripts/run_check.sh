@@ -7,7 +7,6 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 echo "==> Checking formatting (ruff format --check)"
-
 python -m ruff format --check --diff .
 
 echo "==> Checking linting (ruff check)"
