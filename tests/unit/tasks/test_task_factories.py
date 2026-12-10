@@ -323,3 +323,20 @@ def test_layer_factory_skips_layer_with_yaml_and_yml_records(
     patch_tasks = PatchTaskFactory(config, tmp_path).create_patch_tasks()
 
     assert LayerTaskFactory(config, tmp_path).create_layer_tasks(patch_tasks) == []
+
+
+def test_patch_factory_skips_same_vulnerability_across_recipes(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    record_dir = tmp_path / "remediation-records"
+    record_dir.mkdir()
+    for name, recipe in (("a", "demo"), ("b", "other")):
+        payload = package_record("CVE-2025-0001", status="affected")
+        payload["recipe"] = recipe
+        (record_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump(payload), encoding="utf-8"
+        )
+
+    assert PatchTaskFactory(config, tmp_path).create_patch_tasks() == []

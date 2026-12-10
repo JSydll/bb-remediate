@@ -106,14 +106,15 @@ class PatchTaskFactory:
             directory: Absolute remediation-record directory.
 
         Returns:
-            Records whose finding key appears in exactly one file.
+            Records whose vulnerability ID appears in exactly one file, across
+            all layers and recipes.
         """
         paths = sorted(
             path
             for path in directory.iterdir()
             if path.is_file() and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
         )
-        grouped: dict[tuple[str, str, str], list[tuple[Path, RemediationRecord]]] = {}
+        grouped: dict[str, list[tuple[Path, RemediationRecord]]] = {}
         for path in paths:
             payload = load_record_payload(path)
             if not isinstance(payload, dict) or "vulnerability_id" not in payload:
@@ -122,17 +123,14 @@ class PatchTaskFactory:
                 payload,
                 path.relative_to(self.workspace),
             )
-            key = (record.layer, record.recipe, record.vulnerability_id)
-            grouped.setdefault(key, []).append((path, record))
+            grouped.setdefault(record.vulnerability_id, []).append((path, record))
 
         unique = []
-        for (layer, recipe, vulnerability_id), records in grouped.items():
+        for vulnerability_id, records in grouped.items():
             if len(records) > 1:
                 self.logger.warning(
-                    "Skipping %s/%s (%s): duplicate remediation records need "
+                    "Skipping %s: duplicate remediation records need "
                     "manual resolution: %s",
-                    layer,
-                    recipe,
                     vulnerability_id,
                     ", ".join(path.name for path, _ in records),
                 )
