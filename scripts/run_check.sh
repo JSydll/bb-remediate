@@ -18,5 +18,4 @@ python -m pytest -vv tests/unit
 if [[ -d tests/integration ]]; then
     echo "==> Running integration tests"
     python -m pytest -vv tests/integration
-else
 fi
