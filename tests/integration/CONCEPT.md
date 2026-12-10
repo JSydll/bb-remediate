@@ -253,6 +253,11 @@ pass, or that product integration/system behavior is correct.
 
 ## Isolation and acceptance criteria
 
+The workflow configuration, SBOM, and seeded package record are maintained as
+files in `test_data/`. Each environment copies the configuration and SBOM into
+its temporary directory; seeded records are loaded from the fixture and written
+to the temporary workspace.
+
 Every test must use temporary paths and leave the developer's checkout
 untouched. No credentials should be required, and no network, external process,
 real repository, Docker daemon, BitBake environment, or external agent should

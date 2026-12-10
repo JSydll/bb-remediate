@@ -1,0 +1,11 @@
+sbom_path: sbom.spdx.json
+workspace_roots:
+  - workspace
+product_name: test-product
+product_variant: test-variant
+product_layer: workspace/meta-product
+product_context: context.json
+remediation_records_dir: workspace/remediation-records
+image_name: product-image
+state_dir: state
+bitbake_init_script: null

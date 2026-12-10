@@ -1,0 +1,12 @@
+vulnerability_id: CVE-2025-0001
+recipe: demo
+layer: core
+current_version: "1.2"
+first_fixed_version: ""
+summary: Seeded record
+affected_sources: []
+recommendation_rationale: Seeded
+threat_model_context: Seeded
+strategy: custom_patch
+severity: HIGH
+assessment_status: affected
