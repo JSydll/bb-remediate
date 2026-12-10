@@ -639,6 +639,14 @@ def test_workspace_manager_requires_a_workspace_root() -> None:
         WorkspaceManager(GitClient(), make_config())
 
 
+def test_task_branch_names_do_not_collide_after_slug_normalization() -> None:
+    first = WorkspaceManager._task_branch("patch/", "name/one")
+    second = WorkspaceManager._task_branch("patch/", "name one")
+    canonical = WorkspaceManager._task_branch("patch/", "name-one")
+
+    assert len({first, second, canonical}) == 3
+
+
 def test_workspace_manager_rejects_shared_build_directory(tmp_path: Path) -> None:
     config = make_config(tmp_path / "integration", tmp_path / "worker")
     config.bitbake_build_dir = tmp_path / "shared-build"

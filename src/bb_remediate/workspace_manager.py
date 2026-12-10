@@ -667,4 +667,7 @@ class WorkspaceManager:
         slug = re.sub(r"[^A-Za-z0-9._-]+", "-", identifier).strip("-._")
         if not slug:
             raise ValueError("Task identifier must contain a branch-safe character")
+        if slug != identifier:
+            digest = hashlib.sha256(identifier.encode("utf-8")).hexdigest()[:12]
+            slug = f"{slug[:48]}-{digest}"
         return f"{prefix}{slug}"
