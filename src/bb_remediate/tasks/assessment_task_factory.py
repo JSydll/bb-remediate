@@ -122,10 +122,11 @@ class AssessmentTaskFactory:
         git = self.workspace_manager.git
         integration_workspace = Path(self.workspace_manager.integration_workspace)
         branch_locations: dict[str, tuple[Path, str]] = {}
-        for configured_workspace in self.config.workspace_roots:
-            workspace = Path(configured_workspace).resolve()
-            for branch in git.list_branches(workspace, ASSESSMENT_BRANCH_PREFIX):
-                branch_locations.setdefault(branch, (workspace, branch))
+        for branch in git.list_remote_branches(
+            integration_workspace,
+            ASSESSMENT_BRANCH_PREFIX,
+        ):
+            branch_locations[branch] = (integration_workspace, f"origin/{branch}")
 
         open_pull_requests = self.pull_request_backend.list_open(
             integration_workspace,
@@ -151,6 +152,25 @@ class AssessmentTaskFactory:
 
         package_findings: set[tuple[str, str, str]] = set()
         layer_findings: set[tuple[str, str]] = set()
+        relative_records_dir = records_directory(self.config, integration_workspace)
+        for record_path in git.list_files_at_ref(
+            integration_workspace,
+            self.config.main_branch,
+            relative_records_dir,
+        ):
+            if record_path.suffix.lower() not in REMEDIATION_RECORD_SUFFIXES:
+                continue
+            contents = git.read_file_at_ref(
+                integration_workspace,
+                self.config.main_branch,
+                record_path,
+            )
+            _collect_record_findings(
+                load_record_contents(contents, record_path),
+                record_path,
+                package_findings,
+                layer_findings,
+            )
         for branch, (workspace, reference) in sorted(branch_locations.items()):
             relative_records_dir = records_directory(self.config, workspace)
             for record_path in git.list_files_at_ref(

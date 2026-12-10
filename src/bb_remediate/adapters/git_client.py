@@ -522,6 +522,36 @@ class GitClient:
             branch for branch in result.stdout.splitlines() if branch.startswith(prefix)
         ]
 
+    def list_remote_branches(self, workspace: Path, prefix: str) -> list[str]:
+        """List branches under ``origin`` matching a prefix.
+
+        Args:
+            workspace: Repository path to inspect.
+            prefix: Prefix that branch names must match.
+
+        Returns:
+            Matching remote branch names without the ``origin/`` prefix.
+
+        Raises:
+            RuntimeError: If Git cannot list remote branches.
+        """
+        result = self._run(
+            workspace,
+            "for-each-ref",
+            "--format=%(refname:strip=3)",
+            "refs/remotes/origin",
+        )
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to list remote branches in {workspace}: "
+                f"{result.stderr.strip()}"
+            )
+        return [
+            branch
+            for branch in result.stdout.splitlines()
+            if branch.startswith(prefix) and branch != "HEAD"
+        ]
+
     def list_files_at_ref(
         self,
         workspace: Path,

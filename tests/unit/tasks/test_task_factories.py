@@ -131,20 +131,15 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
     manager = Mock()
     manager.integration_workspace = tmp_path
     manager.git.list_branches.return_value = ["bb-remediate/assessment/local"]
+    manager.git.list_remote_branches.return_value = []
     manager.git.fetch_branch.return_value = True
-    proposals = {
-        "bb-remediate/assessment/local": package_record("CVE-2025-0001"),
-        "origin/bb-remediate/assessment/open": package_record("CVE-2025-0002"),
-    }
-    record_paths = {
-        "bb-remediate/assessment/local": Path("remediation-records/local.yaml"),
-        "origin/bb-remediate/assessment/open": Path("remediation-records/open.yml"),
-    }
-    manager.git.list_files_at_ref.side_effect = (
-        lambda _workspace, reference, _directory: [record_paths[reference]]
+    manager.git.list_files_at_ref.side_effect = lambda _workspace, reference, _directory: (
+        [Path("remediation-records/open.yml")]
+        if reference == "origin/bb-remediate/assessment/open"
+        else []
     )
-    manager.git.read_file_at_ref.side_effect = lambda _workspace, reference, _path: (
-        yaml.safe_dump(proposals[reference])
+    manager.git.read_file_at_ref.return_value = yaml.safe_dump(
+        package_record("CVE-2025-0002")
     )
     pull_requests = Mock()
     pull_requests.list_open.return_value = {
@@ -159,10 +154,45 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
 
     assert len(tasks) == 1
     assert tasks[0].name == "demo"
-    assert list(tasks[0].records) == ["CVE-2025-0003"]
+    assert list(tasks[0].records) == ["CVE-2025-0001", "CVE-2025-0003"]
+    manager.git.list_remote_branches.assert_called_once_with(
+        tmp_path,
+        "bb-remediate/assessment/",
+    )
     manager.git.fetch_branch.assert_called_once_with(
         tmp_path,
         "bb-remediate/assessment/open",
+    )
+
+
+def test_assessment_tasks_exclude_records_on_authoritative_main(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    manager = Mock()
+    manager.integration_workspace = tmp_path
+    manager.git.list_remote_branches.return_value = []
+    approved_path = Path("remediation-records/approved.yaml")
+    manager.git.list_files_at_ref.return_value = [approved_path]
+    manager.git.read_file_at_ref.return_value = yaml.safe_dump(
+        package_record("CVE-2025-0001")
+    )
+    pull_requests = Mock()
+    pull_requests.list_open.return_value = {}
+
+    tasks = AssessmentTaskFactory(
+        config, manager, pull_requests
+    ).create_assessment_tasks()
+
+    assert [vulnerability for task in tasks for vulnerability in task.records] == [
+        "CVE-2025-0002",
+        "CVE-2025-0003",
+    ]
+    manager.git.list_files_at_ref.assert_called_once_with(
+        tmp_path,
+        "main",
+        Path("remediation-records"),
     )
 
 
