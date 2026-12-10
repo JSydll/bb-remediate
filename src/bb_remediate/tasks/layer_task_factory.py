@@ -6,6 +6,7 @@ are reused when they still cover the required vulnerabilities.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from urllib.parse import quote
 
@@ -17,6 +18,10 @@ from bb_remediate.assessment.remediation_records import (
 )
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
+
+
+class DuplicateLayerRecordError(ValueError):
+    """Raised when one layer has several remediation record files."""
 
 
 class LayerTaskFactory:
@@ -31,6 +36,7 @@ class LayerTaskFactory:
         """
         self.config = config
         self.workspace = Path(workspace).resolve()
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def create_layer_tasks(
         self,
@@ -43,6 +49,7 @@ class LayerTaskFactory:
 
         Returns:
             Layer tasks sorted by layer name, with existing applicable records.
+            Layers with duplicate record files are skipped.
 
         Raises:
             ValueError: If one recipe has conflicting current versions.
@@ -76,7 +83,11 @@ class LayerTaskFactory:
         records_dir = records_directory(self.config, self.workspace)
         layer_tasks = []
         for layer, packages in sorted(tasks_by_layer.items()):
-            remediation_record = self._load_layer_record(layer, records_dir)
+            try:
+                remediation_record = self._load_layer_record(layer, records_dir)
+            except DuplicateLayerRecordError as error:
+                self.logger.warning("Skipping layer %s: %s", layer, error)
+                continue
             if remediation_record is not None:
                 required_findings = {
                     vulnerability_id
@@ -111,6 +122,7 @@ class LayerTaskFactory:
             The matching layer record, or ``None`` if none exists.
 
         Raises:
+            DuplicateLayerRecordError: If several record files exist for the layer.
             ValueError: If the record payload is invalid or unrecognized.
         """
         record_stem = f"layer-{quote(layer, safe='')}"
@@ -118,8 +130,14 @@ class LayerTaskFactory:
             self.workspace / records_dir / f"{record_stem}{suffix}"
             for suffix in (".yaml", ".yml")
         ]
-        path = next((candidate for candidate in paths if candidate.exists()), None)
-        if path is None:
+        existing = [candidate for candidate in paths if candidate.exists()]
+        if not existing:
             return None
+        if len(existing) > 1:
+            raise DuplicateLayerRecordError(
+                "duplicate layer records need manual resolution: "
+                + ", ".join(path.name for path in existing)
+            )
+        path = existing[0]
         payload = load_record_payload(path)
         return layer_record_from_payload(payload, path.relative_to(self.workspace))

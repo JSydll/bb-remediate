@@ -5,10 +5,12 @@ A task is created only for an affected record that still matches the SBOM.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from bb_remediate.assessment.remediation_records import (
     REMEDIATION_RECORD_SUFFIXES,
+    RemediationRecord,
     load_record_payload,
     package_record_from_payload,
     records_directory,
@@ -30,6 +32,7 @@ class PatchTaskFactory:
         """
         self.config = config
         self.workspace = Path(workspace).resolve()
+        self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def create_patch_tasks(self) -> list[PackageRemediationTask]:
         """Create patch tasks from approved records that match the SBOM.
@@ -49,30 +52,8 @@ class PatchTaskFactory:
             return []
 
         tasks: dict[tuple[str, str], PackageRemediationTask] = {}
-        seen: set[tuple[str, str, str]] = set()
-        paths = sorted(
-            path
-            for path in directory.iterdir()
-            if (path.is_file() or path.is_symlink())
-            and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
-        )
-        for path in paths:
-            if path.is_symlink():
-                raise ValueError(f"Remediation record is a symlink: {path}")
-            payload = load_record_payload(path)
-            if not isinstance(payload, dict) or "vulnerability_id" not in payload:
-                continue
-            record = package_record_from_payload(
-                payload,
-                path.relative_to(self.workspace),
-            )
+        for record in self._unambiguous_records(directory):
             finding_key = (record.layer, record.recipe, record.vulnerability_id)
-            if finding_key in seen:
-                raise ValueError(
-                    f"Duplicate remediation records for {record.layer}/"
-                    f"{record.recipe}/{record.vulnerability_id}"
-                )
-            seen.add(finding_key)
             if record.assessment_status != "affected":
                 continue
             finding = findings.get(finding_key)
@@ -97,3 +78,45 @@ class PatchTaskFactory:
             task.records[record.vulnerability_id] = record
 
         return list(tasks.values())
+
+    def _unambiguous_records(self, directory: Path) -> list[RemediationRecord]:
+        """Load package records, dropping findings recorded more than once.
+
+        Args:
+            directory: Absolute remediation-record directory.
+
+        Returns:
+            Records whose vulnerability ID appears in exactly one file, across
+            all layers and recipes.
+        """
+        paths = sorted(
+            path
+            for path in directory.iterdir()
+            if (path.is_file() or path.is_symlink())
+            and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
+        )
+        grouped: dict[str, list[tuple[Path, RemediationRecord]]] = {}
+        for path in paths:
+            if path.is_symlink():
+                raise ValueError(f"Remediation record is a symlink: {path}")
+            payload = load_record_payload(path)
+            if not isinstance(payload, dict) or "vulnerability_id" not in payload:
+                continue
+            record = package_record_from_payload(
+                payload,
+                path.relative_to(self.workspace),
+            )
+            grouped.setdefault(record.vulnerability_id, []).append((path, record))
+
+        unique = []
+        for vulnerability_id, records in grouped.items():
+            if len(records) > 1:
+                self.logger.warning(
+                    "Skipping %s: duplicate remediation records need "
+                    "manual resolution: %s",
+                    vulnerability_id,
+                    ", ".join(path.name for path, _ in records),
+                )
+                continue
+            unique.append(records[0][1])
+        return unique

@@ -9,6 +9,7 @@ record types.
 from __future__ import annotations
 
 import logging
+import stat
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from functools import cache
@@ -151,14 +152,25 @@ def persist_records(
         return None
 
     serialized_records = []
+    seen_paths: set[Path] = set()
     for record, filename in records:
         relative_path = relative_directory / filename
-        if relative_path.suffix.lower() not in REMEDIATION_RECORD_SUFFIXES:
+        if (
+            Path(filename).name != filename
+            or relative_path.suffix.lower() not in REMEDIATION_RECORD_SUFFIXES
+        ):
             logger.error(
-                "Remediation record path must use .yaml or .yml: %s",
+                "Invalid remediation record filename: %s",
                 relative_path,
             )
             return None
+        if relative_path in seen_paths:
+            logger.error(
+                "Duplicate remediation record destination %s; resolve manually",
+                relative_path,
+            )
+            return None
+        seen_paths.add(relative_path)
         payload = asdict(record)
         payload.pop("source_path")
         try:
@@ -177,15 +189,43 @@ def persist_records(
     records_path = workspace_root / relative_directory
     paths = []
     try:
+        for record, relative_path, _ in serialized_records:
+            _validate_destination(record, workspace_root / relative_path, relative_path)
         records_path.mkdir(parents=True, exist_ok=True)
         for record, relative_path, contents in serialized_records:
             (workspace_root / relative_path).write_text(contents, encoding="utf-8")
             record.source_path = relative_path
             paths.append(relative_path)
-    except OSError as error:
-        logger.error("Unable to persist remediation records: %s", error)
+    except (OSError, UnicodeError, ValueError) as error:
+        logger.error(
+            "Unable to persist remediation records; resolve manually: %s", error
+        )
         return None
     return paths
+
+
+def _validate_destination(
+    record: RemediationRecord | LayerRemediationRecord, path: Path, relative_path: Path
+) -> None:
+    try:
+        metadata = path.lstat()
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        raise ValueError(f"Unsafe remediation record destination: {relative_path}")
+    payload = load_record_payload(path)
+    if isinstance(record, LayerRemediationRecord):
+        existing = layer_record_from_payload(payload, relative_path)
+        matches = existing.layer == record.layer
+    else:
+        existing = package_record_from_payload(payload, relative_path)
+        matches = (
+            existing.layer,
+            existing.recipe,
+            existing.vulnerability_id,
+        ) == (record.layer, record.recipe, record.vulnerability_id)
+    if not matches:
+        raise ValueError(f"Conflicting remediation record destination: {relative_path}")
 
 
 def load_record_contents(contents: str, source_path: Path) -> object:
