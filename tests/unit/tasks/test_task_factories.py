@@ -278,3 +278,48 @@ def test_json_remediation_record_extension_is_rejected() -> None:
             '{"vulnerability_id": "CVE-2025-0001"}',
             Path("remediation-records/legacy.json"),
         )
+
+
+@pytest.mark.parametrize("duplicate_status", ["affected", "not_affected"])
+def test_patch_factory_skips_duplicate_finding_records(
+    tmp_path: Path, duplicate_status: str
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    record_dir = tmp_path / "remediation-records"
+    record_dir.mkdir()
+    for name, status in (("a", "affected"), ("b", duplicate_status)):
+        (record_dir / f"{name}.yaml").write_text(
+            yaml.safe_dump(package_record("CVE-2025-0001", status=status)),
+            encoding="utf-8",
+        )
+
+    assert PatchTaskFactory(config, tmp_path).create_patch_tasks() == []
+
+
+def test_layer_factory_skips_layer_with_yaml_and_yml_records(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    record_dir = tmp_path / "remediation-records"
+    record_dir.mkdir()
+    (record_dir / "demo.yaml").write_text(
+        yaml.safe_dump(package_record("CVE-2025-0001", status="affected")),
+        encoding="utf-8",
+    )
+    layer_payload = yaml.safe_dump(
+        {
+            "layer": "core",
+            "current_revision": "old",
+            "recommended_revision": "new",
+            "rationale": "Provides the fix",
+            "side_effects": "None known",
+            "affected_vulnerabilities": ["CVE-2025-0001"],
+        }
+    )
+    for suffix in (".yaml", ".yml"):
+        (record_dir / f"layer-core{suffix}").write_text(layer_payload, encoding="utf-8")
+    patch_tasks = PatchTaskFactory(config, tmp_path).create_patch_tasks()
+
+    assert LayerTaskFactory(config, tmp_path).create_layer_tasks(patch_tasks) == []

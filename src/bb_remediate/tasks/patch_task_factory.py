@@ -9,6 +9,7 @@ import logging
 from pathlib import Path
 
 from bb_remediate.assessment.remediation_records import (
+    RemediationRecord,
     REMEDIATION_RECORD_SUFFIXES,
     load_record_payload,
     package_record_from_payload,
@@ -51,19 +52,7 @@ class PatchTaskFactory:
             return []
 
         tasks: dict[tuple[str, str], PackageRemediationTask] = {}
-        paths = sorted(
-            path
-            for path in directory.iterdir()
-            if path.is_file() and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
-        )
-        for path in paths:
-            payload = load_record_payload(path)
-            if not isinstance(payload, dict) or "vulnerability_id" not in payload:
-                continue
-            record = package_record_from_payload(
-                payload,
-                path.relative_to(self.workspace),
-            )
+        for record in self._unambiguous_records(directory):
             if record.assessment_status != "affected":
                 continue
             finding_key = (record.layer, record.recipe, record.vulnerability_id)
@@ -109,3 +98,44 @@ class PatchTaskFactory:
             task.records[record.vulnerability_id] = record
 
         return list(tasks.values())
+
+    def _unambiguous_records(self, directory: Path) -> list[RemediationRecord]:
+        """Load package records, dropping findings recorded more than once.
+
+        Args:
+            directory: Absolute remediation-record directory.
+
+        Returns:
+            Records whose finding key appears in exactly one file.
+        """
+        paths = sorted(
+            path
+            for path in directory.iterdir()
+            if path.is_file() and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
+        )
+        grouped: dict[tuple[str, str, str], list[tuple[Path, RemediationRecord]]] = {}
+        for path in paths:
+            payload = load_record_payload(path)
+            if not isinstance(payload, dict) or "vulnerability_id" not in payload:
+                continue
+            record = package_record_from_payload(
+                payload,
+                path.relative_to(self.workspace),
+            )
+            key = (record.layer, record.recipe, record.vulnerability_id)
+            grouped.setdefault(key, []).append((path, record))
+
+        unique = []
+        for (layer, recipe, vulnerability_id), records in grouped.items():
+            if len(records) > 1:
+                self.logger.warning(
+                    "Skipping %s/%s (%s): duplicate remediation records need "
+                    "manual resolution: %s",
+                    layer,
+                    recipe,
+                    vulnerability_id,
+                    ", ".join(path.name for path, _ in records),
+                )
+                continue
+            unique.append(records[0][1])
+        return unique
