@@ -97,44 +97,6 @@ class StrategyOutcome:
     evidence: tuple[str, ...] = ()
 
 
-class RevisionStrategyOperations(Protocol):
-    """Injectable strategy-specific discovery and execution operations."""
-
-    def evaluate(
-        self,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyEvaluation:
-        """Discover candidates without mutating the workspace.
-
-        Args:
-            task: Layer remediation task to evaluate.
-            workspace: Prepared workspace used for candidate discovery.
-
-        Returns:
-            Evaluation containing candidates or availability reasons.
-        """
-        ...
-
-    def execute(
-        self,
-        candidate: RevisionCandidate,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyOutcome:
-        """Execute and validate one candidate.
-
-        Args:
-            candidate: Candidate selected for execution.
-            task: Layer remediation task associated with the candidate.
-            workspace: Prepared workspace in which to execute the candidate.
-
-        Returns:
-            Outcome describing execution and validation success.
-        """
-        ...
-
-
 class RevisionStrategy(Protocol):
     """Define the common evaluation and execution interface."""
 
@@ -178,76 +140,8 @@ class RevisionStrategy(Protocol):
         ...
 
 
-class _DelegatingStrategy:
-    """Validate strategy-specific discovery and execution collaborators."""
-
-    name: str
-
-    def __init__(
-        self,
-        operations: RevisionStrategyOperations | None = None,
-    ) -> None:
-        self.operations = operations
-
-    def evaluate(
-        self,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyEvaluation:
-        """Evaluate the strategy using the configured operations.
-
-        Args:
-            task: Layer remediation task to evaluate.
-            workspace: Workspace in which to perform discovery.
-
-        Returns:
-            Strategy evaluation describing available revisions or reasons for
-            being unavailable.
-        """
-        if self.operations is None:
-            return self._unconfigured_evaluation()
-        evaluation = self.operations.evaluate(task, workspace)
-        return evaluation
-
-    def _unconfigured_evaluation(self) -> StrategyEvaluation:
-        return StrategyEvaluation(
-            unavailable_reasons=(f"{self.name} has no strategy operations configured",)
-        )
-
-    def execute(
-        self,
-        candidate: RevisionCandidate,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyOutcome:
-        """Execute a candidate revision using the configured operations.
-
-        Args:
-            candidate: Revision candidate to execute.
-            task: Layer remediation task associated with the candidate.
-            workspace: Workspace in which to apply and validate the revision.
-
-        Returns:
-            Outcome indicating whether execution and validation succeeded.
-        """
-        if self.operations is None:
-            return self._failed_outcome(
-                f"{self.name} has no strategy operations configured"
-            )
-        if not self._candidate_belongs(candidate):
-            return self._failed_outcome(f"Candidate does not belong to {self.name}")
-        return self.operations.execute(candidate, task, workspace)
-
-    def _candidate_belongs(self, candidate: RevisionCandidate) -> bool:
-        return candidate.strategy == self.name
-
-    @staticmethod
-    def _failed_outcome(reason: str) -> StrategyOutcome:
-        return StrategyOutcome(succeeded=False, reason=reason)
-
-
-class RecipeCherryPickStrategy(_DelegatingStrategy):
-    """Find and apply upstream recipe commits through a configured layer fork."""
+class RecipeCherryPickStrategy:
+    """Unavailable placeholder for upstream recipe cherry-pick remediation."""
 
     @property
     def name(self) -> Literal["recipe_version_update_cherrypick"]:
@@ -259,16 +153,20 @@ class RecipeCherryPickStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Find unambiguous upstream recipe commits without changing the task.
+        """Report that recipe cherry-pick discovery is not implemented.
 
         Args:
             task: Requirements for exactly one upstream layer.
             workspace: Prepared workspace to inspect.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            An empty candidate set and the strategy's unavailable reason.
         """
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(
+                f"{self.name} strategy is not implemented",
+            )
+        )
 
     def execute(
         self,
@@ -276,7 +174,7 @@ class RecipeCherryPickStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Publish the selected change and validate its reproducible layer pin.
+        """Fail closed because recipe cherry-pick execution is not implemented.
 
         Args:
             candidate: Recipe commit candidate selected by the planner.
@@ -284,13 +182,21 @@ class RecipeCherryPickStrategy(_DelegatingStrategy):
             workspace: Prepared workspace for the selected action.
 
         Returns:
-            Structured result of publishing and validating the pinned change.
+            A failed outcome without modifying the workspace.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )
 
 
-class LayerRevisionUpdateStrategy(_DelegatingStrategy):
-    """Find and apply an acceptable stable revision for the task's layer."""
+class LayerRevisionUpdateStrategy:
+    """Unavailable placeholder for stable layer revision remediation."""
 
     @property
     def name(self) -> Literal["layer_revision_update"]:
@@ -302,16 +208,18 @@ class LayerRevisionUpdateStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Assess stable layer revisions and their product-wide impact.
+        """Report that stable layer revision discovery is not implemented.
 
         Args:
             task: Requirements for exactly one upstream layer.
             workspace: Prepared workspace to inspect.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            An empty candidate set and the strategy's unavailable reason.
         """
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+        )
 
     def execute(
         self,
@@ -319,7 +227,7 @@ class LayerRevisionUpdateStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Apply and validate the selected layer revision.
+        """Fail closed because layer revision execution is not implemented.
 
         Args:
             candidate: Revision candidate selected by the planner.
@@ -327,24 +235,30 @@ class LayerRevisionUpdateStrategy(_DelegatingStrategy):
             workspace: Prepared workspace for the selected action.
 
         Returns:
-            Structured result of applying and validating the layer revision.
+            A failed outcome without modifying the workspace.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )
 
 
-class PackageUpgradeStrategy(_DelegatingStrategy):
-    """Find and create product-owned recipe upgrades as a last resort.
+class PackageUpgradeStrategy:
+    """Unavailable placeholder for product-owned recipe upgrades.
 
-    An implementation may use ``devtool`` to produce and validate the upgrade.
+    The build SBOM path is required before this strategy can be considered.
     """
 
     def __init__(
         self,
-        operations: RevisionStrategyOperations | None = None,
         *,
         build_sbom_path: Path | None = None,
     ) -> None:
-        super().__init__(operations)
         self.build_sbom_path = build_sbom_path
 
     @property
@@ -357,18 +271,20 @@ class PackageUpgradeStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Identify recipe requirements eligible for product-owned upgrades.
+        """Report whether required validation is configured and implementation exists.
 
         Args:
             task: Requirements for exactly one upstream layer.
             workspace: Prepared workspace to inspect.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            An empty candidate set and the applicable unavailable reason.
         """
         if not self._has_sbom_validation_path():
             return self._missing_sbom_evaluation()
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+        )
 
     def _has_sbom_validation_path(self) -> bool:
         return self.build_sbom_path is not None
@@ -387,7 +303,7 @@ class PackageUpgradeStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Create and validate the selected product-owned recipe upgrade.
+        """Fail closed because package upgrade execution is not implemented.
 
         Args:
             candidate: Upgrade candidate selected by the planner.
@@ -395,6 +311,14 @@ class PackageUpgradeStrategy(_DelegatingStrategy):
             workspace: Prepared workspace for the selected action.
 
         Returns:
-            Structured result of creating and validating the package upgrade.
+            A failed outcome without modifying the workspace.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )

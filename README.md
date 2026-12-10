@@ -78,6 +78,11 @@ bb-remediate --help
 The command accepts `assess`, `patch`, or `run` and requires a YAML workflow
 configuration. See the [example configuration](examples/workflow.yaml).
 
+The CLI currently requires `patching.strategies` to exclude
+`recipe_version_update_cherrypick`, `layer_revision_update`, and
+`package_upgrade`: these strategies are not implemented. Omitting the list
+enables all strategies, and layer overrides must also exclude these strategies.
+
 ## WORK IN PROGRESS
 
 - Revision patcher design and implementation
