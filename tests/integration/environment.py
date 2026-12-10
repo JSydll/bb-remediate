@@ -23,6 +23,11 @@ from bb_remediate.adapters.agents import AgentCLI
 from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
 
 TEST_DATA = Path(__file__).parent / "test_data"
+LAYER = "core"
+RECIPE = "demo"
+VERSION = "1.2"
+VULNERABILITY = "CVE-2025-0001"
+IMAGE = "product-image"
 
 
 @dataclass
