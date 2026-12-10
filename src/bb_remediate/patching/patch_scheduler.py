@@ -85,7 +85,7 @@ class PatchScheduler:
             if state.next_to_integrate in state.ready_to_integrate:
                 if not self._integrate_next_task(executor, state):
                     return False
-            elif not self._process_next_completion(executor, state):
+            elif not self._process_next_completion(state):
                 return False
         return True
 
@@ -118,7 +118,6 @@ class PatchScheduler:
 
     def _process_next_completion(
         self,
-        executor: ThreadPoolExecutor,
         state: PatchTaskState,
     ) -> bool:
         future = state.completed.get()
