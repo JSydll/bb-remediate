@@ -77,6 +77,7 @@ class PackageRemediationTask:
     resume_existing_branch: bool = False
     strategy_review_needed: bool = False
     strategy_review_reason: str | None = None
+    fixed_version_review_originals: dict[str, str] = field(default_factory=dict)
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this package task.

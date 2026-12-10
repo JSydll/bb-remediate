@@ -2,14 +2,19 @@
 
 import json
 import logging
+import unicodedata
+from _thread import LockType
+from contextlib import ExitStack
 from dataclasses import dataclass, field
-from threading import local
 from pathlib import Path
+from threading import Lock, local
 from typing import Any
+from weakref import WeakValueDictionary
 
 from bb_remediate.patching.patcher_config import PatcherConfig, get_strategy_priority
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateAction,
+    FirstFixedVersionRevision,
     RevisionCandidate,
     RevisionStrategy,
     StrategyEvaluation,
@@ -54,6 +59,8 @@ class RevisionPatcher:
     config: PatcherConfig = field(default_factory=PatcherConfig)
     logger: logging.Logger = field(init=False, repr=False)
     _diagnostics: local = field(init=False, repr=False)
+    _revision_lock: LockType = field(init=False, repr=False)
+    _task_locks: WeakValueDictionary[int, LockType] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
         names = [strategy.name for strategy in self.strategies]
@@ -61,6 +68,8 @@ class RevisionPatcher:
             raise ValueError("Revision strategy names must be unique")
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
         self._diagnostics = local()
+        self._revision_lock = Lock()
+        self._task_locks = WeakValueDictionary()
 
     @property
     def last_plan(self) -> RevisionPlan | None:
@@ -108,6 +117,36 @@ class RevisionPatcher:
             ``True`` when the selected plan and its required validations
             succeed, otherwise ``False``.
         """
+        identities = {id(task), *(id(package) for package in task.packages)}
+        for package_task in task.package_tasks:
+            identities.add(id(package_task))
+            identities.update(id(record) for record in package_task.records.values())
+        with self._revision_lock:
+            locks = []
+            for identity in sorted(identities):
+                lock = self._task_locks.get(identity)
+                if lock is None:
+                    lock = Lock()
+                    self._task_locks[identity] = lock
+                locks.append(lock)
+        with ExitStack() as stack:
+            for lock in locks:
+                stack.enter_context(lock)
+            return self._patch_locked(task, workspace)
+
+    def _patch_locked(self, task: LayerRemediationTask, workspace: Workspace) -> bool:
+        self.last_plan = None
+        self.last_outcomes = ()
+        self.unavailable_reasons = {}
+        self._diagnostics.revision_stop = False
+        if task.strategy_review_needed or any(
+            package.strategy_review_needed for package in task.package_tasks
+        ):
+            self.logger.error("Layer task %s requires renewed review", task.name)
+            return False
+        if not self._records_match_requirements(task):
+            self.logger.error("Layer task %s has stale fixed-version records", task.name)
+            return False
         if not _requirements(task):
             return self._fail_empty_task(task, workspace)
         if task.remediation_record is None:
@@ -115,6 +154,9 @@ class RevisionPatcher:
             return False
 
         candidates = self._evaluate_strategies(task, workspace)
+        if self._diagnostics.revision_stop:
+            self._persist(task, workspace, succeeded=False)
+            return False
         plan = self._plan(task, candidates)
         self.last_plan = plan
         self.last_outcomes = ()
@@ -129,6 +171,20 @@ class RevisionPatcher:
             return self._fail_incomplete_plan(task, workspace, plan)
 
         return self._execute_and_persist(plan, task, workspace)
+
+    @staticmethod
+    def _records_match_requirements(task: LayerRemediationTask) -> bool:
+        versions = {
+            (package.recipe, finding): version
+            for package in task.packages
+            for finding, version in package.first_fixed_versions.items()
+        }
+        return all(
+            (record.recipe, record.vulnerability_id) not in versions
+            or versions[(record.recipe, record.vulnerability_id)] == record.first_fixed_version
+            for package_task in task.package_tasks
+            for record in package_task.records.values()
+        )
 
     @staticmethod
     def _plan_matches_approved_record(
@@ -185,6 +241,7 @@ class RevisionPatcher:
         workspace: Workspace,
     ) -> tuple[RevisionCandidate, ...]:
         candidates: list[RevisionCandidate] = []
+        revisions: list[FirstFixedVersionRevision] = []
         self.unavailable_reasons = {}
         approved_strategies = {
             strategy
@@ -202,11 +259,102 @@ class RevisionPatcher:
             if isinstance(evaluation, StrategyEvaluation):
                 candidates.extend(evaluation.candidates)
                 self.unavailable_reasons[strategy.name] = evaluation.unavailable_reasons
+                if isinstance(evaluation.fixed_version_revisions, (tuple, list)):
+                    revisions.extend(evaluation.fixed_version_revisions)
+                else:
+                    self.logger.error("Invalid fixed-version revision collection")
+                    self._diagnostics.revision_stop = True
             else:
                 candidates.extend(evaluation)
 
+        if not self._diagnostics.revision_stop:
+            self._apply_fixed_version_revisions(task, revisions)
         self._log_unavailable_strategies(task.name)
         return tuple(candidates)
+
+    def _apply_fixed_version_revisions(
+        self,
+        task: LayerRemediationTask,
+        revisions: list[FirstFixedVersionRevision] | tuple[FirstFixedVersionRevision, ...],
+    ) -> None:
+        if not isinstance(revisions, (tuple, list)):
+            self.logger.error("Invalid fixed-version revision collection")
+            self._diagnostics.revision_stop = True
+            return
+        if not revisions:
+            return
+        with self._revision_lock:
+            self._validate_and_apply_revisions(task, revisions)
+
+    def _validate_and_apply_revisions(
+        self,
+        task: LayerRemediationTask,
+        revisions: list[FirstFixedVersionRevision] | tuple[FirstFixedVersionRevision, ...],
+    ) -> None:
+        proposals: dict[tuple[str, str], str] = {}
+        changes = []
+        try:
+            for revision in revisions:
+                if not isinstance(revision, FirstFixedVersionRevision):
+                    raise ValueError("Invalid fixed-version revision")
+                key = (revision.recipe, revision.vulnerability_id)
+                version = revision.first_fixed_version
+                if (
+                    not isinstance(key[0], str)
+                    or not isinstance(key[1], str)
+                    or not isinstance(version, str)
+                    or (version and (
+                        version != version.strip()
+                        or any(unicodedata.category(char).startswith("C") for char in version)
+                    ))
+                ):
+                    raise ValueError("Invalid fixed-version revision")
+                if key in proposals and proposals[key] != version:
+                    raise ValueError(f"Conflicting fixed-version revisions for {key}")
+                proposals[key] = version
+            for (recipe, finding), version in proposals.items():
+                packages = [
+                    package for package in task.packages
+                    if package.recipe == recipe and finding in package.first_fixed_versions
+                ]
+                records = [
+                    (package_task, record)
+                    for package_task in task.package_tasks
+                    for record_key, record in package_task.records.items()
+                    if package_task.name == recipe and package_task.layer == task.name
+                    and record.recipe == recipe and record.layer == task.name
+                    and record.vulnerability_id == finding and record_key == finding
+                ]
+                if len(packages) != 1 or len(records) != 1:
+                    raise ValueError(f"Unknown or ambiguous requirement/record: {(recipe, finding)}")
+                package = packages[0]
+                package_task, record = records[0]
+                old = package.first_fixed_versions[finding]
+                if record.first_fixed_version != old:
+                    raise ValueError(f"Inconsistent fixed version for {(recipe, finding)}")
+                if old != version:
+                    changes.append((package, package_task, record, finding, old, version))
+        except ValueError as error:
+            self.logger.error("Cannot reassess fixed versions: %s", error)
+            self._diagnostics.revision_stop = True
+            return
+        for package, package_task, record, finding, old, version in changes:
+            package.first_fixed_versions[finding] = version
+            record.first_fixed_version = version
+            package_task.fixed_version_review_originals[finding] = old
+            reason = (
+                f"First fixed version for {package.recipe}/{finding} changed "
+                f"from {old or '(none)'} to {version or '(none)'}; reassessment is required."
+            )
+            package_task.strategy_review_needed = True
+            package_task.strategy_review_reason = (
+                f"{package_task.strategy_review_reason}\n{reason}"
+                if package_task.strategy_review_reason else reason
+            )
+        if changes:
+            task.strategy_review_needed = True
+            task.strategy_review_reason = "First fixed versions changed; reassessment is required."
+            self._diagnostics.revision_stop = True
 
     def _strategy_is_available(self, strategy_name: str, layer: str) -> bool:
         if not self.config.is_enabled(strategy_name, layer):
@@ -267,6 +415,7 @@ class RevisionPatcher:
             for record in package_task.records.values()
         }
         changed_requirements: set[tuple[str, str]] = set()
+        proposals = []
         for requirement in sorted(uncovered_requirements):
             if requirement in changed_requirements:
                 continue
@@ -295,6 +444,8 @@ class RevisionPatcher:
                 package,
                 workspace,
             )
+            if self._diagnostics.revision_stop:
+                return
             if fallback is None:
                 continue
             strategy, candidate = fallback
@@ -304,29 +455,33 @@ class RevisionPatcher:
             )
             for recipe, vulnerability_id in candidate.covered_requirements:
                 fallback_record = records_by_requirement.get((recipe, vulnerability_id))
-                if fallback_record is None:
+                if fallback_record is None or (recipe, vulnerability_id) in changed_requirements:
                     continue
                 unavailable_strategy = fallback_record.strategy
                 reason = self._unavailability_reason(
                     unavailable_strategy,
                     failure_reason,
                 )
-                fallback_record.strategy = strategy
-                fallback_record.recommendation_rationale = _replacement_rationale(
-                    fallback_record.recommendation_rationale,
-                    unavailable_strategy,
-                    reason,
-                    f"{strategy} has a viable candidate requiring human approval",
-                )
-                changed_requirements.add((recipe, vulnerability_id))
                 package_task = next(
                     package_task
                     for package_task in task.package_tasks
                     if package_task.name == recipe
                     and vulnerability_id in package_task.records
                 )
-                package_task.strategy_review_needed = True
-                package_task.strategy_review_reason = reason
+                proposals.append(
+                    (fallback_record, package_task, strategy, unavailable_strategy, reason, review_reason)
+                )
+                changed_requirements.add((recipe, vulnerability_id))
+        for record, package_task, strategy, unavailable_strategy, reason, review_reason in proposals:
+            record.strategy = strategy
+            record.recommendation_rationale = _replacement_rationale(
+                record.recommendation_rationale,
+                unavailable_strategy,
+                reason,
+                f"{strategy} has a viable candidate requiring human approval",
+            )
+            package_task.strategy_review_needed = True
+            package_task.strategy_review_reason = reason
             task.strategy_review_needed = True
             task.strategy_review_reason = review_reason
 
@@ -354,6 +509,10 @@ class RevisionPatcher:
                 continue
             fallback_task = _task_with_strategy(task, strategy_name)
             evaluation = strategy.evaluate(fallback_task, workspace)
+            if isinstance(evaluation, StrategyEvaluation):
+                self._apply_fixed_version_revisions(task, evaluation.fixed_version_revisions)
+                if self._diagnostics.revision_stop:
+                    return None
             candidates = (
                 evaluation.candidates
                 if isinstance(evaluation, StrategyEvaluation)
@@ -604,6 +763,11 @@ class RevisionPatcher:
 
         result = strategy.execute(candidate, task, workspace)
         outcome = _execution_outcome(candidate, result)
+        if isinstance(result, StrategyOutcome):
+            self._apply_fixed_version_revisions(task, result.fixed_version_revisions)
+            if self._diagnostics.revision_stop:
+                outcome["success"] = False
+                outcome["reason"] = "Fixed-version reassessment required or invalid"
         if not outcome["success"]:
             self.logger.error(
                 "Revision strategy %s failed for layer %s",

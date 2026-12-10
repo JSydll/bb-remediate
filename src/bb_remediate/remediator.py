@@ -68,17 +68,25 @@ class Remediator:
             return True
 
         branch = (
-            self.workspace_manager.create_strategy_review_branch(task, workspace)
+            self.workspace_manager.create_reassessment_branch(task, workspace)
+            if strategy_review and task.fixed_version_review_originals
+            else self.workspace_manager.create_strategy_review_branch(task, workspace)
             if strategy_review
             else self.workspace_manager.create_assessment_branch(task, workspace)
         )
         root = workspace.root if isinstance(workspace, Workspace) else workspace
-        paths = self.assessment_engine.persist_package_records(task, root)
+        paths = (
+            self.assessment_engine.persist_reassessment_records(task, root)
+            if strategy_review and task.fixed_version_review_originals
+            else self.assessment_engine.persist_package_records(task, root)
+        )
         if paths is None:
+            self.logger.error("Unable to persist review records for %s", task.name)
             return False
         verb = "Update" if strategy_review else "Add"
         record_description = (
-            "strategy proposals" if strategy_review else "assessment records"
+            "assessment proposals" if task.fixed_version_review_originals
+            else "strategy proposals" if strategy_review else "assessment records"
         )
         if not self.workspace_manager.commit_paths(
             root,
@@ -91,11 +99,18 @@ class Remediator:
             )
             return False
 
-        if not self.workspace_manager.publish_branch(task, workspace, branch):
+        published = (
+            self.workspace_manager.publish_new_review_branch(workspace, branch)
+            if strategy_review and task.fixed_version_review_originals
+            else self.workspace_manager.publish_branch(task, workspace, branch)
+        )
+        if not published:
+            self.logger.error("Unable to publish assessment branch for %s", task.name)
             return False
         vulnerability_ids = sorted(task.records)
         title_prefix = (
-            "Updated strategy proposal" if strategy_review else "Assessment proposal"
+            "Updated assessment proposal" if task.fixed_version_review_originals
+            else "Updated strategy proposal" if strategy_review else "Assessment proposal"
         )
         title = f"{title_prefix} for {task.name}"
         strategy_details = "\n".join(
@@ -105,7 +120,7 @@ class Remediator:
         review_note = ""
         if strategy_review and task.strategy_review_reason:
             review_note = (
-                "A previously approved strategy was infeasible: "
+                "Renewed assessment review is required: "
                 f"{task.strategy_review_reason}\n\n"
             )
         body = self._render_template(
@@ -258,37 +273,52 @@ class Remediator:
         )
         if succeeded:
             return self.workspace_manager.publish_branch(task, workspace)
-        task.accept(
+        needs_review = task.accept(
             RemediationTaskVisitor(
-                on_package_task=lambda package_task: (
-                    self._publish_package_assessment(
-                        package_task,
-                        workspace,
-                        strategy_review=True,
-                    )
-                    if package_task.strategy_review_needed
-                    else None
-                ),
-                on_layer_task=lambda layer_task: self._publish_strategy_reviews(
-                    layer_task.package_tasks,
-                    workspace,
+                on_package_task=lambda package: package.strategy_review_needed,
+                on_layer_task=lambda layer: any(
+                    package.strategy_review_needed for package in layer.package_tasks
                 ),
             )
         )
+        if not needs_review:
+            return False
+        try:
+            with self.workspace_manager.review_workspace(workspace) as review_workspace:
+                published = task.accept(
+                    RemediationTaskVisitor(
+                        on_package_task=lambda package_task: (
+                            self._publish_package_assessment(
+                                package_task, review_workspace, strategy_review=True
+                            )
+                            if package_task.strategy_review_needed
+                            else True
+                        ),
+                        on_layer_task=lambda layer_task: self._publish_strategy_reviews(
+                            layer_task.package_tasks, review_workspace
+                        ),
+                    )
+                )
+                if not published:
+                    self.logger.error("Unable to publish reassessment for %s", task.name)
+        except RuntimeError as error:
+            self.logger.error("Unable to publish reassessment: %s", error)
         return False
 
     def _publish_strategy_reviews(
         self,
         package_tasks: list[PackageRemediationTask],
         workspace: Workspace,
-    ) -> None:
+    ) -> bool:
         for task in package_tasks:
             if task.strategy_review_needed and not self._publish_package_assessment(
                 task,
                 workspace,
                 strategy_review=True,
             ):
-                return
+                self.logger.error("Unable to publish reassessment for %s", task.name)
+                return False
+        return True
 
     def _load_patch_order(self) -> bool:
         path = self.config.state_dir / "patch-order.json"

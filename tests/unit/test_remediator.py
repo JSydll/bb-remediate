@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -118,6 +119,7 @@ def make_remediator(
     config = make_config(workspace)
     workspace_manager = Mock()
     workspace_manager.integration_workspace = workspace
+    workspace_manager.review_workspace.side_effect = lambda value: nullcontext(value)
     workspace_manager.get_workspace.return_value = workspace
     workspace_manager.create_assessment_branch.return_value = (
         "bb-remediate/assessment/package-a"
@@ -276,6 +278,31 @@ def test_infeasible_strategy_publishes_new_review_proposal(
     assert args[1] == "bb-remediate/assessment/strategy/package-a-12345678"
     assert args[3] == "Updated strategy proposal for package-a"
     assert "Approved strategy is unavailable." in args[4]
+
+
+def test_failed_patch_without_review_does_not_create_review_workspace(tmp_path: Path) -> None:
+    task = make_task("package-a", "HIGH")
+    remediator, manager, _, patch_engine, _, _, _ = make_remediator(tmp_path, tasks=[task])
+    patch_engine.patch_package.return_value = False
+    assert not remediator._patch_one(task, tmp_path)
+    manager.review_workspace.assert_not_called()
+    manager.publish_branch.assert_not_called()
+
+
+def test_failed_reassessment_persistence_is_not_published(tmp_path: Path, caplog) -> None:
+    task = make_task("package-a", "HIGH")
+    remediator, manager, assessment, patch_engine, _, backend, _ = make_remediator(
+        tmp_path, tasks=[task]
+    )
+    task.strategy_review_needed = True
+    task.fixed_version_review_originals = {next(iter(task.records)): ""}
+    manager.create_reassessment_branch.return_value = "review-branch"
+    assessment.persist_reassessment_records.return_value = None
+    patch_engine.patch_package.return_value = False
+    assert not remediator._patch_one(task, tmp_path)
+    manager.publish_branch.assert_not_called()
+    backend.create_pull_request.assert_not_called()
+    assert "Unable to publish reassessment" in caplog.text
 
 
 def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:

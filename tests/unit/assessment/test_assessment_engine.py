@@ -182,6 +182,54 @@ def test_persist_package_records_writes_yaml_in_external_branch_workspace(
     assert task.records["CVE-2024-1000"].source_path == paths[0]
 
 
+@pytest.mark.parametrize("version", ["", "2.0+git${SRCPV}"])
+def test_reassessment_updates_existing_record_path(tmp_path: Path, version: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    paths = engine.persist_package_records(task, workspace)
+    assert paths
+    old_path = paths[0]
+    new_path = old_path.with_suffix(".yml")
+    (workspace / old_path).rename(workspace / new_path)
+    payload = yaml.safe_load((workspace / new_path).read_text())
+    payload["source_path"] = str(new_path)
+    (workspace / new_path).write_text(yaml.safe_dump(payload))
+    record = task.records["CVE-2024-1000"]
+    record.source_path = new_path
+    task.fixed_version_review_originals[record.vulnerability_id] = ""
+    record.first_fixed_version = version
+
+    assert engine.persist_reassessment_records(task, workspace) == [new_path]
+    assert yaml.safe_load((workspace / new_path).read_text())["first_fixed_version"] == version
+    assert not (workspace / old_path).exists()
+
+
+@pytest.mark.parametrize("condition", ["missing", "stale", "mismatched", "symlink"])
+def test_reassessment_rejects_missing_or_changed_records(tmp_path: Path, condition: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    paths = engine.persist_package_records(task, workspace)
+    assert paths
+    path = workspace / paths[0]
+    task.fixed_version_review_originals["CVE-2024-1000"] = ""
+    task.records["CVE-2024-1000"].first_fixed_version = "2"
+    if condition == "missing":
+        path.unlink()
+    elif condition == "symlink":
+        other = workspace / "other.yaml"
+        path.rename(other)
+        path.symlink_to(other)
+    else:
+        payload = yaml.safe_load(path.read_text())
+        payload["first_fixed_version" if condition == "stale" else "recipe"] = "other"
+        path.write_text(yaml.safe_dump(payload))
+    assert engine.persist_reassessment_records(task, workspace) is None
+
+
 def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()

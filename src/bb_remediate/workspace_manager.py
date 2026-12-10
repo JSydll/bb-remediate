@@ -7,7 +7,10 @@ and creates, publishes, collects, and cleans workflow branches.
 import hashlib
 import logging
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 from zlib import crc32
 
 from bb_remediate import (
@@ -370,6 +373,78 @@ class WorkspaceManager:
         )
         self._prepare_feature_branch(workspace or self.get_workspace(task), branch)
         return branch
+
+    def create_reassessment_branch(
+        self, task: PackageRemediationTask, workspace: Path | Workspace
+    ) -> str:
+        """Create a fresh reassessment branch from the latest remote main.
+
+        Args:
+            task: Package requiring reassessment.
+            workspace: Clean review workspace.
+
+        Returns:
+            Name of the new branch.
+
+        Raises:
+            RuntimeError: If main cannot be fetched or the branch created.
+        """
+        root = self.workspace_root(workspace)
+        if not self.git.fetch_branch(root, self.config.main_branch):
+            raise RuntimeError("Unable to fetch main for reassessment")
+        base = self.git.head_commit_at_ref(root, f"origin/{self.config.main_branch}")
+        branch = self._task_branch(ASSESSMENT_STRATEGY_BRANCH_PREFIX, task.name)
+        remote_exists = self.git.remote_branch_exists(root, branch)
+        if remote_exists is not False or branch in self.git.list_branches(root, branch):
+            raise RuntimeError(
+                f"Reassessment branch {branch} already exists or cannot be checked; "
+                "manual resolution is required"
+            )
+        if not self.git.create_branch(root, branch, base):
+            raise RuntimeError(f"Unable to create reassessment branch {branch}")
+        return branch
+
+    def publish_new_review_branch(
+        self, workspace: Path | Workspace, branch: str
+    ) -> bool:
+        """Publish a clean review branch only if no remote branch exists.
+
+        Args:
+            workspace: Review workspace containing the committed proposal.
+            branch: Deterministic branch to create on the remote.
+
+        Returns:
+            Whether the branch was published without replacing remote work.
+        """
+        root = self.workspace_root(workspace)
+        if self.git.current_branch(root) != branch or not self.git.is_clean(root):
+            self.logger.error("Review branch %s is not clean and checked out", branch)
+            return False
+        return self.git.push_new_branch(root, branch)
+
+    @contextmanager
+    def review_workspace(self, workspace: Path | Workspace) -> Iterator[Path | Workspace]:
+        """Isolate review writes and preserve any incomplete review on failure.
+
+        Args:
+            workspace: Original task workspace.
+
+        Yields:
+            An isolated worktree rooted at the task's current commit.
+
+        Raises:
+            RuntimeError: If the worktree cannot be created.
+        """
+        root = self.workspace_root(workspace)
+        path = (self.config.state_dir / "review-worktrees" / uuid4().hex).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.git.add_review_worktree(root, path, "HEAD"):
+            raise RuntimeError(f"Unable to create review worktree for {root}")
+        try:
+            yield path
+        finally:
+            if not self.git.remove_review_worktree(root, path):
+                self.logger.error("Review worktree retained with changes at %s", path)
 
     def list_pending_patch_branches(self) -> list[str]:
         """List patch branches not yet merged into the main branch.

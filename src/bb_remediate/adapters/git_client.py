@@ -186,6 +186,38 @@ class GitClient:
             )
         return not result.stdout.strip()
 
+    def add_review_worktree(self, workspace: Path, path: Path, base: str) -> bool:
+        """Create an isolated detached worktree for an assessment review.
+
+        Args:
+            workspace: Existing repository.
+            path: New worktree location.
+            base: Commit to check out.
+
+        Returns:
+            Whether the worktree was created.
+        """
+        return self._succeeded(
+            workspace, ("worktree", "add", "--detach", str(path), base)
+        )
+
+    def remove_review_worktree(self, workspace: Path, path: Path) -> bool:
+        """Remove a clean review worktree without discarding changes.
+
+        Args:
+            workspace: Existing repository.
+            path: Worktree to remove.
+
+        Returns:
+            Whether the worktree was safely removed.
+        """
+        status = self._run(
+            path, "status", "--porcelain", "--untracked-files=all", "--ignored=matching"
+        )
+        if status.returncode != 0 or status.stdout.strip():
+            return False
+        return self._succeeded(workspace, ("worktree", "remove", str(path)))
+
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create and check out a branch from a base reference.
 
@@ -417,6 +449,26 @@ class GitClient:
             args.append("--force-with-lease")
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
+
+    def push_new_branch(self, workspace: Path, branch: str) -> bool:
+        """Create a remote branch only if it does not already exist.
+
+        Args:
+            workspace: Repository containing the local branch.
+            branch: Branch name to publish.
+
+        Returns:
+            Whether the absent remote branch was created.
+        """
+        return self._succeeded(
+            workspace,
+            (
+                "push",
+                f"--force-with-lease=refs/heads/{branch}:",
+                "origin",
+                f"{branch}:refs/heads/{branch}",
+            ),
+        )
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.

@@ -71,6 +71,59 @@ class AssessmentEngine:
         ]
         return persist_records(self.config, workspace, records, self.logger)
 
+    def persist_reassessment_records(
+        self, task: PackageRemediationTask, workspace: Path
+    ) -> list[Path] | None:
+        """Update only fixed versions in existing records for reassessment.
+
+        Args:
+            task: Package task with original and revised versions.
+            workspace: Clean review workspace based on remote main.
+
+        Returns:
+            Paths written, or ``None`` if validation or persistence fails.
+        """
+        from bb_remediate.assessment.remediation_records import (
+            load_record_payload,
+            package_record_from_payload,
+            records_directory,
+        )
+
+        try:
+            directory = records_directory(self.config, workspace)
+            records = []
+            seen_paths: set[Path] = set()
+            for finding, original in task.fixed_version_review_originals.items():
+                record = task.records[finding]
+                path = record.source_path
+                if (
+                    path is None
+                    or path.is_absolute()
+                    or path.parent != directory
+                    or (workspace / path).is_symlink()
+                ):
+                    raise ValueError(f"Invalid record path for {finding}")
+                if path in seen_paths:
+                    raise ValueError(f"Duplicate record path for {finding}")
+                seen_paths.add(path)
+                existing = package_record_from_payload(
+                    load_record_payload(workspace / path), path
+                )
+                if (
+                    existing.recipe != task.name
+                    or existing.layer != task.layer
+                    or existing.vulnerability_id != finding
+                    or existing.first_fixed_version != original
+                    or existing.source_path != path
+                ):
+                    raise ValueError(f"Missing, stale, or mismatched record for {finding}")
+                existing.first_fixed_version = record.first_fixed_version
+                records.append((existing, path.name))
+        except (KeyError, OSError, ValueError) as error:
+            self.logger.error("Unable to persist reassessment: %s", error)
+            return None
+        return persist_records(self.config, workspace, records, self.logger)
+
     def persist_layer_record(
         self,
         task: LayerRemediationTask,
