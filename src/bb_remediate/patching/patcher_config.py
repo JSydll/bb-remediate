@@ -1,15 +1,15 @@
-import re
+"""Configuration and priority selection for remediation patchers."""
+
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import urlsplit
 
 
 @dataclass(frozen=True)
 class UpstreamLayerPatcherConfig:
-    """Layer-specific strategy availability and downstream fork destination."""
+    """Layer-specific strategy availability and downstream fork ownership."""
 
     enabled: frozenset[str] | None = None
-    fork_url: str | None = None
+    fork: bool = False
 
 
 @dataclass(frozen=True)
@@ -35,17 +35,17 @@ class PatcherConfig:
             return globally_enabled
         return strategy in layer_config.enabled
 
-    def fork_url(self, layer: str) -> str | None:
-        """Return the fork URL configured for exactly one layer.
+    def is_fork(self, layer: str) -> bool:
+        """Return whether a layer is explicitly declared a writable fork.
 
         Args:
-            layer: Upstream layer whose fork URL is requested.
+            layer: Layer to check.
 
         Returns:
-            Configured fork URL, or ``None`` if the layer has no override.
+            Whether the layer is configured as a fork.
         """
         layer_config = self.upstream_layers.get(layer)
-        return layer_config.fork_url if layer_config is not None else None
+        return layer_config.fork if layer_config is not None else False
 
 
 def get_strategy_priority(*, has_fixed_version: bool) -> tuple[str, ...]:
@@ -89,7 +89,7 @@ def get_default_strategy(
     for strategy in get_strategy_priority(has_fixed_version=has_fixed_version):
         if strategy not in known_strategies or not config.is_enabled(strategy, layer):
             continue
-        if strategy == "recipe_version_update_cherrypick" and not config.fork_url(
+        if strategy == "recipe_version_update_cherrypick" and not config.is_fork(
             layer
         ):
             continue
@@ -106,8 +106,6 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
     Returns:
         Parsed global and per-layer patcher settings.
 
-    Raises:
-        ValueError: If a configured fork URL is empty or not a Git remote URL.
     """
     configured_strategies = value.get("strategies")
     strategy_settings = (
@@ -120,25 +118,11 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
         enabled = (
             frozenset(configured_enabled) if configured_enabled is not None else None
         )
-        fork_url = settings.get("fork_url")
-        if fork_url is not None:
-            fork_url = fork_url.strip()
-            if not fork_url:
-                raise ValueError(f"Fork URL for layer {layer} must not be empty")
-            if not _is_git_remote_url(fork_url):
-                raise ValueError(f"Fork URL for layer {layer} must be a Git remote URL")
         upstream_layers[layer] = UpstreamLayerPatcherConfig(
             enabled=enabled,
-            fork_url=fork_url,
+            fork=settings.get("fork", False),
         )
     return PatcherConfig(
         strategies=strategy_settings,
         upstream_layers=upstream_layers,
     )
-
-
-def _is_git_remote_url(value: str) -> bool:
-    parsed_url = urlsplit(value)
-    if parsed_url.scheme in {"git", "http", "https", "ssh"}:
-        return bool(parsed_url.hostname)
-    return bool(re.fullmatch(r"(?:[^@:/\s]+@)?[^:/\s]+:.+", value))

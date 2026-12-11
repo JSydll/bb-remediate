@@ -29,7 +29,7 @@ patching:
   strategies: [recipe_version_update_cherrypick]
   upstream_layers:
     meta-oe:
-      fork_url: ssh://git@example.com/team/meta-oe.git
+      fork: true
       enabled: [layer_revision_update]
 """,
         encoding="utf-8",
@@ -43,8 +43,8 @@ patching:
     assert config.is_enabled("layer_revision_update", "meta-oe")
     assert not config.is_enabled("recipe_version_update_cherrypick", "meta-oe")
     assert config.is_enabled("recipe_version_update_cherrypick", "meta-networking")
-    assert config.fork_url("meta-oe") == "ssh://git@example.com/team/meta-oe.git"
-    assert config.fork_url("meta-networking") is None
+    assert config.is_fork("meta-oe")
+    assert not config.is_fork("meta-networking")
 
 
 def test_patching_config_defaults_all_strategies_enabled() -> None:
@@ -55,7 +55,7 @@ def test_patching_config_defaults_all_strategies_enabled() -> None:
     assert config.is_enabled("layer_revision_update")
     assert config.is_enabled("package_upgrade")
     assert config.upstream_layers == {}
-    assert UpstreamLayerPatcherConfig().fork_url is None
+    assert not UpstreamLayerPatcherConfig().fork
 
 
 def test_empty_strategy_list_disables_all_strategies() -> None:
@@ -134,18 +134,36 @@ def test_default_strategy_skips_cherry_pick_without_a_layer_fork() -> None:
     assert strategy == "layer_revision_update"
 
 
+def test_default_strategy_prefers_cherry_pick_for_explicit_fork() -> None:
+    config = PatcherConfig(
+        upstream_layers={"meta-oe": UpstreamLayerPatcherConfig(fork=True)}
+    )
+    assert get_default_strategy(
+        has_fixed_version=True,
+        layer="meta-oe",
+        config=config,
+        known_strategies=("recipe_version_update_cherrypick", "layer_revision_update"),
+    ) == "recipe_version_update_cherrypick"
+    assert get_default_strategy(
+        has_fixed_version=True,
+        layer="meta-other",
+        config=config,
+        known_strategies=("recipe_version_update_cherrypick", "layer_revision_update"),
+    ) == "layer_revision_update"
+
+
 @pytest.mark.parametrize(
     ("patching", "message"),
     [
         ({"strategies": ["typo"]}, "typo"),
         ({"community_layers": {"meta-oe": {}}}, "community_layers"),
         (
-            {"upstream_layers": {"meta-oe": {"fork_url": ""}}},
-            "must not be empty",
+            {"upstream_layers": {"meta-oe": {"fork_url": "old-value"}}},
+            "fork_url",
         ),
         (
-            {"upstream_layers": {"meta-oe": {"fork_url": "not-a-remote"}}},
-            "Git remote URL",
+            {"upstream_layers": {"meta-oe": {"fork": "not-a-boolean"}}},
+            "not-a-boolean",
         ),
         (
             {"upstream_layers": {"meta-oe": {"enabled": ["typo"]}}},

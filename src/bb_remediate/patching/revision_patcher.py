@@ -143,10 +143,10 @@ class RevisionPatcher:
             return False
         if (
             strategy_name == "recipe_version_update_cherrypick"
-            and not self.config.fork_url(layer)
+            and not self.config.is_fork(layer)
         ):
             self.unavailable_reasons[strategy_name] = (
-                f"fork URL missing for layer {layer}",
+                f"layer {layer} is not configured as a fork",
             )
             return False
         return True
@@ -408,9 +408,9 @@ class RevisionPatcher:
             return f"Ignoring candidate from disabled strategy {candidate.strategy}"
         if (
             candidate.strategy == "recipe_version_update_cherrypick"
-            and not self.config.fork_url(layer)
+            and not self.config.is_fork(layer)
         ):
-            return f"Ignoring cherry-pick candidate without a fork URL for {layer}"
+            return f"Ignoring cherry-pick candidate for non-fork layer {layer}"
         if candidate.impact_rank < 0:
             return (
                 "Ignoring candidate with negative impact rank from "
@@ -735,11 +735,7 @@ def _plan_key(
 
 def _candidate_data(candidate: RevisionCandidate) -> dict[str, Any]:
     action = candidate.action
-    action_data = {
-        name: value for name, value in vars(action).items() if name != "fork_url"
-    }
-    if hasattr(action, "fork_url"):
-        action_data["fork_url"] = _redact_url(action.fork_url)
+    action_data = vars(action).copy()
     return {
         "strategy": candidate.strategy,
         "action": action_data,
@@ -750,16 +746,6 @@ def _candidate_data(candidate: RevisionCandidate) -> dict[str, Any]:
         "impact_rank": candidate.impact_rank,
         "evidence": list(candidate.evidence),
     }
-
-
-def _redact_url(url: str) -> str:
-    from urllib.parse import urlsplit, urlunsplit
-
-    parsed = urlsplit(url)
-    if not parsed.scheme or not parsed.netloc:
-        return url
-    host = parsed.netloc.rsplit("@", maxsplit=1)[-1]
-    return urlunsplit((parsed.scheme, host, parsed.path, "", ""))
 
 
 def _format_requirements(requirements: frozenset[tuple[str, str]]) -> str:

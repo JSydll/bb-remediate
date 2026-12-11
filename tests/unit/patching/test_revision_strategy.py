@@ -124,7 +124,6 @@ def test_strategy_does_not_execute_candidate_owned_by_another_strategy(
             recipe="curl",
             upstream_commit="commit",
             target_version="8.1",
-            fork_url="ssh://example.com/team/meta-oe.git",
         ),
         covered_requirements=frozenset({("curl", "CVE-2025-0001")}),
         impact_rank=1,

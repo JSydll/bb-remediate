@@ -29,6 +29,6 @@ patching:
   upstream_layers: map(str(), include('upstream_layer'), required=False)
 upstream_layer:
   enabled: include('patcher_strategies', required=False)
-  fork_url: any(str(), null(), required=False)
+  fork: bool(required=False)
 patcher_strategies:
   list(enum('recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch'))

@@ -78,6 +78,11 @@ bb-remediate --help
 The command accepts `assess`, `patch`, or `run` and requires a YAML workflow
 configuration. See the [example configuration](examples/workflow.yaml).
 
+For recipe cherry-picks, set `fork: true` under the affected layer in
+`patching.upstream_layers` only when its existing setup URL is a writable
+downstream fork. The previous `fork_url` setting is no longer accepted.
+Layer-revision and cherry-pick strategy operations are not yet implemented.
+
 ## WORK IN PROGRESS
 
 - Revision patcher design and implementation

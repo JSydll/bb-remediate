@@ -16,13 +16,11 @@ class RecipeCherryPickAction:
         recipe: Recipe updated by the commit.
         upstream_commit: Existing upstream commit to cherry-pick.
         target_version: Recipe version provided by the commit.
-        fork_url: Configured durable fork for the task's upstream layer.
     """
 
     recipe: str
     upstream_commit: str
     target_version: str
-    fork_url: str
 
 
 @dataclass(frozen=True)
