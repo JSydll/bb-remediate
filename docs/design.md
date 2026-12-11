@@ -1,0 +1,173 @@
+# Design
+
+## Principles
+
+- **Determinism:** static code for well-defined steps; AI only where context is needed.
+- **Reuse:** build on VulnScout, Yocto Security Tools, `devtool`, Git and PR review.
+- **Developer-centricity:** no custom UI; everything is branches, files and PRs.
+- **Separation of concerns:** vulnerability processing is decoupled from the Yocto build.
+- **Human-in-the-loop:** proposals and implementations are both reviewed.
+
+## Workflow
+
+```mermaid
+flowchart LR
+  SBOM --> A[Assessment] --> AR[Assessment PRs] -->|merge = approve| P[Patching]
+  P --> F[Feature branches] --> S[Staging build] --> PR[Patch PRs]
+```
+
+1. **Assessment:** one task per package with unhandled findings. VulnScout
+   assesses each CVE; the result is a remediation record on an assessment
+   branch. Layer revision recommendations get a separate layer assessment.
+2. **Patching:** tasks are rebuilt from approved records and Git state, layer
+   revisions first, then prioritized packages. Each task runs in an isolated
+   workspace on a feature branch.
+3. **Integration:** finished branches are applied to the staging branch in
+   priority order; package and image builds must pass before a PR opens.
+
+## Patch priority
+
+Patch order is derived from the `severity` in the remediation records:
+
+1. A package task ranks by its most severe record:
+   `CRITICAL` > `HIGH` > `MEDIUM` > `LOW` > `NEGLIGIBLE`. Missing or unknown
+   severities rank last.
+2. A layer task ranks by the most severe package task among its recipes.
+3. Ties break by name (case-insensitive). At equal rank, layer tasks come
+   before package tasks, since layer revisions must be applied first.
+
+The resulting order is the integration order and the PR order.
+
+## Branching strategy
+
+All branches are created from `main` and use fixed prefixes, so state can be
+rebuilt from Git alone.
+
+| Branch | Purpose |
+| --- | --- |
+| `bb-remediate/assessment/<package>` | Records for one package |
+| `bb-remediate/assessment/layer/<layer>` | Layer revision assessment |
+| `bb-remediate/assessment/strategy/<...>` | Replacement strategy proposal when the approved one is unavailable |
+| `bb-remediate/patch/<package>` | Patch for one package |
+| `bb-remediate/patch/layer/<layer>` | Layer revision patch |
+| `bb-remediate/staging` (configurable) | Throwaway integration branch |
+
+Rules:
+
+- **Assessment branches are independent.** Their PRs may all be open at once.
+- **Patch branches are pushed immediately** but only the next PR in priority
+  order is opened. The following branch stays pending and resumable.
+- **Staging is recreated from `main` on every `patch` run.** Finished patch
+  branches are cherry-picked onto it in priority order, then the package and
+  image builds must pass. Staging is never merged or reviewed itself; it only
+  proves that the sequence builds.
+- **Before its PR opens,** a pending branch is rebased onto the updated `main`
+  and retested.
+- **After merge,** the branch is deleted. A PR closed without merge is skipped.
+- **New higher-priority work** waits for the open PR, then goes ahead of
+  remaining pending branches.
+- Only remote branches count; local-only branches are ignored.
+
+## Parallelization
+
+Both stages parallelize across packages, never within one, and in both cases
+the unit of isolation is a private working environment.
+
+### Assessment: VulnScout workers
+
+A bounded pool of containerized VulnScout workers (`max_workers`). Each
+package leases one worker and its CVEs run serially in one invocation.
+Workers have a private cache and SQLite DB, are never shared, and return to
+the pool on success or failure. Assessments are independent, so no ordering
+is needed.
+
+### Patching: workspaces
+
+Each entry in `workspace_roots` is a full checkout with its own sourced
+BitBake environment and build directory. The first root is the integration
+workspace (staging, image build); the others run task patches and builds.
+With a single root it serves both roles.
+
+- A task is assigned to a workspace by a stable hash of its name, so a retry
+  lands in the same workspace and finds its branch.
+- Workspaces run concurrently; tasks sharing one run serially.
+- Patching is parallel, **integration is not**: results wait until all
+  higher-priority tasks have been integrated.
+
+Considerations:
+
+- Every workspace needs its own build dir and a (shared) sstate/download
+  cache to keep builds affordable. Disk and CPU are the practical limit.
+- Workspaces must be clean; the tool never resets uncommitted changes.
+- Hash assignment can load workspaces unevenly.
+- Parallel patches are built against `main`, not against each other; only
+  staging verifies the combination.
+
+## Components
+
+| Package | Role |
+| --- | --- |
+| `cli`, `remediator` | Entry points and orchestration of both stages |
+| `workflow_config` | Typed config loaded from schema-validated YAML |
+| `tasks` | Package and layer task models and factories (visitor-based) |
+| `assessment` | `AssessmentEngine`, remediation record persistence |
+| `patching` | `PatchEngine`, scheduler, revision and code patchers, strategies |
+| `workspace`, `workspace_manager` | Isolated workspaces, branches, staging, cleanup |
+| `adapters` | Git, BitBake, devtool, VulnScout, Yocto Security Tools, AI agents, PR backend |
+
+Collaborators are injected in `cli._create_remediator`, the single
+composition root.
+
+### Adapters
+
+| Adapter | Wraps |
+| --- | --- |
+| `vulnscout` | Containerized VulnScout; pool of workers, one private cache/DB each |
+| `yocto_security_tools` | Upstream patch search/backport behind an abstract patcher |
+| `agents` | `codex` / `aider` CLIs behind one interface |
+| `pullrequest_backend` | PR creation (`github` via `gh`) |
+| `git_client`, `bitbake`, `bitbake_devtool` | Subprocess wrappers |
+
+### Patching
+
+`PatchEngine` routes a record to the patcher for its approved strategy:
+
+- `RevisionPatcher` with `RecipeCherryPickStrategy`, `LayerRevisionUpdateStrategy`, `PackageUpgradeStrategy`
+- `OpenEmbeddedPatcher` for upstream backports
+- `CodePatcher` for AI-assisted custom patches
+
+Strategies evaluate without mutating, then execute a chosen candidate.
+Success is never claimed from a command exit alone.
+
+## Remediation record
+
+One YAML file per vulnerability and package, validated by
+`schema/remediation.package-record.yaml`: vulnerability, recipe, layer,
+current and first fixed version, summary, affected sources, rationale, threat
+model context, strategy, severity, assessment status
+(`affected`, `not_affected`, `under_investigation`).
+
+A finding is pending while it is in the SBOM; merged records are the source of
+truth for completed work.
+
+## State and recovery
+
+Git is authoritative. Only remote branches count. Branches, PRs and records
+decide whether work resumes, waits or is cleaned up; completed branches and
+workspaces are removed automatically.
+
+## Quality attributes
+
+- **Resumability:** interrupted runs continue from Git state.
+- **Reviewability:** every change arrives as a PR with rationale and provenance.
+- **Testability:** adapters are replaceable; engines run against mocks.
+- **Isolation:** one workspace per task; VulnScout workers never share a database.
+- **Portability:** no Git host specific features in the workflow logic.
+- **Security:** credentials come from the environment only; remote providers need HTTPS.
+
+## Constraints
+
+- One affected layer and recipe per vulnerability; recipe names unique across layers.
+- Requires an existing SBOM, Yocto build environment and Docker.
+- Product tests must provide the real verification.
+- Patch PRs merge in the order opened; assessment PRs are independent.

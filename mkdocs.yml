@@ -2,5 +2,23 @@ site_name: bb_remediate
 docs_dir: docs
 theme:
   name: material
+  features:
+    - navigation.sections
+    - content.code.copy
+markdown_extensions:
+  - admonition
+  - toc:
+      permalink: true
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
 nav:
   - Home: index.md
+  - Scope: scope.md
+  - Usage: usage.md
+  - Design: design.md
+  - Decisions: decisions.md
+  - Development: development.md
+  - Roadmap: roadmap.md
