@@ -29,11 +29,7 @@ def make_config(tmp_path: Path) -> WorkflowConfig:
         product_variant="release-2026-11",
         state_dir=tmp_path / "state",
         patcher_config=PatcherConfig(
-            upstream_layers={
-                "meta-product": UpstreamLayerPatcherConfig(
-                    fork_url="https://example.com/meta-product.git"
-                )
-            }
+            upstream_layers={"meta-product": UpstreamLayerPatcherConfig(writable=True)}
         ),
     )
 

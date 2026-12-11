@@ -79,7 +79,7 @@ A YAML file validated against `schema/workflow.schema.yaml`. See
 | `pullrequest_backend` | PR adapter | `github` |
 | `templates_dir` | Override PR/commit/prompt templates | bundled |
 | `patching.strategies` | Enabled strategies | all |
-| `patching.upstream_layers.<layer>` | Per-layer `enabled` override and `fork_url` | – |
+| `patching.upstream_layers.<layer>` | Per-layer `enabled` override and `writable` flag | – |
 
 !!! note
     Credentials are read from the environment variable named by
@@ -92,7 +92,8 @@ Initial selection is deterministic and honors the enabled list:
 - Known fix: `recipe_version_update_cherrypick` → `layer_revision_update` → `package_upgrade`
 - No known fix: `upstream_patch_backport` → `custom_patch`
 
-`recipe_version_update_cherrypick` needs a writable `fork_url` for the layer.
+`recipe_version_update_cherrypick` requires `writable: true` for a layer whose
+existing setup points to a writable destination.
 Reviewers can always change the fixed version (including adding one found manually) and strategy before approving.
 If an approved strategy fails, the next enabled strategy is proposed in a new assessment PR; it is not run until approved.
 Once revision options are exhausted, the order continues with upstream backport and then custom patch.

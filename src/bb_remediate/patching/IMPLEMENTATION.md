@@ -63,20 +63,20 @@ success based only on its own command completing.
 schema. If omitted, all schema-supported strategies are available; if set,
 only listed strategies are enabled. Select the initial strategy
 deterministically from the fixed-version information and priority order above,
-skipping disabled strategies and strategies whose required fork is missing.
+skipping disabled strategies and strategies whose required writable destination
+is missing.
 Record the selected strategy and rationale for review. The approved record,
 rather than the enabled-strategy list, determines which strategy the patcher
 may execute.
 
-The cherry-pick sub-strategy additionally requires downstream-fork
-configuration for the specific upstream layer being changed: a writable,
-durable fork remote. A product commonly uses several upstream layers, so any
-fork override must be keyed by the layer's identity. Do not duplicate values
+The cherry-pick sub-strategy additionally requires an explicit `writable: true`
+declaration for the layer, identifying its existing setup URL as a writable,
+durable downstream destination. A product commonly uses several upstream layers,
+so this setting must be keyed by the layer's identity. Do not duplicate values
 that can be reliably read from the product's existing layer setup, such as the
 layer's upstream URL, current revision, or the path to its setup declaration.
-The product setup remains authoritative for those values. If a fork URL is
-needed, it is new configuration and may be supplied as a per-layer override.
-If the fork is not configured for a layer or the strategy is disabled, mark
+The product setup remains authoritative for those values. If the writable flag
+is not set for a layer or the strategy is disabled, mark
 the approved strategy unavailable. Propose a replacement for human review
 rather than executing another enabled strategy. Do not silently cherry-pick
 only into the local workspace, since that would not provide a reproducible
@@ -93,18 +93,17 @@ patching:
   upstream_layers:
     meta-networking:
       enabled: [layer_revision_update]
-      fork_url: ssh://git.example.com/team/meta-networking.git
     meta-oe:
       enabled: [recipe_version_update_cherrypick]
-      fork_url: ssh://git.example.com/team/meta-openembedded.git
+      writable: true
 ```
 
 The example shows the supported YAML shape. A layer's optional `enabled` list
 overrides the global selection for that layer. The
 product setup already identifies each layer's upstream URL, selected revision,
 and where that layer is declared; do not repeat these in patching config.
-`fork_url` is shown because it identifies a new downstream destination, not
-information already owned by the product setup. In implementation, first
+`writable` records that the existing destination is writable, not its URL.
+In implementation, first
 resolve a recipe's layer from the prepared BitBake environment (for example,
 the output of `bitbake-layers show-layers`) and map that canonical layer
 identity to its existing setup entry. Update that entry through the project's
@@ -115,17 +114,18 @@ package and layer settings, plus a mapping of upstream-layer strategy
 overrides) over scattered booleans on `WorkflowConfig`. Parse nested JSON into
 those types in `load_config`, and validate cross-field requirements before
 creating workspaces. Define how unknown layer identities are handled; do not
-silently apply one layer's fork configuration to another.
+silently apply one layer's writability configuration to another.
 
 The global layer strategy settings are defaults for availability, not shared
 layer state. Allow per-layer overrides for enabling strategies and for
 strategy-specific inputs such as a candidate stable branch or revision policy.
-Fork destinations are layer-scoped; base revisions and setup entries should
-be discovered from the product setup and current workspace instead of copied
-into config. For example, `meta-networking` may allow stable revision updates
-but prohibit cherry-picks, while `meta-oe` allows cherry-picks against its own
-configured fork. A missing per-layer override should follow a documented
-default; it must not cause one layer's configuration to be reused for another.
+Writability declarations are layer-scoped; destinations, base revisions and
+setup entries should be discovered from the product setup and current workspace
+instead of copied into config. For example, `meta-networking` may allow stable
+revision updates but prohibit cherry-picks, while `meta-oe` allows cherry-picks
+against its own configured fork. A missing per-layer override should follow a
+documented default; it must not cause one layer's configuration to be reused for
+another.
 
 Avoid building a general-purpose parser for every possible layer setup format
 as part of the first implementation. Start with the setup mechanisms already
@@ -138,8 +138,8 @@ when a real product requires them.
 The initial assessment records the prioritized default strategy and rationale
 for each affected finding. Approval applies only to that strategy. If its
 non-mutating evaluation finds no viable candidate, record a clear reason, such
-as `recipe_version_update_cherrypick disabled` or `fork URL missing`, then
-propose the next enabled strategy for human review.
+as `recipe_version_update_cherrypick disabled` or `layer is not configured as
+writable`, then propose the next enabled strategy for human review.
 
 ## Evaluation before execution
 

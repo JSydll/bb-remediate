@@ -27,11 +27,7 @@ def make_config(tmp_path: Path, *, max_workers: int = 1) -> WorkflowConfig:
         state_dir=tmp_path / "state",
         max_workers=max_workers,
         patcher_config=PatcherConfig(
-            upstream_layers={
-                "meta-product": UpstreamLayerPatcherConfig(
-                    fork_url="https://example.com/meta-product.git"
-                )
-            }
+            upstream_layers={"meta-product": UpstreamLayerPatcherConfig(writable=True)}
         ),
     )
 
