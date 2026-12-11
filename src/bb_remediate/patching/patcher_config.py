@@ -1,7 +1,18 @@
 """Configuration and priority selection for remediation patchers."""
 
 from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
 from typing import Any
+
+
+class LayerSetupType(str, Enum):
+    """Supported ways to identify a product's layer setup."""
+
+    AUTO = "auto"
+    SUBMODULES = "submodules"
+    KAS = "kas"
+    BITBAKE_SETUP = "bitbake-setup"
 
 
 @dataclass(frozen=True)
@@ -13,11 +24,21 @@ class UpstreamLayerPatcherConfig:
 
 
 @dataclass(frozen=True)
+class LayerSetupConfig:
+    """Optional setup selection and paths relative to each product worktree."""
+
+    type: LayerSetupType = LayerSetupType.AUTO
+    path: Path | None = None
+    work_dir: Path | None = None
+
+
+@dataclass(frozen=True)
 class PatcherConfig:
     """Workflow-wide patcher availability and per-upstream-layer overrides."""
 
     strategies: frozenset[str] | None = None
     upstream_layers: dict[str, UpstreamLayerPatcherConfig] = field(default_factory=dict)
+    layer_setup: LayerSetupConfig = field(default_factory=LayerSetupConfig)
 
     def is_enabled(self, strategy: str, layer: str | None = None) -> bool:
         """Return whether a strategy is enabled globally and for ``layer``.
@@ -135,6 +156,25 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
         frozenset(configured_strategies) if configured_strategies is not None else None
     )
 
+    setup = value.get("layer_setup", {})
+    setup_type = LayerSetupType(setup.get("type", LayerSetupType.AUTO.value))
+    setup_path = setup.get("path")
+    if (
+        setup_type in {LayerSetupType.KAS, LayerSetupType.BITBAKE_SETUP}
+        and not setup_path
+    ):
+        raise ValueError(
+            f"{setup_type.value} layer setup requires a configuration path"
+        )
+    if setup_type in {LayerSetupType.AUTO, LayerSetupType.SUBMODULES} and setup_path:
+        raise ValueError(
+            f"{setup_type.value} layer setup does not use a configuration path"
+        )
+    layer_setup = LayerSetupConfig(
+        type=setup_type,
+        path=Path(setup_path) if setup_path else None,
+        work_dir=Path(setup["work_dir"]) if setup.get("work_dir") else None,
+    )
     upstream_layers = {}
     for layer, settings in value.get("upstream_layers", {}).items():
         configured_enabled = settings.get("enabled")
@@ -148,4 +188,5 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
     return PatcherConfig(
         strategies=strategy_settings,
         upstream_layers=upstream_layers,
+        layer_setup=layer_setup,
     )

@@ -27,6 +27,10 @@ agent_cli: codex
 pullrequest_backend: github
 
 patching:
+  layer_setup:
+    type: kas
+    path: kas.yml
+    work_dir: sources
   strategies: ['recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch']
   upstream_layers:
     meta-networking:
