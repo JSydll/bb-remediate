@@ -96,10 +96,11 @@ patching:
     work_dir: sources      # checkout root, relative to the product worktree
 ```
 
-The initial file adapters reject kas includes, overrides, and constrained or
-patched repositories, and bitbake-setup branch-constrained or multi-remote
-sources. Separate bitbake-setup source overrides are not discovered; select
-an authoritative configuration that contains the effective overrides.
+The initial file adapters support same-repository kas includes, but reject
+cross-repository includes, overrides, and constrained or patched repositories.
+They also reject bitbake-setup branch-constrained or multi-remote sources.
+Separate bitbake-setup source overrides are not discovered; select an
+authoritative configuration that contains the effective overrides.
 
 ## WORK IN PROGRESS
 

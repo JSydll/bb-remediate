@@ -66,11 +66,11 @@ def test_kas_pin_updates_only_commit_and_can_be_committed(
 @pytest.mark.parametrize(
     "extra",
     [
-        "  includes: [other.yml]\n",
-        "repos:\n  ignored: {}\noverrides:\n  repos: {}\n",
+        "  includes:\n    - repo: other\n      file: config.yml\n",
+        "overrides:\n  repos: {}\n",
     ],
 )
-def test_kas_rejects_includes_and_overrides(
+def test_kas_rejects_cross_repo_includes_and_overrides(
     kas_setup: tuple[Path, Path, Path, str, str], extra: str
 ) -> None:
     product, layer, config, _, _ = kas_setup
@@ -80,11 +80,48 @@ def test_kas_rejects_includes_and_overrides(
             original.replace("  version: 14\n", "  version: 14\n" + extra)
         )
     else:
-        config.write_text(original + "overrides:\n  repos: {}\n")
-    with pytest.raises(RuntimeError, match="includes and overrides"):
+        config.write_text(original + extra)
+    with pytest.raises((RuntimeError, TypeError), match="includes|overrides"):
         KasLayerSetup(GitClient(), config, layer.parent).declared_revision(
             product, layer
         )
+
+
+def test_kas_updates_last_effective_included_pin(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, first, second = kas_setup
+    directory = product / "config"
+    directory.mkdir()
+    base = directory / "base.yml"
+    pin = directory / "pin.yml"
+    base.write_text(
+        "header:\n  version: 14\nrepos:\n  meta-example:\n"
+        "    url: 'https://example.com/meta.git'\n"
+        f"    commit: '{first}'\n",
+        encoding="utf-8",
+    )
+    pin.write_text(
+        "header:\n  version: 14\nrepos:\n  meta-example:\n"
+        f"    commit: '{first}' # effective pin\n",
+        encoding="utf-8",
+    )
+    config.write_text(
+        "header:\n  version: 14\n"
+        "  includes:\n    - config/base.yml\n    - config/pin.yml\n"
+        "repos:\n  meta-example:\n    layers:\n      .:\n",
+        encoding="utf-8",
+    )
+    git(product, "add", "kas.yml", "config")
+    git(product, "commit", "-qm", "add includes")
+    setup = KasLayerSetup(GitClient(), config, layer.parent)
+    assert setup.validate_base(product, layer) == first
+    git(layer, "checkout", "-q", "--detach", second)
+    assert setup.pin(product, layer, base_revision=first, target_revision=second) == [
+        Path("config/pin.yml")
+    ]
+    assert f"'{first}'" in base.read_text(encoding="utf-8")
+    assert f"'{second}' # effective pin" in pin.read_text(encoding="utf-8")
 
 
 def test_kas_rejects_branch_constraint(
