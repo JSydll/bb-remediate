@@ -127,7 +127,6 @@ def _cherry_pick(
             recipe=recipe,
             upstream_commit=f"commit-{recipe}",
             target_version="1.0",
-            fork_url="https://user:secret@example.com/layer.git",
         ),
         covered_requirements=frozenset({(recipe, vulnerability_id)}),
         impact_rank=impact_rank,
@@ -178,9 +177,7 @@ def _patcher(*strategies: FakeStrategy) -> RevisionPatcher:
         strategies,
         PatcherConfig(
             upstream_layers={
-                "meta-networking": UpstreamLayerPatcherConfig(
-                    fork_url="https://example.com/layer.git"
-                )
+                "meta-networking": UpstreamLayerPatcherConfig(writable=True)
             }
         ),
     )
@@ -556,7 +553,6 @@ def test_plan_does_not_select_overlapping_candidate_coverage(tmp_path: Path) -> 
             recipe="libssh",
             upstream_commit="commit-libssh",
             target_version="1.0",
-            fork_url="https://example.com/layer.git",
         ),
         covered_requirements=frozenset(
             {
@@ -631,7 +627,7 @@ def test_execution_stops_after_first_failed_action(tmp_path: Path) -> None:
     assert result.outcomes[0]["success"] is False
 
 
-def test_candidate_persistence_redacts_fork_credentials(tmp_path: Path) -> None:
+def test_candidate_persistence_omits_remote_url(tmp_path: Path) -> None:
     candidate = _cherry_pick("curl", "CVE-2025-0001")
     strategy = FakeStrategy("recipe_version_update_cherrypick", (candidate,))
     workspace = _workspace(tmp_path)
@@ -640,8 +636,7 @@ def test_candidate_persistence_redacts_fork_credentials(tmp_path: Path) -> None:
     assert not patcher.patch(_task(), workspace)
 
     saved = (workspace.state_dir / "revision-plan.json").read_text(encoding="utf-8")
-    assert "secret" not in saved
-    assert "https://example.com/layer.git" in saved
+    assert "fork_url" not in saved
 
 
 def test_invalid_candidate_coverage_is_not_used_for_plan(tmp_path: Path) -> None:
@@ -750,7 +745,9 @@ def test_failed_revision_execution_proposes_next_strategy(tmp_path: Path) -> Non
     assert result.changes[0].strategy == "layer_revision_update"
 
 
-def test_cherry_pick_requires_a_layer_scoped_fork_url(tmp_path: Path) -> None:
+def test_cherry_pick_requires_a_layer_scoped_writable_destination(
+    tmp_path: Path,
+) -> None:
     candidate = _cherry_pick("curl", "CVE-2025-0001")
     strategy = FakeStrategy("recipe_version_update_cherrypick", (candidate,))
     patcher = RevisionPatcher((strategy,))
@@ -763,5 +760,5 @@ def test_cherry_pick_requires_a_layer_scoped_fork_url(tmp_path: Path) -> None:
         (workspace.state_dir / "revision-plan.json").read_text(encoding="utf-8")
     )
     assert saved["unavailable_strategies"]["recipe_version_update_cherrypick"] == [
-        "fork URL missing for layer meta-networking"
+        "layer meta-networking is not configured as writable"
     ]

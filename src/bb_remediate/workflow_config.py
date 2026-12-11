@@ -65,7 +65,8 @@ class WorkflowConfig:
         max_workers: Subprocess concurrency limit.
         agent_config: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
-        patcher_config: Strategy availability and per-layer fork configuration.
+        patcher_config: Strategy availability and per-layer writability
+            configuration.
 
     Paths are stored without loading or validation. ``build_sbom_path`` is
     absolute or relative to each task workspace's BitBake build directory.
