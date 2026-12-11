@@ -412,7 +412,7 @@ class WorkspaceManager:
         if self.git.current_branch(root) != branch or not self.git.is_clean(root):
             self.logger.error("Review branch %s is not clean and checked out", branch)
             return False
-        return self.git.push_new_branch(root, branch)
+        return self.git.push_branch(root, branch, only_if_absent=True)
 
     def discard_unpublished_work(
         self,

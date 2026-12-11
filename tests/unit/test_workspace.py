@@ -81,6 +81,7 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
 
     assert git.current_branch(repository) == "main"
     assert git.head_commit(repository) == run_git(repository, "rev-parse", "HEAD")
+    assert git.head_commit_at_ref(repository, "HEAD") == git.head_commit(repository)
     assert git.is_clean(repository)
     assert git.create_branch(repository, "feature/test", "main")
     assert git.current_branch(repository) == "feature/test"
@@ -176,7 +177,7 @@ def test_new_review_push_does_not_replace_racing_branch(
     (repository / "tracked.txt").write_text("our review\n")
     run_git(repository, "commit", "-am", "our review")
     run_git(repository, "push", "origin", "main:refs/heads/review")
-    assert not git.push_new_branch(repository, "review")
+    assert not git.push_branch(repository, "review", only_if_absent=True)
     assert run_git(repository, "ls-remote", "origin", "refs/heads/review").split()[
         0
     ] == (run_git(repository, "rev-parse", "main"))
@@ -419,6 +420,19 @@ def test_git_client_commits_only_selected_paths(repository: Path) -> None:
     assert git.commit_paths(repository, [record_path], "Add assessment record")
     assert git.is_clean(repository)
     assert run_git(repository, "log", "-1", "--format=%s") == ("Add assessment record")
+
+
+def test_git_client_is_clean_can_allow_selected_paths(repository: Path) -> None:
+    git = GitClient()
+    (repository / "tracked.txt").write_text("changed\n", encoding="utf-8")
+    (repository / "untracked.txt").write_text("new\n", encoding="utf-8")
+
+    assert git.is_clean(
+        repository,
+        allowed_paths=[Path("tracked.txt"), Path("untracked.txt")],
+    )
+    assert not git.is_clean(repository, allowed_paths=[Path("tracked.txt")])
+    assert not git.is_clean(repository)
 
 
 def test_git_client_reads_remediation_records_from_a_branch(repository: Path) -> None:

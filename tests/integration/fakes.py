@@ -174,12 +174,21 @@ class FakeGit:
         return True
 
     def push_branch(
-        self, workspace: Path, branch: str, *, expected_remote_head: str | None = None
+        self,
+        workspace: Path,
+        branch: str,
+        *,
+        expected_remote_head: str | None = None,
+        only_if_absent: bool = False,
     ) -> bool:
         """Publish an existing local branch to the fake ``origin``."""
         self._log("push_branch", branch)
         repo = self._repo(workspace)
-        if branch not in repo.branches or repo.dirty:
+        if (
+            branch not in repo.branches
+            or repo.dirty
+            or (only_if_absent and branch in repo.pushed)
+        ):
             return False
         repo.pushed.add(branch)
         return True
