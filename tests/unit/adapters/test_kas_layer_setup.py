@@ -1,0 +1,114 @@
+"""Tests for the kas setup adapter."""
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.kas_layer_setup import KasLayerSetup
+
+
+def git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@pytest.fixture
+def kas_setup(tmp_path: Path) -> tuple[Path, Path, Path, str, str]:
+    product = tmp_path / "product"
+    layer = tmp_path / "sources" / "meta-example"
+    product.mkdir()
+    layer.mkdir(parents=True)
+    for path in (product, layer):
+        git(path, "init", "-q")
+        git(path, "config", "user.email", "test@example.com")
+        git(path, "config", "user.name", "Test")
+    (layer / "recipe").write_text("first", encoding="utf-8")
+    git(layer, "add", "recipe")
+    git(layer, "commit", "-qm", "first")
+    first = git(layer, "rev-parse", "HEAD")
+    (layer / "recipe").write_text("second", encoding="utf-8")
+    git(layer, "commit", "-qam", "second")
+    second = git(layer, "rev-parse", "HEAD")
+    git(layer, "checkout", "-q", "--detach", first)
+    config = product / "kas.yml"
+    config.write_text(
+        "header:\n  version: 14\n"
+        "repos:\n  meta-example:\n"
+        "    url: 'https://example.com/meta.git' # retain comment\n"
+        f"    commit: '{first}'\n"
+        "    layers:\n      .:\n",
+        encoding="utf-8",
+    )
+    git(product, "add", "kas.yml")
+    git(product, "commit", "-qm", "add kas config")
+    return product, layer, config, first, second
+
+
+def test_kas_pin_updates_only_commit_and_can_be_committed(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, first, second = kas_setup
+    client = GitClient()
+    setup = KasLayerSetup(client, config, layer.parent)
+    assert setup.validate_base(product, layer) == first
+    git(layer, "checkout", "-q", "--detach", second)
+    assert setup.pin(product, layer, base_revision=first, target_revision=second) == [
+        Path("kas.yml")
+    ]
+    assert "# retain comment" in config.read_text(encoding="utf-8")
+    assert client.commit_paths(product, [Path("kas.yml")], "Update layer")
+    assert setup.validate_base(product, layer) == second
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "  includes: [other.yml]\n",
+        "repos:\n  ignored: {}\noverrides:\n  repos: {}\n",
+    ],
+)
+def test_kas_rejects_includes_and_overrides(
+    kas_setup: tuple[Path, Path, Path, str, str], extra: str
+) -> None:
+    product, layer, config, _, _ = kas_setup
+    original = config.read_text(encoding="utf-8")
+    if extra.startswith("  includes"):
+        config.write_text(
+            original.replace("  version: 14\n", "  version: 14\n" + extra)
+        )
+    else:
+        config.write_text(original + "overrides:\n  repos: {}\n")
+    with pytest.raises(RuntimeError, match="includes and overrides"):
+        KasLayerSetup(GitClient(), config, layer.parent).declared_revision(
+            product, layer
+        )
+
+
+def test_kas_rejects_branch_constraint(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, _, _ = kas_setup
+    text = config.read_text(encoding="utf-8").replace(
+        "    layers:\n", "    branch: stable\n    layers:\n"
+    )
+    config.write_text(text, encoding="utf-8")
+    with pytest.raises(RuntimeError, match="constrained"):
+        KasLayerSetup(GitClient(), config, layer.parent).declared_revision(
+            product, layer
+        )
+
+
+def test_kas_pin_rejects_unrelated_product_changes(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, first, second = kas_setup
+    setup = KasLayerSetup(GitClient(), config, layer.parent)
+    git(layer, "checkout", "-q", "--detach", second)
+    (product / "unrelated").write_text("change", encoding="utf-8")
+    before = config.read_text(encoding="utf-8")
+    with pytest.raises(RuntimeError, match="worktrees must be clean"):
+        setup.pin(product, layer, base_revision=first, target_revision=second)
+    assert config.read_text(encoding="utf-8") == before
