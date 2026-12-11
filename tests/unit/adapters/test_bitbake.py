@@ -138,3 +138,31 @@ def test_rejects_recipe_from_a_different_layer(
     with pytest.raises(RuntimeError, match="expected layer"):
         Bitbake().verify_recipe_versions(workspace, layer, {"curl": ["8.1"]})
     assert workspace.run.call_count == 1
+
+
+def test_rejects_recipe_version_different_from_reviewed_target(
+    recipe_workspace: tuple[Mock, Path],
+) -> None:
+    workspace, layer = recipe_workspace
+    workspace.run.return_value = _result(
+        f'PN="curl"\nPV="8.2"\nFILE="{layer}/recipes/curl.bb"\n'
+    )
+    with pytest.raises(RuntimeError, match="reviewed version"):
+        Bitbake().verify_recipe_versions(
+            workspace, layer, {"curl": ["8.1"]}, expected_versions={"curl": "8.3"}
+        )
+    workspace.run.assert_called_once_with(
+        ["bitbake", "-e", "curl"], capture_output=True
+    )
+
+
+def test_rejects_incomplete_reviewed_versions(
+    recipe_workspace: tuple[Mock, Path],
+) -> None:
+    workspace, layer = recipe_workspace
+
+    with pytest.raises(RuntimeError, match="cover every recipe"):
+        Bitbake().verify_recipe_versions(
+            workspace, layer, {"curl": ["8.1"]}, expected_versions={}
+        )
+    workspace.run.assert_not_called()

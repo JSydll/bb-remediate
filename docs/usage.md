@@ -138,6 +138,9 @@ Initial selection is deterministic and honors the enabled list:
 
 `recipe_version_update_cherrypick` requires `writable: true` for a layer whose
 existing setup points to a writable destination.
+Its approved package record must specify `cherry_pick_commit` (a full commit ID advertised as a branch or tag tip), `cherry_pick_target_version`, and the exact repository-relative `cherry_pick_paths` changed by that commit.
+Paths must be within the recipe's directory. The tool verifies the version and build before publishing the
+branch and updating the product pin.
 Reviewers can always change the fixed version (including adding one found manually) and strategy before approving.
 If an approved strategy fails, the next enabled strategy is proposed in a new assessment PR; it is not run until approved.
 Once revision options are exhausted, the order continues with upstream backport and then custom patch.
