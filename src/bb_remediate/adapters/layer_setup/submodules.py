@@ -31,6 +31,23 @@ class SubmoduleConfig(LayerSetup):
             raise RuntimeError(f"No unique submodule definition for {path}")
         return self.git.submodule_revision(product_root, path, staged=False)
 
+    def get_remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the URL declared in the superproject's ``.gitmodules``.
+
+        Args:
+            product_root: Root of the superproject worktree.
+            repo: Root of the submodule worktree.
+
+        Returns:
+            The unique declared submodule URL.
+
+        Raises:
+            RuntimeError: If the submodule declaration is missing or ambiguous.
+        """
+        return self.git.get_submodule_url(
+            product_root, self._relative_path(product_root, repo)
+        )
+
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Check that the clean checkout matches the committed gitlink.
 

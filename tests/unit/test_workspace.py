@@ -93,6 +93,21 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
     assert git.current_branch(repository) == "feature/test"
 
 
+def test_head_commit_at_ref_accepts_references_and_rejects_invalid_values(
+    repository: Path,
+) -> None:
+    git = GitClient()
+    commit = git.head_commit(repository)
+    run_git(repository, "tag", "release")
+
+    assert git.head_commit_at_ref(repository, "main") == commit
+    assert git.head_commit_at_ref(repository, "release") == commit
+    assert git.head_commit_at_ref(repository, commit) == commit
+    for invalid in ("missing", "--all"):
+        with pytest.raises(RuntimeError, match="Unable to resolve"):
+            git.head_commit_at_ref(repository, invalid)
+
+
 def test_discard_changes_refuses_nested_repository(repository: Path) -> None:
     nested = repository / "nested"
     nested.mkdir()
