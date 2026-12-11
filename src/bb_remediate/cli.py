@@ -48,9 +48,11 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         VulnScoutAgent(config),
         config,
     )
-    recipe_version_update_cherrypick = RecipeCherryPickStrategy()
     layer_resolver = LayerSetupResolver(
         git, BitbakeLayers(), config.patcher_config.layer_setup
+    )
+    recipe_version_update_cherrypick = RecipeCherryPickStrategy(
+        git, layer_resolver, bitbake, config.patcher_config
     )
     layer_revision_update = LayerRevisionUpdateStrategy(git, layer_resolver, bitbake)
     package_upgrade = PackageUpgradeStrategy(

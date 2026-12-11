@@ -28,38 +28,9 @@ def git(path: Path, *args: str) -> str:
 
 @pytest.fixture
 def revision_case(
-    tmp_path: Path,
+    revision_repositories: tuple[Workspace, Path, str, str],
 ) -> tuple[Workspace, Path, LayerRemediationTask, LayerRevisionUpdateStrategy, Mock]:
-    source = tmp_path / "source"
-    product = tmp_path / "product"
-    source.mkdir()
-    product.mkdir()
-    for path in (source, product):
-        git(path, "init", "-q")
-        git(path, "config", "user.email", "test@example.com")
-        git(path, "config", "user.name", "Test")
-    (source / "curl.bb").write_text("old", encoding="utf-8")
-    git(source, "add", "curl.bb")
-    git(source, "commit", "-qm", "old")
-    first = git(source, "rev-parse", "HEAD")
-    (source / "curl.bb").write_text("fixed", encoding="utf-8")
-    git(source, "commit", "-qam", "fixed")
-    target = git(source, "rev-parse", "HEAD")
-    git(
-        product,
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        "-q",
-        str(source),
-        "layers/meta",
-    )
-    layer = product / "layers/meta"
-    git(layer, "checkout", "-q", "--detach", first)
-    git(product, "add", ".gitmodules", "layers/meta")
-    git(product, "commit", "-qm", "add layer")
-    workspace = Workspace(product, product, product / ".state", {})
+    workspace, layer, first, target = revision_repositories
     record = LayerRemediationRecord(
         layer="meta-example",
         current_revision=first,

@@ -8,6 +8,7 @@ import pytest
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
+from bb_remediate.patching.patcher_config import PatcherConfig
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateAction,
     LayerRevisionUpdateStrategy,
@@ -33,7 +34,6 @@ def _workspace(tmp_path: Path) -> Workspace:
 @pytest.mark.parametrize(
     ("strategy", "name"),
     [
-        (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
         (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
     ],
 )
@@ -64,15 +64,6 @@ def test_package_upgrade_requires_configured_sbom_artifact_path(
 @pytest.mark.parametrize(
     ("strategy", "name", "action"),
     [
-        (
-            RecipeCherryPickStrategy(),
-            "recipe_version_update_cherrypick",
-            RecipeCherryPickAction(
-                recipe="curl",
-                upstream_commit="commit",
-                target_version="8.1",
-            ),
-        ),
         (
             PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")),
             "package_upgrade",
@@ -106,7 +97,15 @@ def test_unimplemented_strategy_fails_closed_on_owned_candidate(
 @pytest.mark.parametrize(
     ("strategy", "name"),
     [
-        (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
+        (
+            RecipeCherryPickStrategy(
+                Mock(spec=GitClient),
+                Mock(spec=LayerSetupResolver),
+                Mock(spec=Bitbake),
+                PatcherConfig(),
+            ),
+            "recipe_version_update_cherrypick",
+        ),
         (
             LayerRevisionUpdateStrategy(
                 Mock(spec=GitClient), Mock(spec=LayerSetupResolver), Mock(spec=Bitbake)
