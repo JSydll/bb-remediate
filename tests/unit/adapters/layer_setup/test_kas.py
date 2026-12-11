@@ -63,6 +63,31 @@ def test_kas_pin_updates_only_commit_and_can_be_committed(
     assert setup.validate_base(product, layer) == second
 
 
+def test_kas_synchronizes_to_declared_revision(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, first, second = kas_setup
+    git(layer, "checkout", "-q", "--detach", second)
+
+    KasConfig(GitClient(), config, layer.parent).synchronize(product, layer)
+
+    assert git(layer, "rev-parse", "HEAD") == first
+
+
+def test_kas_synchronize_rejects_dirty_layer(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, _, second = kas_setup
+    git(layer, "checkout", "-q", "--detach", second)
+    (layer / "recipe").write_text("local edits", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="uncommitted changes"):
+        KasConfig(GitClient(), config, layer.parent).synchronize(product, layer)
+
+    assert git(layer, "rev-parse", "HEAD") == second
+    assert (layer / "recipe").read_text(encoding="utf-8") == "local edits"
+
+
 @pytest.mark.parametrize(
     "extra",
     [

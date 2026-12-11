@@ -26,7 +26,7 @@ class BitbakeSetupConfig(LayerSetup):
     """
 
     def __init__(self, git: GitClient, config_path: Path, layer_dir: Path) -> None:
-        self.git = git
+        super().__init__(git)
         self.config_path = config_path.resolve()
         self.layer_dir = layer_dir.resolve()
 

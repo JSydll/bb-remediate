@@ -7,9 +7,9 @@ from unittest.mock import Mock
 import pytest
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import (
+from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
-    LayerSetupResolver,
+    LayerSetupManager,
 )
 from bb_remediate.adapters.layer_setup.submodules import SubmoduleConfig
 from bb_remediate.patching.layer_fork import LayerForkManager
@@ -137,7 +137,7 @@ def test_submodule_requires_gitmodules_definition(
 
 def _fork_manager(product: Path, repo: Path) -> tuple[LayerForkManager, Workspace]:
     git_client = GitClient()
-    resolver = Mock(spec=LayerSetupResolver)
+    resolver = Mock(spec=LayerSetupManager)
     resolver.resolve.return_value = LayerRepository(
         repo, repo, SubmoduleConfig(git_client)
     )

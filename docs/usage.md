@@ -125,6 +125,13 @@ workspace and the full target commit must be an advertised remote branch or
 tag tip. The tool verifies recipe ownership, fixed versions and builds before
 committing the updated product pin.
 
+When layer tasks are present, every active external layer must have a unique
+supported setup and a full commit pin. Each workspace needs isolated layer
+checkouts and a working BitBake environment. Clean checkouts are synchronized
+after relevant branch changes, rebases and staging merges; missing commits must
+be available locally or advertised by the declared origin. Unsupported setups
+or unsafe worktrees stop the workflow.
+
 ### Strategies
 
 `patching.strategies` controls global strategy availability. A layer's

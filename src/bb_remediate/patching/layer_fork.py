@@ -5,9 +5,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import (
+from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
-    LayerSetupResolver,
+    LayerSetupManager,
 )
 from bb_remediate.patching.patcher_config import PatcherConfig
 from bb_remediate.workspace import Workspace
@@ -166,7 +166,7 @@ class LayerForkManager:
     """Prepare downstream layer branches for reproducible publication."""
 
     def __init__(
-        self, git: GitClient, resolver: LayerSetupResolver, config: PatcherConfig
+        self, git: GitClient, resolver: LayerSetupManager, config: PatcherConfig
     ) -> None:
         self.git = git
         self.resolver = resolver

@@ -18,6 +18,7 @@ from bb_remediate import (
     PATCH_LAYER_BRANCH_PREFIX,
 )
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.tasks import (
     LayerRemediationTask,
     PackageRemediationTask,
@@ -35,12 +36,18 @@ class WorkspaceManager:
     workspaces are assigned consistently to package tasks.
     """
 
-    def __init__(self, git: GitClient, config: WorkflowConfig) -> None:
+    def __init__(
+        self,
+        git: GitClient,
+        config: WorkflowConfig,
+        layer_manager: LayerSetupManager | None = None,
+    ) -> None:
         """Initialize the manager and prepare all configured workspaces.
 
         Args:
             git: Git operations interface used to manage branches and commits.
             config: Workflow configuration containing workspace and branch settings.
+            layer_manager: Optional layer setup manager for layer patching.
 
         Raises:
             ValueError: If no workspace root is configured.
@@ -62,6 +69,8 @@ class WorkspaceManager:
             raise ValueError("Workspaces must not share a build directory")
         self.git = git
         self.config = config
+        self.layer_manager = layer_manager
+        self._sync_layers = False
         self._workspaces: dict[Path, Workspace] = {}
         for root in config.workspace_roots:
             resolved_root = root.resolve()
@@ -77,6 +86,20 @@ class WorkspaceManager:
             )
         self.integration_workspace = config.workspace_roots[0].resolve()
         self.integration_context = self._workspaces[self.integration_workspace]
+
+    def enable_layer_synchronization(self) -> None:
+        """Synchronize all configured workspaces before processing layer tasks."""
+        if self.layer_manager is None:
+            raise RuntimeError("Layer checkout synchronization is not configured")
+        for workspace in self._workspaces.values():
+            self.layer_manager.synchronize_all(workspace)
+        self._sync_layers = True
+
+    def _synchronize_layers(self, root: Path) -> None:
+        if self._sync_layers:
+            if self.layer_manager is None or root.resolve() not in self._workspaces:
+                raise RuntimeError(f"No layer synchronizer for workspace {root}")
+            self.layer_manager.synchronize_all(self._workspaces[root.resolve()])
 
     def get_workspace(
         self,
@@ -270,6 +293,7 @@ class WorkspaceManager:
             )
         if not succeeded:
             raise RuntimeError(f"Unable to prepare feature branch {branch}")
+        self._synchronize_layers(workspace)
         return remote_exists
 
     def rebase_patch_branch(
@@ -300,6 +324,7 @@ class WorkspaceManager:
             return False
         if not self.git.rebase_branch(root, f"origin/{self.config.main_branch}"):
             return False
+        self._synchronize_layers(root)
         return self.git.push_branch(root, branch, expected_remote_head=expected)
 
     def create_patch_branch(
@@ -633,6 +658,7 @@ class WorkspaceManager:
 
         if not self.git.checkout_branch(target, self.config.staging_branch):
             return False
+        self._synchronize_layers(target)
         if not self.git.fetch_ref(target, branch):
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
@@ -641,7 +667,10 @@ class WorkspaceManager:
             return False
         if self.git.is_merged(target, feature_head, self.config.staging_branch):
             return True
-        return self.git.merge_branch(target, feature_head)
+        succeeded = self.git.merge_branch(target, feature_head)
+        if succeeded:
+            self._synchronize_layers(target)
+        return succeeded
 
     @staticmethod
     def _task_branch(prefix: str, identifier: str) -> str:
