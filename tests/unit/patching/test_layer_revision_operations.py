@@ -10,10 +10,24 @@ from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.bitbake_recipes import BitbakeRecipes
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup_resolver import LayerSetupResolver
-from bb_remediate.assessment.remediation_records import LayerRemediationRecord
+from bb_remediate.assessment.remediation_records import (
+    LayerRemediationRecord,
+    RemediationRecord,
+)
 from bb_remediate.patching.layer_revision_operations import LayerRevisionOperations
-from bb_remediate.patching.patcher_config import LayerSetupConfig
-from bb_remediate.tasks import LayerPackageVersion, LayerRemediationTask
+from bb_remediate.patching.patcher_config import (
+    LayerSetupConfig,
+    PatcherConfig,
+    UpstreamLayerPatcherConfig,
+)
+from bb_remediate.patching.recipe_cherry_pick_operations import (
+    RecipeCherryPickOperations,
+)
+from bb_remediate.tasks import (
+    LayerPackageVersion,
+    LayerRemediationTask,
+    PackageRemediationTask,
+)
 from bb_remediate.workspace import Workspace
 
 
@@ -142,3 +156,102 @@ def test_unadvertised_reviewed_revision_is_unavailable(
     evaluation = operations.evaluate(task, workspace)
     assert not evaluation.candidates
     assert "not an advertised" in evaluation.unavailable_reasons[0]
+
+
+def _cherry_pick_case(
+    workspace: Workspace,
+    layer: Path,
+    task: LayerRemediationTask,
+    recipes: Mock,
+) -> tuple[RecipeCherryPickOperations, RemediationRecord]:
+    git(layer, "config", "user.email", "test@example.com")
+    git(layer, "config", "user.name", "Test")
+    record = RemediationRecord(
+        vulnerability_id="CVE-1",
+        recipe="curl",
+        layer=task.name,
+        current_version="1.0",
+        first_fixed_version="2.0",
+        summary="Fix",
+        affected_sources=[],
+        recommendation_rationale="Reviewed",
+        threat_model_context="",
+        strategy="recipe_version_update_cherrypick",
+        severity="HIGH",
+        upstream_commit=task.remediation_record.recommended_revision,
+        cherry_pick_paths=["curl.bb"],
+        cherry_pick_target_version="2.0",
+    )
+    task.packages[0].strategies["CVE-1"] = record.strategy
+    task.package_tasks = [
+        PackageRemediationTask("curl", task.name, "1.0", {"CVE-1": record})
+    ]
+    task.feature_branch = "bb-remediate/product-fix"
+    client = GitClient()
+    layers = Mock(spec=BitbakeLayers)
+    layers.show_layers.return_value = [LayerInfo(task.name, layer, 5)]
+    resolver = LayerSetupResolver(client, layers, LayerSetupConfig())
+    config = PatcherConfig(
+        upstream_layers={task.name: UpstreamLayerPatcherConfig(fork=True)}
+    )
+    recipes.recipe_metadata.return_value = (layer / "curl.bb", "1.0")
+    return RecipeCherryPickOperations(client, resolver, recipes, config), record
+
+
+def test_reviewed_recipe_commit_is_published_and_pinned(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, _, recipes = revision_case
+    operations, _ = _cherry_pick_case(workspace, layer, task, recipes)
+    candidate = operations.evaluate(task, workspace).candidates[0]
+    outcome = operations.execute(candidate, task, workspace)
+    assert outcome.succeeded, outcome.reason
+    revision = git(layer, "rev-parse", "HEAD")
+    assert (
+        GitClient().submodule_revision(
+            workspace.root, Path("layers/meta"), staged=False
+        )
+        == revision
+    )
+    assert git(workspace.root, "status", "--porcelain") == ""
+    recipes.verify.assert_called_once_with(
+        workspace,
+        layer,
+        {"curl": ["2.0"]},
+        expected_versions={"curl": "2.0"},
+    )
+    assert revision in git(workspace.root.parent / "source", "show-ref")
+
+
+def test_recipe_commit_requires_reviewed_exact_paths(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, _, recipes = revision_case
+    operations, record = _cherry_pick_case(workspace, layer, task, recipes)
+    record.cherry_pick_paths = ["other.bb"]
+    evaluation = operations.evaluate(task, workspace)
+    assert not evaluation.candidates
+    assert "do not match" in evaluation.unavailable_reasons[0]
+
+
+def test_failed_recipe_build_never_publishes_or_pins(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, _, recipes = revision_case
+    operations, _ = _cherry_pick_case(workspace, layer, task, recipes)
+    candidate = operations.evaluate(task, workspace).candidates[0]
+    before = git(workspace.root, "rev-parse", "HEAD")
+    recipes.verify.side_effect = RuntimeError("build failed")
+    outcome = operations.execute(candidate, task, workspace)
+    assert not outcome.succeeded
+    assert "build failed" in outcome.reason
+    assert git(workspace.root, "rev-parse", "HEAD") == before
+    assert "refs/heads/bb-remediate/" not in git(
+        workspace.root.parent / "source", "show-ref"
+    )

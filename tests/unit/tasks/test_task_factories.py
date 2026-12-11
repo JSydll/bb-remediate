@@ -224,6 +224,19 @@ def test_package_record_schema_rejects_non_mapping_root() -> None:
         )
 
 
+def test_package_record_loads_reviewed_cherry_pick_details() -> None:
+    payload = package_record("CVE-2025-0001", status="affected")
+    payload.update(
+        upstream_commit="a" * 40,
+        cherry_pick_target_version="1.3",
+        cherry_pick_paths=["recipes-demo/demo/demo_1.3.bb"],
+    )
+    record = package_record_from_payload(payload, Path("record.yaml"))
+    assert record.upstream_commit == "a" * 40
+    assert record.cherry_pick_target_version == "1.3"
+    assert record.cherry_pick_paths == ["recipes-demo/demo/demo_1.3.bb"]
+
+
 def test_json_remediation_record_extension_is_rejected() -> None:
     with pytest.raises(ValueError, match="expected .yaml or .yml"):
         load_record_contents(

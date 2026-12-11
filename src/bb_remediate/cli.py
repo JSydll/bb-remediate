@@ -25,6 +25,9 @@ from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.layer_revision_operations import LayerRevisionOperations
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchSchedulerFactory
+from bb_remediate.patching.recipe_cherry_pick_operations import (
+    RecipeCherryPickOperations,
+)
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateStrategy,
@@ -50,12 +53,15 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         VulnScoutAgent(config),
         config,
     )
-    recipe_version_update_cherrypick = RecipeCherryPickStrategy()
     layer_resolver = LayerSetupResolver(
         git, BitbakeLayers(), config.patcher_config.layer_setup
     )
+    recipes = BitbakeRecipes()
+    recipe_version_update_cherrypick = RecipeCherryPickStrategy(
+        RecipeCherryPickOperations(git, layer_resolver, recipes, config.patcher_config)
+    )
     layer_revision_update = LayerRevisionUpdateStrategy(
-        LayerRevisionOperations(git, layer_resolver, BitbakeRecipes())
+        LayerRevisionOperations(git, layer_resolver, recipes)
     )
     package_upgrade = PackageUpgradeStrategy(
         build_sbom_path=config.build_sbom_path,

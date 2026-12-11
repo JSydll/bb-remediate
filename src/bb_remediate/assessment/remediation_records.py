@@ -51,6 +51,9 @@ class RemediationRecord:
         severity: Assessed severity.
         assessment_status: Marker for unmerged but processed records.
         source_path: Optional record source path.
+        upstream_commit: Reviewed upstream recipe commit, if known.
+        cherry_pick_paths: Reviewed repository-relative paths changed by it.
+        cherry_pick_target_version: Expected recipe version after the commit.
 
     The record captures an assessment's recommendation and the context needed
     for later human review and patch execution.
@@ -69,6 +72,9 @@ class RemediationRecord:
     severity: str
     source_path: Path | None = None
     assessment_status: str | None = None
+    upstream_commit: str | None = None
+    cherry_pick_paths: list[str] | None = None
+    cherry_pick_target_version: str | None = None
 
 
 @dataclass

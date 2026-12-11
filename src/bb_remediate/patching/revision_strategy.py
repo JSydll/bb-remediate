@@ -16,11 +16,13 @@ class RecipeCherryPickAction:
         recipe: Recipe updated by the commit.
         upstream_commit: Existing upstream commit to cherry-pick.
         target_version: Recipe version provided by the commit.
+        allowed_paths: Reviewed repository-relative paths changed by the commit.
     """
 
     recipe: str
     upstream_commit: str
     target_version: str
+    allowed_paths: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

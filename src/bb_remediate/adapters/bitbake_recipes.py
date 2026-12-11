@@ -16,6 +16,8 @@ class BitbakeRecipes:
         workspace: Workspace,
         layer_path: Path,
         requirements: dict[str, list[str]],
+        *,
+        expected_versions: dict[str, str] | None = None,
     ) -> tuple[str, ...]:
         """Check recipe ownership and fixed versions, then build each recipe.
 
@@ -23,6 +25,7 @@ class BitbakeRecipes:
             workspace: Prepared BitBake workspace.
             layer_path: Expected BitBake layer directory.
             requirements: Recipe names mapped to their minimum fixed versions.
+            expected_versions: Optional reviewed exact versions per recipe.
 
         Returns:
             Version and build evidence.
@@ -38,27 +41,18 @@ class BitbakeRecipes:
             for versions in requirements.values()
         ):
             raise RuntimeError("Every recipe must have fixed-version requirements")
+        if expected_versions is not None and set(expected_versions) != set(
+            requirements
+        ):
+            raise RuntimeError("Reviewed versions must cover every recipe")
         lib_dir = Path(executable).resolve().parent.parent / "lib"
         evidence = []
         for recipe, minimums in sorted(requirements.items()):
-            result = workspace.run(["bitbake", "-e", recipe], capture_output=True)
-            if result.returncode or not isinstance(result.stdout, str):
-                raise RuntimeError(f"Unable to inspect BitBake metadata for {recipe}")
-            metadata = _metadata(result.stdout)
-            if metadata.get("PN") != recipe:
+            _, version = self.recipe_metadata(workspace, layer_path, recipe)
+            if expected_versions is not None and version != expected_versions[recipe]:
                 raise RuntimeError(
-                    f"BitBake resolved an unexpected recipe for {recipe}"
+                    f"Recipe {recipe} does not match the reviewed version"
                 )
-            source = metadata.get("FILE")
-            if not source or not Path(source).resolve().is_relative_to(
-                layer_path.resolve()
-            ):
-                raise RuntimeError(
-                    f"Recipe {recipe} is not provided by the expected layer"
-                )
-            version = metadata.get("PV")
-            if not version:
-                raise RuntimeError(f"BitBake did not provide a version for {recipe}")
             for minimum in minimums:
                 self._verify_version(workspace, lib_dir, recipe, version, minimum)
             result = workspace.run(["bitbake", recipe], capture_output=True)
@@ -66,6 +60,38 @@ class BitbakeRecipes:
                 raise RuntimeError(f"BitBake build failed for {recipe}")
             evidence.append(f"{recipe}: {version}; build passed")
         return tuple(evidence)
+
+    def recipe_metadata(
+        self, workspace: Workspace, layer_path: Path, recipe: str
+    ) -> tuple[Path, str]:
+        """Resolve a recipe's source file and version within the expected layer.
+
+        Args:
+            workspace: Prepared BitBake workspace.
+            layer_path: Expected BitBake layer directory.
+            recipe: BitBake recipe name.
+
+        Returns:
+            Resolved recipe file and version.
+
+        Raises:
+            RuntimeError: If BitBake metadata is missing, ambiguous or mismatched.
+        """
+        result = workspace.run(["bitbake", "-e", recipe], capture_output=True)
+        if result.returncode or not isinstance(result.stdout, str):
+            raise RuntimeError(f"Unable to inspect BitBake metadata for {recipe}")
+        metadata = _metadata(result.stdout)
+        if metadata.get("PN") != recipe:
+            raise RuntimeError(f"BitBake resolved an unexpected recipe for {recipe}")
+        source = metadata.get("FILE")
+        if not source or not Path(source).resolve().is_relative_to(
+            layer_path.resolve()
+        ):
+            raise RuntimeError(f"Recipe {recipe} is not provided by the expected layer")
+        version = metadata.get("PV")
+        if not version:
+            raise RuntimeError(f"BitBake did not provide a version for {recipe}")
+        return Path(source).resolve(), version
 
     @staticmethod
     def _verify_version(

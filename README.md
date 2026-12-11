@@ -83,8 +83,20 @@ For recipe cherry-picks, set `fork: true` under the affected layer in
 downstream fork. The previous `fork_url` setting is no longer accepted.
 Reviewed layer revision updates require a full commit ID advertised as a remote
 branch or tag tip; the tool checks recipe versions and builds before committing
-the product pin. Automatic recipe cherry-pick candidate discovery is not yet
-implemented.
+the product pin. Recipe cherry-picks require the same remote availability and
+the following reviewed fields in the affected package remediation record:
+
+```yaml
+upstream_commit: <full-commit-id>
+cherry_pick_target_version: "1.2.3"
+cherry_pick_paths:
+  - recipes-example/example/example_1.2.3.bb
+```
+
+List every changed file, relative to the layer repository. The files must be
+within the current recipe's directory. The tool checks the exact file list,
+resulting version and build before publishing the fork branch and updating the
+product pin; it does not discover upstream commits automatically.
 
 The layer setup resolver recognizes submodules, `kas*.yml` / `kas*.yaml` in
 the product worktree root, and
@@ -104,11 +116,9 @@ cross-repository includes, overrides, and constrained or patched repositories.
 They also reject bitbake-setup branch-constrained or multi-remote sources.
 Separate bitbake-setup source overrides are not discovered; select an
 authoritative configuration that contains the effective overrides.
-The `LayerForkManager` building block commits or cherry-picks scoped layer
-changes, publishes a new branch to the declared fork, and then updates the
-product pin. Recipe cherry-pick discovery and validation are still required
-before the workflow can use it. Mutating operations require layer repositories
-to be inside the task workspace.
+Mutating operations require layer repositories to be inside the task
+workspace. Configuration files must be tracked by the product repository;
+generated bitbake-setup fixed-revision snapshots are not modified.
 
 ## WORK IN PROGRESS
 
