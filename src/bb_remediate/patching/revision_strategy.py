@@ -97,44 +97,6 @@ class StrategyOutcome:
     evidence: tuple[str, ...] = ()
 
 
-class RevisionStrategyOperations(Protocol):
-    """Injectable strategy-specific discovery and execution operations."""
-
-    def evaluate(
-        self,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyEvaluation:
-        """Discover candidates without mutating the workspace.
-
-        Args:
-            task: Layer remediation task to evaluate.
-            workspace: Prepared workspace used for candidate discovery.
-
-        Returns:
-            Evaluation containing candidates or availability reasons.
-        """
-        ...
-
-    def execute(
-        self,
-        candidate: RevisionCandidate,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyOutcome:
-        """Execute and validate one candidate.
-
-        Args:
-            candidate: Candidate selected for execution.
-            task: Layer remediation task associated with the candidate.
-            workspace: Prepared workspace in which to execute the candidate.
-
-        Returns:
-            Outcome describing execution and validation success.
-        """
-        ...
-
-
 class RevisionStrategy(Protocol):
     """Define the common evaluation and execution interface."""
 
@@ -178,76 +140,12 @@ class RevisionStrategy(Protocol):
         ...
 
 
-class _DelegatingStrategy:
-    """Validate strategy-specific discovery and execution collaborators."""
+class RecipeCherryPickStrategy:
+    """Use an upstream recipe version-bump commit through a configured layer fork.
 
-    name: str
-
-    def __init__(
-        self,
-        operations: RevisionStrategyOperations | None = None,
-    ) -> None:
-        self.operations = operations
-
-    def evaluate(
-        self,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyEvaluation:
-        """Evaluate the strategy using the configured operations.
-
-        Args:
-            task: Layer remediation task to evaluate.
-            workspace: Workspace in which to perform discovery.
-
-        Returns:
-            Strategy evaluation describing available revisions or reasons for
-            being unavailable.
-        """
-        if self.operations is None:
-            return self._unconfigured_evaluation()
-        evaluation = self.operations.evaluate(task, workspace)
-        return evaluation
-
-    def _unconfigured_evaluation(self) -> StrategyEvaluation:
-        return StrategyEvaluation(
-            unavailable_reasons=(f"{self.name} has no strategy operations configured",)
-        )
-
-    def execute(
-        self,
-        candidate: RevisionCandidate,
-        task: LayerRemediationTask,
-        workspace: Workspace,
-    ) -> StrategyOutcome:
-        """Execute a candidate revision using the configured operations.
-
-        Args:
-            candidate: Revision candidate to execute.
-            task: Layer remediation task associated with the candidate.
-            workspace: Workspace in which to apply and validate the revision.
-
-        Returns:
-            Outcome indicating whether execution and validation succeeded.
-        """
-        if self.operations is None:
-            return self._failed_outcome(
-                f"{self.name} has no strategy operations configured"
-            )
-        if not self._candidate_belongs(candidate):
-            return self._failed_outcome(f"Candidate does not belong to {self.name}")
-        return self.operations.execute(candidate, task, workspace)
-
-    def _candidate_belongs(self, candidate: RevisionCandidate) -> bool:
-        return candidate.strategy == self.name
-
-    @staticmethod
-    def _failed_outcome(reason: str) -> StrategyOutcome:
-        return StrategyOutcome(succeeded=False, reason=reason)
-
-
-class RecipeCherryPickStrategy(_DelegatingStrategy):
-    """Find and apply upstream recipe commits through a configured layer fork."""
+    The resulting fork revision is published and pinned in the product's layer
+    setup so the change is reproducible.
+    """
 
     @property
     def name(self) -> Literal["recipe_version_update_cherrypick"]:
@@ -259,16 +157,20 @@ class RecipeCherryPickStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Find unambiguous upstream recipe commits without changing the task.
+        """Find suitable upstream recipe commits for the task's requirements.
 
         Args:
             task: Requirements for exactly one upstream layer.
-            workspace: Prepared workspace to inspect.
+            workspace: Prepared workspace whose checked-out layer revision is
+                the base for candidate changes.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            Candidates with supporting evidence, or explicit reasons why
+            required commits or fork prerequisites are unavailable.
         """
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+        )
 
     def execute(
         self,
@@ -276,21 +178,31 @@ class RecipeCherryPickStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Publish the selected change and validate its reproducible layer pin.
+        """Publish the cherry-pick to the configured fork and pin its revision.
 
         Args:
             candidate: Recipe commit candidate selected by the planner.
             task: Requirements for the candidate's upstream layer.
-            workspace: Prepared workspace for the selected action.
+            workspace: Prepared workspace whose layer setup will be updated.
 
         Returns:
-            Structured result of publishing and validating the pinned change.
+            The execution result, including evidence that the pinned fork
+            revision provides the required recipe version and the affected
+            package builds successfully.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )
 
 
-class LayerRevisionUpdateStrategy(_DelegatingStrategy):
-    """Find and apply an acceptable stable revision for the task's layer."""
+class LayerRevisionUpdateStrategy:
+    """Select and apply an acceptable stable revision for an upstream layer."""
 
     @property
     def name(self) -> Literal["layer_revision_update"]:
@@ -302,16 +214,20 @@ class LayerRevisionUpdateStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Assess stable layer revisions and their product-wide impact.
+        """Assess stable revisions and their impact on the product.
 
         Args:
             task: Requirements for exactly one upstream layer.
-            workspace: Prepared workspace to inspect.
+            workspace: Prepared workspace used to inspect the current layer
+                revision and product setup.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            Candidates identifying stable revisions that satisfy requirements,
+            with impact assessments and reasons for unavailable options.
         """
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+        )
 
     def execute(
         self,
@@ -319,32 +235,48 @@ class LayerRevisionUpdateStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Apply and validate the selected layer revision.
+        """Apply the selected stable revision and validate its effects.
 
         Args:
             candidate: Revision candidate selected by the planner.
             task: Requirements for the candidate's upstream layer.
-            workspace: Prepared workspace for the selected action.
+            workspace: Prepared workspace whose layer revision declaration
+                will be updated.
 
         Returns:
-            Structured result of applying and validating the layer revision.
+            The execution result, including validation of revision references,
+            required recipe versions, and affected package builds.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )
 
 
-class PackageUpgradeStrategy(_DelegatingStrategy):
-    """Find and create product-owned recipe upgrades as a last resort.
+class PackageUpgradeStrategy:
+    """Create and validate product-owned upgrades for uncovered requirements.
 
-    An implementation may use ``devtool`` to produce and validate the upgrade.
+    Use this strategy only when suitable upstream commits or acceptable layer
+    revisions cannot provide the required versions. Preserve required recipe
+    metadata, declare the fixes, and verify them in the build SBOM.
     """
 
     def __init__(
         self,
-        operations: RevisionStrategyOperations | None = None,
         *,
         build_sbom_path: Path | None = None,
     ) -> None:
-        super().__init__(operations)
+        """Configure the SBOM used to verify package-upgrade results.
+
+        Args:
+            build_sbom_path: Path to the build SBOM used to confirm that
+                addressed vulnerabilities are reported as patched.
+        """
         self.build_sbom_path = build_sbom_path
 
     @property
@@ -357,18 +289,22 @@ class PackageUpgradeStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyEvaluation:
-        """Identify recipe requirements eligible for product-owned upgrades.
+        """Identify recipe upgrades for requirements not covered upstream.
 
         Args:
             task: Requirements for exactly one upstream layer.
-            workspace: Prepared workspace to inspect.
+            workspace: Prepared workspace used to inspect recipe definitions
+                and the configured build.
 
         Returns:
-            Viable candidates and any explicit unavailability reasons.
+            Upgrade candidates when SBOM validation is configured, or an
+            explicit reason why this strategy is unavailable.
         """
         if not self._has_sbom_validation_path():
             return self._missing_sbom_evaluation()
-        return super().evaluate(task, workspace)
+        return StrategyEvaluation(
+            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+        )
 
     def _has_sbom_validation_path(self) -> bool:
         return self.build_sbom_path is not None
@@ -387,14 +323,25 @@ class PackageUpgradeStrategy(_DelegatingStrategy):
         task: LayerRemediationTask,
         workspace: Workspace,
     ) -> StrategyOutcome:
-        """Create and validate the selected product-owned recipe upgrade.
+        """Create and validate a product-owned recipe upgrade.
 
         Args:
             candidate: Upgrade candidate selected by the planner.
             task: Requirements for the candidate's upstream layer.
-            workspace: Prepared workspace for the selected action.
+            workspace: Prepared workspace in which to update and build the
+                product recipe.
 
         Returns:
-            Structured result of creating and validating the package upgrade.
+            The execution result, including build and SBOM evidence that the
+            required version is built and addressed vulnerabilities are
+            reported as patched.
         """
-        return super().execute(candidate, task, workspace)
+        if candidate.strategy != self.name:
+            return StrategyOutcome(
+                succeeded=False,
+                reason=f"Candidate does not belong to {self.name}",
+            )
+        return StrategyOutcome(
+            succeeded=False,
+            reason=f"{self.name} strategy is not implemented",
+        )
