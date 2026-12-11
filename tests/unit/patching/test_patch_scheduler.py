@@ -90,3 +90,30 @@ def test_scheduler_stops_when_patch_fails() -> None:
 
     assert not scheduler.run([task])
     assert integrations == []
+
+
+def test_scheduler_integrates_before_reusing_workspace() -> None:
+    first = make_task("first")
+    second = make_task("second")
+    events: list[str] = []
+    scheduler = PatchScheduler(
+        request_workspace=lambda _task: Path("/work/main"),
+        prepare_task=lambda task, _workspace: (
+            events.append(f"prepare {task.name}") or True
+        ),
+        request_patch=lambda task, _workspace: (
+            events.append(f"patch {task.name}") or True
+        ),
+        complete_task=lambda task, _workspace: (
+            events.append(f"integrate {task.name}") or True
+        ),
+    )
+    assert scheduler.run([first, second])
+    assert events == [
+        "prepare first",
+        "patch first",
+        "integrate first",
+        "prepare second",
+        "patch second",
+        "integrate second",
+    ]
