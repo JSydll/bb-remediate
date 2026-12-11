@@ -62,6 +62,7 @@ class GitClient:
             "status",
             "--porcelain",
             "--untracked-files=all",
+            "--ignore-submodules=none",
             "-z",
         )
         if result.returncode != 0:
@@ -69,6 +70,18 @@ class GitClient:
         expected = {str(path) for path in paths}
         changed = {entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3}
         return changed <= expected
+
+    def has_only_changes(self, workspace: Path, paths: list[Path]) -> bool:
+        """Check that all worktree and index changes are among selected paths.
+
+        Args:
+            workspace: Repository worktree.
+            paths: Repository-relative paths allowed to have changes.
+
+        Returns:
+            Whether the status contains no other changes.
+        """
+        return self._has_only_paths(workspace, paths)
 
     def current_branch(self, workspace: Path) -> str:
         """Get the checked-out branch.
@@ -119,6 +132,137 @@ class GitClient:
             )
         return result.stdout.strip()
 
+    def repository_root(self, path: Path) -> Path:
+        """Return the root of the Git worktree containing ``path``.
+
+        Args:
+            path: Directory inside a Git worktree.
+
+        Returns:
+            Resolved worktree root.
+
+        Raises:
+            RuntimeError: If Git cannot identify a worktree.
+        """
+        result = self._run(path, "rev-parse", "--show-toplevel")
+        if result.returncode:
+            raise RuntimeError(f"Unable to identify Git worktree for {path}")
+        return Path(result.stdout.strip()).resolve()
+
+    def resolve_commit(self, workspace: Path, revision: str) -> str:
+        """Resolve a revision to a full commit object ID.
+
+        Args:
+            workspace: Repository worktree.
+            revision: Git revision to resolve.
+
+        Returns:
+            Full commit object ID.
+
+        Raises:
+            RuntimeError: If the revision is not an available commit.
+        """
+        result = self._run(
+            workspace,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{revision}^{{commit}}",
+            log_failure=False,
+        )
+        if result.returncode:
+            raise RuntimeError(f"Unable to resolve revision in {workspace}")
+        return result.stdout.strip()
+
+    def submodule_revision(self, workspace: Path, path: Path, *, staged: bool) -> str:
+        """Read the exact gitlink revision at a repository-relative path.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Relative path to the submodule.
+            staged: Read the index rather than the committed tree.
+
+        Returns:
+            Full gitlink object ID.
+
+        Raises:
+            RuntimeError: If the path is not a single, unconflicted gitlink.
+        """
+        args = (
+            ("ls-files", "--stage", "-z", "--", str(path))
+            if staged
+            else ("ls-tree", "-z", "HEAD", "--", str(path))
+        )
+        result = self._run(workspace, *args)
+        records = result.stdout.split("\0")
+        records = [record for record in records if record]
+        if result.returncode or len(records) != 1 or "\t" not in records[0]:
+            raise RuntimeError(f"Unable to read submodule gitlink {path}")
+        metadata, name = records[0].split("\t", 1)
+        fields = metadata.split()
+        if (
+            name != str(path)
+            or len(fields) != 3
+            or fields[0] != "160000"
+            or (staged and fields[2] != "0")
+            or (not staged and fields[1] != "commit")
+        ):
+            raise RuntimeError(f"Invalid or conflicted submodule gitlink {path}")
+        return fields[1] if staged else fields[2]
+
+    def has_submodule_definition(self, workspace: Path, path: Path) -> bool:
+        """Check that ``.gitmodules`` uniquely declares a path and URL.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Returns:
+            Whether exactly one declaration identifies the path and has a URL.
+        """
+        result = self._run(
+            workspace,
+            "config",
+            "--null",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+            log_failure=False,
+        )
+        if result.returncode:
+            return False
+        names = []
+        for record in result.stdout.split("\0"):
+            key, separator, value = record.partition("\n")
+            if separator and value == str(path):
+                names.append(key.removesuffix(".path"))
+        if len(names) != 1:
+            return False
+        url = self._run(
+            workspace,
+            "config",
+            "--file",
+            ".gitmodules",
+            "--get",
+            f"{names[0]}.url",
+            log_failure=False,
+        )
+        return url.returncode == 0 and bool(url.stdout.strip())
+
+    def stage_submodule(self, workspace: Path, path: Path) -> None:
+        """Stage a submodule gitlink without staging unrelated paths.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Raises:
+            RuntimeError: If staging fails.
+        """
+        if not self._succeeded(workspace, ("add", "--", str(path))):
+            raise RuntimeError(f"Unable to stage submodule gitlink {path}")
+
     def is_clean(
         self,
         workspace: Path,
@@ -142,6 +286,7 @@ class GitClient:
             "status",
             "--porcelain",
             "--untracked-files=all",
+            "--ignore-submodules=none",
             env=env,
         )
         if result.returncode != 0:
