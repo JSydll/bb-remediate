@@ -1,0 +1,96 @@
+# Usage
+
+## Prerequisites
+
+- Yocto build environment with a prior build that produced an SPDX SBOM
+- Python >= 3.10, `git`, `docker`
+- OpenAI-compatible LLM endpoint and its API key in the environment
+- `gh` CLI authenticated for the repository (GitHub backend)
+- Product context file (threat model, product description) in the product layer
+
+## Install
+
+```bash
+python -m pip install .
+bb-remediate --help
+```
+
+Build the pinned VulnScout worker image once per version:
+
+```bash
+make vulnscout-image   # CONTAINER_RUNTIME=podman to override docker
+```
+
+## Commands
+
+```bash
+bb-remediate [--log-level LEVEL] {assess|patch|run} -c workflow.yaml
+```
+
+| Command | Effect |
+| --- | --- |
+| `assess` | Create assessment branches and PRs with remediation records |
+| `patch` | Patch approved records, integrate on staging, open the next patch PR |
+| `run` | `assess` followed by `patch` |
+
+Parallelism is set by two settings:
+
+- `max_workers`: concurrent VulnScout workers during `assess`.
+- `workspace_roots`: one prepared checkout with BitBake environment per
+  entry. The first is used for staging and image builds; further entries run
+  patch tasks in parallel. Provide as many as your disk and CPU allow, and
+  share sstate/download caches between them.
+
+Patch PRs open in severity order, one at a time. Merge the open PR, then
+re-run `patch` to open the next. See [branching strategy](design.md#branching-strategy).
+
+Exit status is `0` on success, `1` on failure. Re-running is the retry
+mechanism: Git state decides what resumes, waits or is cleaned up.
+
+## Recommended flow
+
+1. Run `assess` (e.g. nightly in CI) after the product build.
+2. Review and merge assessment PRs. Merging approves a record.
+3. Run `patch`. Review and merge patch PRs in the order they are opened.
+4. Rebuild the product; fixed findings disappear from the SBOM.
+
+## Configuration
+
+A YAML file validated against `schema/workflow.schema.yaml`. See
+[`examples/workflow.yaml`](https://github.com/JSydll/bb-remediate/blob/main/examples/workflow.yaml).
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `sbom_path` | SBOM of the product build to remediate | required |
+| `workspace_roots` | Checkouts used as workspaces; first is the integration workspace | required |
+| `product_name`, `product_variant` | VulnScout project and variant | required |
+| `product_layer` | Layer holding records and product recipes | required |
+| `product_context` | Product context file | – |
+| `remediation_records_dir` | Record location | `remediation-records` |
+| `image_name` | Image built to validate staging | required |
+| `main_branch` | Review target | `main` |
+| `staging_branch` | Integration branch | `bb-remediate/staging` |
+| `bitbake_init_script`, `bitbake_build_dir` | Build environment setup | required / – |
+| `build_sbom_path` | SBOM path inside the build dir (package upgrades) | – |
+| `state_dir` | Workflow state | `.bb-remediate` |
+| `max_workers` | Concurrent VulnScout workers | `1` |
+| `agent_config` | `provider`, `model`, `base_url`, `credential_env` | OpenAI, `OPENAI_API_KEY` |
+| `agent_cli` | `codex` or `aider` | `codex` |
+| `pullrequest_backend` | PR adapter | `github` |
+| `templates_dir` | Override PR/commit/prompt templates | bundled |
+| `patching.strategies` | Enabled strategies | all |
+| `patching.upstream_layers.<layer>` | Per-layer `enabled` override and `fork_url` | – |
+
+!!! note
+    Credentials are read from the environment variable named by
+    `credential_env`; never put keys into the YAML.
+
+### Strategies
+
+Initial selection is deterministic and honors the enabled list:
+
+- Known fix: `recipe_version_update_cherrypick` → `layer_revision_update` → `package_upgrade`
+- No known fix: `upstream_patch_backport` → `custom_patch`
+
+`recipe_version_update_cherrypick` needs a writable `fork_url` for the layer.
+Reviewers can change the strategy in the record before approving.
