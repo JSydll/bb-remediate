@@ -5,6 +5,7 @@ import pytest
 import yaml
 
 from bb_remediate.patching.patcher_config import (
+    LayerSetupType,
     PatcherConfig,
     UpstreamLayerPatcherConfig,
     get_default_strategy,
@@ -51,11 +52,46 @@ def test_patching_config_defaults_all_strategies_enabled() -> None:
     config = PatcherConfig()
 
     assert config.strategies is None
+    assert config.layer_setup.type is LayerSetupType.AUTO
     assert config.is_enabled("recipe_version_update_cherrypick")
     assert config.is_enabled("layer_revision_update")
     assert config.is_enabled("package_upgrade")
     assert config.upstream_layers == {}
     assert not UpstreamLayerPatcherConfig().writable
+
+
+def test_patching_config_parses_explicit_layer_setup() -> None:
+    config = parse_patcher_config(
+        {
+            "layer_setup": {
+                "type": "kas",
+                "path": "config/kas.yml",
+                "work_dir": "sources",
+            }
+        }
+    )
+    assert config.layer_setup.type is LayerSetupType.KAS
+    assert config.layer_setup.path == Path("config/kas.yml")
+    assert config.layer_setup.work_dir == Path("sources")
+
+
+def test_patching_config_parses_plural_submodules_type() -> None:
+    config = parse_patcher_config({"layer_setup": {"type": "submodules"}})
+
+    assert config.layer_setup.type is LayerSetupType.SUBMODULES
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        {"type": "kas"},
+        {"type": "bitbake-setup"},
+        {"type": "submodules", "path": "config.yml"},
+    ],
+)
+def test_patching_config_rejects_incomplete_layer_setup(setup: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="configuration path"):
+        parse_patcher_config({"layer_setup": setup})
 
 
 def test_empty_strategy_list_disables_all_strategies() -> None:

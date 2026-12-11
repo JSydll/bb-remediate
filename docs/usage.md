@@ -80,12 +80,48 @@ A YAML file validated against `schema/workflow_config.yaml`. See
 | `templates_dir` | Override PR/commit/prompt templates | bundled |
 | `patching.strategies` | Enabled strategies | all |
 | `patching.upstream_layers.<layer>` | Per-layer `enabled` override and `writable` flag | – |
+| `patching.layer_setup.type` | Layer setup selection: `auto`, `submodules`, `kas` or `bitbake-setup` | `auto` |
+| `patching.layer_setup.path` | Setup configuration file for `kas` or `bitbake-setup` | – |
+| `patching.layer_setup.work_dir` | Base directory for source repository paths | See [layer setup](#layer-setup) |
 
 !!! note
     Credentials are read from the environment variable named by
     `credential_env`; never put keys into the YAML.
 
+### Layer setup
+
+The layer setup resolver and adapters support the following common mechanisms:
+`auto` looks for matching Git submodules, `kas*.yml` and `kas*.yaml` files in
+the product workspace root, and `config/config-upstream.json` for
+bitbake-setup. Resolution requires exactly one matching declaration. Select a
+specific type if multiple mechanisms match.
+
+For `kas` or `bitbake-setup`, specify `path`; it is not used by `auto` or
+`submodules`. Configuration files must be tracked in the product repository.
+`work_dir` is the base for repository paths in the setup: it defaults to
+`KAS_WORK_DIR` from the workspace environment for kas, or to the workspace root
+if unset. For bitbake-setup it defaults to the workspace root. Relative `path`
+and `work_dir` values are resolved against each product workspace root;
+absolute paths are also accepted, but the configuration file must be inside
+the product worktree.
+
+```yaml
+patching:
+  layer_setup:
+    type: kas
+    path: config/kas.yml
+    work_dir: sources
+```
+
+Currently, kas includes, overrides, aliases and constrained or patched
+repositories are not supported. Bitbake-setup requires a single unambiguous
+remote and does not support branch-constrained sources.
+
 ### Strategies
+
+`patching.strategies` controls global strategy availability. A layer's
+`enabled` list overrides that global selection for the layer. The `writable`
+flag defaults to `false` and marks that layer's existing remote as writable.
 
 Initial selection is deterministic and honors the enabled list:
 
