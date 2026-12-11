@@ -72,6 +72,24 @@ class BitbakeSetup:
             )
         return base
 
+    def remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the unique remote declared for the layer repository.
+
+        Args:
+            product_root: Root of the repository containing the JSON file.
+            repo: Root of the layer repository.
+
+        Returns:
+            The configured Git URL.
+
+        Raises:
+            RuntimeError: If the declaration cannot be identified safely.
+        """
+        _, remote, _ = self._entry(product_root, repo)
+        if remote.get("uri"):
+            return remote["uri"]
+        return next(iter(remote["remotes"].values()))["uri"]
+
     def pin(
         self,
         product_root: Path,
@@ -193,12 +211,15 @@ class BitbakeSetup:
         remotes = remote.get("remotes", {})
         if not isinstance(remotes, dict):
             raise TypeError("Invalid bitbake-setup remotes")
-        urls = [remote["uri"]] if remote.get("uri") else []
-        urls.extend(
-            value.get("uri")
+        if any(
+            not isinstance(value, dict)
+            or not isinstance(value.get("uri"), str)
+            or not value["uri"]
             for value in remotes.values()
-            if isinstance(value, dict) and value.get("uri")
-        )
+        ):
+            raise RuntimeError("Invalid bitbake-setup remote URL")
+        urls = [remote["uri"]] if remote.get("uri") else []
+        urls.extend(value["uri"] for value in remotes.values())
         if len(urls) != 1 or not isinstance(urls[0], str):
             raise RuntimeError("bitbake-setup source must have one unambiguous remote")
         return document, remote, original

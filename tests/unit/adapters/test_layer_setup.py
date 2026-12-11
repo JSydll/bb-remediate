@@ -2,11 +2,22 @@
 
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import SubmoduleLayerSetup
+from bb_remediate.adapters.layer_setup_resolver import (
+    LayerRepository,
+    LayerSetupResolver,
+)
+from bb_remediate.patching.layer_fork import LayerForkManager
+from bb_remediate.patching.patcher_config import (
+    PatcherConfig,
+    UpstreamLayerPatcherConfig,
+)
+from bb_remediate.workspace import Workspace
 
 
 def git(path: Path, *args: str) -> str:
@@ -122,3 +133,78 @@ def test_submodule_requires_gitmodules_definition(
     (product / ".gitmodules").unlink()
     with pytest.raises(RuntimeError, match="No unique submodule definition"):
         SubmoduleLayerSetup(GitClient()).declared_revision(product, repo)
+
+
+def _fork_manager(product: Path, repo: Path) -> tuple[LayerForkManager, Workspace]:
+    git_client = GitClient()
+    resolver = Mock(spec=LayerSetupResolver)
+    resolver.resolve.return_value = LayerRepository(
+        repo, repo, SubmoduleLayerSetup(git_client)
+    )
+    config = PatcherConfig(
+        upstream_layers={"meta-example": UpstreamLayerPatcherConfig(fork=True)}
+    )
+    git(repo, "config", "user.email", "test@example.com")
+    git(repo, "config", "user.name", "Test")
+    workspace = Workspace(product, product, product / ".state", {})
+    return LayerForkManager(git_client, resolver, config), workspace
+
+
+def test_fork_change_publishes_layer_commit_before_staging_pin(
+    submodule: tuple[Path, Path, str, str],
+) -> None:
+    product, repo, first, _ = submodule
+    manager, workspace = _fork_manager(product, repo)
+    change = manager.prepare(workspace, "meta-example", "bb-remediate/fix")
+    (repo / "recipe").write_text("fixed", encoding="utf-8")
+    revision = change.commit([Path("recipe")], "Fix recipe")
+    assert revision != first
+    assert change.publish_and_pin() == [Path("layers/meta")]
+    assert git(product.parent / "source", "rev-parse", "bb-remediate/fix") == revision
+    assert (
+        GitClient().submodule_revision(product, Path("layers/meta"), staged=True)
+        == revision
+    )
+
+
+def test_fork_change_cherry_picks_only_approved_files(
+    submodule: tuple[Path, Path, str, str],
+) -> None:
+    product, repo, _, upstream = submodule
+    manager, workspace = _fork_manager(product, repo)
+    change = manager.prepare(workspace, "meta-example", "bb-remediate/fix")
+    with pytest.raises(RuntimeError, match="outside the approved scope"):
+        change.cherry_pick(upstream, [Path("different-recipe")])
+    revision = change.cherry_pick(upstream, [Path("recipe")])
+    change.publish_and_pin()
+    assert git(product.parent / "source", "rev-parse", "bb-remediate/fix") == revision
+    assert (repo / "recipe").read_text(encoding="utf-8") == "second"
+
+
+def test_fork_change_never_overwrites_existing_remote_branch(
+    submodule: tuple[Path, Path, str, str],
+) -> None:
+    product, repo, first, _ = submodule
+    source = product.parent / "source"
+    git(source, "branch", "bb-remediate/fix", first)
+    manager, workspace = _fork_manager(product, repo)
+    change = manager.prepare(workspace, "meta-example", "bb-remediate/fix")
+    (repo / "recipe").write_text("fixed", encoding="utf-8")
+    change.commit([Path("recipe")], "Fix recipe")
+    with pytest.raises(RuntimeError, match="publish new layer branch"):
+        change.publish_and_pin()
+    assert git(source, "rev-parse", "bb-remediate/fix") == first
+    assert (
+        GitClient().submodule_revision(product, Path("layers/meta"), staged=True)
+        == first
+    )
+
+
+def test_fork_change_rejects_mismatched_push_url(
+    submodule: tuple[Path, Path, str, str],
+) -> None:
+    product, repo, _, _ = submodule
+    manager, workspace = _fork_manager(product, repo)
+    git(repo, "remote", "set-url", "--push", "origin", str(product / "other"))
+    with pytest.raises(RuntimeError, match="origin does not match"):
+        manager.prepare(workspace, "meta-example", "bb-remediate/fix")

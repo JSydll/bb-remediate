@@ -235,6 +235,25 @@ class GitClient:
         Returns:
             Whether exactly one declaration identifies the path and has a URL.
         """
+        try:
+            self.submodule_url(workspace, path)
+        except RuntimeError:
+            return False
+        return True
+
+    def submodule_url(self, workspace: Path, path: Path) -> str:
+        """Return the unique URL declared for a submodule path.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Returns:
+            URL exactly as declared in ``.gitmodules``.
+
+        Raises:
+            RuntimeError: If the declaration is missing or ambiguous.
+        """
         result = self._run(
             workspace,
             "config",
@@ -246,24 +265,28 @@ class GitClient:
             log_failure=False,
         )
         if result.returncode:
-            return False
+            raise RuntimeError(f"No submodule definition for {path}")
         names = []
         for record in result.stdout.split("\0"):
             key, separator, value = record.partition("\n")
             if separator and value == str(path):
                 names.append(key.removesuffix(".path"))
         if len(names) != 1:
-            return False
+            raise RuntimeError(f"Ambiguous submodule definition for {path}")
         url = self._run(
             workspace,
             "config",
+            "--null",
             "--file",
             ".gitmodules",
-            "--get",
+            "--get-all",
             f"{names[0]}.url",
             log_failure=False,
         )
-        return url.returncode == 0 and bool(url.stdout.strip())
+        urls = [value for value in url.stdout.split("\0") if value]
+        if url.returncode or len(urls) != 1:
+            raise RuntimeError(f"No unique submodule URL for {path}")
+        return urls[0]
 
     def stage_submodule(self, workspace: Path, path: Path) -> None:
         """Stage a submodule gitlink without staging unrelated paths.
@@ -366,6 +389,41 @@ class GitClient:
             self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
             return False
         return self._succeeded(workspace, ("cherry-pick", commit))
+
+    def commit_changed_paths(self, workspace: Path, commit: str) -> list[Path]:
+        """Return the changed paths of a single-parent commit.
+
+        Args:
+            workspace: Repository containing the commit.
+            commit: Full commit object ID.
+
+        Returns:
+            Changed repository-relative paths, including both sides of renames.
+
+        Raises:
+            RuntimeError: If the commit cannot be inspected or is a merge.
+        """
+        parents = self._run(
+            workspace, "rev-list", "--parents", "-n", "1", commit, log_failure=False
+        )
+        if parents.returncode or len(parents.stdout.split()) != 2:
+            raise RuntimeError("Expected an existing single-parent layer commit")
+        changes = self._run(
+            workspace,
+            "diff-tree",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "--no-renames",
+            "-z",
+            f"{commit}^",
+            commit,
+            "--",
+            log_failure=False,
+        )
+        if changes.returncode:
+            raise RuntimeError("Unable to inspect layer commit paths")
+        return [Path(path) for path in changes.stdout.split("\0") if path]
 
     def commit_paths(
         self,
@@ -475,6 +533,80 @@ class GitClient:
             workspace,
             ("push", "origin", f"{branch}:refs/heads/{branch}"),
         )
+
+    def origin_matches(self, workspace: Path, expected_url: str) -> bool:
+        """Check that the only fetch and push URLs match the setup URL.
+
+        Args:
+            workspace: Layer repository worktree.
+            expected_url: URL declared in the product setup.
+
+        Returns:
+            Whether both effective origin URLs match exactly.
+        """
+        fetch = self._run(
+            workspace, "remote", "get-url", "--all", "origin", log_failure=False
+        )
+        push = self._run(
+            workspace,
+            "remote",
+            "get-url",
+            "--push",
+            "--all",
+            "origin",
+            log_failure=False,
+        )
+        return (
+            fetch.returncode == 0
+            and push.returncode == 0
+            and fetch.stdout.splitlines() == [expected_url]
+            and push.stdout.splitlines() == [expected_url]
+        )
+
+    def publish_new_branch(
+        self, workspace: Path, branch: str, expected_url: str
+    ) -> str:
+        """Publish the current commit to a previously absent origin branch.
+
+        Args:
+            workspace: Layer repository worktree.
+            branch: Current local branch and remote branch to create.
+            expected_url: URL declared in the product setup.
+
+        Returns:
+            Full object ID confirmed at the new remote branch.
+
+        Raises:
+            RuntimeError: If the origin, branch, publication or verification fails.
+        """
+        valid = self._run(
+            workspace, "check-ref-format", "--branch", branch, log_failure=False
+        )
+        if valid.returncode or valid.stdout.strip() != branch:
+            raise RuntimeError("Invalid layer branch name")
+        if self.current_branch(workspace) != branch or not self.is_clean(workspace):
+            raise RuntimeError("Layer branch is not checked out and clean")
+        if not self.origin_matches(workspace, expected_url):
+            raise RuntimeError("Layer origin does not match the product setup")
+        commit = self.head_commit(workspace)
+        ref = f"refs/heads/{branch}"
+        result = self._run(
+            workspace,
+            "push",
+            "--no-follow-tags",
+            f"--force-with-lease={ref}:",
+            "origin",
+            f"HEAD:{ref}",
+            log_failure=False,
+        )
+        if result.returncode:
+            raise RuntimeError("Unable to publish new layer branch")
+        remote = self._run(
+            workspace, "ls-remote", "--heads", "origin", ref, log_failure=False
+        )
+        if remote.returncode or remote.stdout.strip() != f"{commit}\t{ref}":
+            raise RuntimeError("Unable to verify published layer branch")
+        return commit
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.

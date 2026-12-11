@@ -18,6 +18,10 @@ class LayerSetup(Protocol):
         """Return the revision recorded by the product setup."""
         ...
 
+    def remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the unique remote declared for this repository."""
+        ...
+
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Validate and return the checked-out base commit."""
         ...
@@ -57,6 +61,23 @@ class SubmoduleLayerSetup:
         if not self.git.has_submodule_definition(product_root, path):
             raise RuntimeError(f"No unique submodule definition for {path}")
         return self.git.submodule_revision(product_root, path, staged=False)
+
+    def remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the URL declared in the superproject's ``.gitmodules``.
+
+        Args:
+            product_root: Root of the superproject worktree.
+            repo: Root of the submodule worktree.
+
+        Returns:
+            The unique declared submodule URL.
+
+        Raises:
+            RuntimeError: If the submodule declaration is missing or ambiguous.
+        """
+        return self.git.submodule_url(
+            product_root, self._relative_path(product_root, repo)
+        )
 
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Check that the clean checkout matches the committed gitlink.

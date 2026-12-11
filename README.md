@@ -101,6 +101,10 @@ cross-repository includes, overrides, and constrained or patched repositories.
 They also reject bitbake-setup branch-constrained or multi-remote sources.
 Separate bitbake-setup source overrides are not discovered; select an
 authoritative configuration that contains the effective overrides.
+The `LayerForkManager` building block commits or cherry-picks scoped layer
+changes, publishes a new branch to the declared fork, and then updates the
+product pin. Strategy discovery and recipe verification are still required
+before the workflow can use it.
 
 ## WORK IN PROGRESS
 

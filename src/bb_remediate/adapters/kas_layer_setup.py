@@ -55,11 +55,27 @@ class KasLayerSetup:
         Raises:
             RuntimeError: If the declaration cannot be identified safely.
         """
-        _, entry, _ = self._entry(product_root, repo)
+        _, entry, _, _ = self._entry(product_root, repo)
         revision = entry.get("commit")
         if not isinstance(revision, str) or not revision:
             raise RuntimeError("Kas repository has no explicit commit")
         return revision
+
+    def remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the effective remote declared for the layer repository.
+
+        Args:
+            product_root: Root of the repository containing the kas file.
+            repo: Root of the layer repository.
+
+        Returns:
+            The effective configured Git URL.
+
+        Raises:
+            RuntimeError: If the declaration cannot be identified safely.
+        """
+        _, _, _, effective = self._entry(product_root, repo)
+        return effective["url"]
 
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Verify that clean worktrees match the kas declaration.
@@ -106,7 +122,7 @@ class KasLayerSetup:
         """
         if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", target_revision):
             raise RuntimeError("Kas target must be a full Git object ID")
-        source, entry, files = self._entry(product_root, repo)
+        source, entry, files, _ = self._entry(product_root, repo)
         revision = entry.get("commit")
         if (
             not isinstance(revision, str)
@@ -131,7 +147,7 @@ class KasLayerSetup:
 
     def _entry(
         self, product_root: Path, repo: Path
-    ) -> tuple[_KasFile, dict[str, Any], list[_KasFile]]:
+    ) -> tuple[_KasFile, dict[str, Any], list[_KasFile], dict[str, Any]]:
         root = product_root.resolve()
         repo = repo.resolve()
         if (
@@ -187,7 +203,7 @@ class KasLayerSetup:
         if name not in origins:
             raise RuntimeError("Kas repository has no explicit commit")
         source, source_entry = origins[name]
-        return source, source_entry, files
+        return source, source_entry, files, entry
 
     def _load_files(
         self, root: Path, path: Path, parents: tuple[Path, ...]
