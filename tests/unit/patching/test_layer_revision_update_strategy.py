@@ -9,7 +9,7 @@ import pytest
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
@@ -69,7 +69,7 @@ def revision_case(
     client = GitClient()
     bitbake_layers = Mock(spec=BitbakeLayers)
     bitbake_layers.show_layers.return_value = [LayerInfo(task.name, layer, 5)]
-    resolver = LayerSetupResolver(client, bitbake_layers, LayerSetupConfig())
+    resolver = LayerSetupManager(client, bitbake_layers, LayerSetupConfig())
     recipes = Mock(spec=Bitbake)
     recipes.verify_recipe_versions.return_value = (
         "curl: 2.0; version requirements passed",

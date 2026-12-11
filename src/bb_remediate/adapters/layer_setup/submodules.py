@@ -11,7 +11,7 @@ class SubmoduleConfig(LayerSetup):
     """Manage a Git submodule pin in its immediate superproject."""
 
     def __init__(self, git: GitClient) -> None:
-        self.git = git
+        super().__init__(git)
 
     def get_declared_revision(self, product_root: Path, repo: Path) -> str:
         """Return the committed submodule gitlink.

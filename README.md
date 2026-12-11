@@ -81,6 +81,7 @@ bb-remediate --help
 
 The command accepts `assess`, `patch`, or `run` and requires a YAML workflow
 configuration. See the [example configuration](examples/workflow.yaml).
+For layer setup and synchronization requirements, see the [usage guide](docs/usage.md#layer-setup).
 
 ## WORK IN PROGRESS
 

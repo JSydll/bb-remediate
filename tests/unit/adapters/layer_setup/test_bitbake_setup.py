@@ -66,6 +66,17 @@ def test_bitbake_setup_pins_source(
     assert json.loads(config.read_text(encoding="utf-8"))["description"] == "retained"
 
 
+def test_bitbake_setup_synchronizes_to_declared_revision(
+    setup_files: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, first, second = setup_files
+    git(layer, "checkout", "-q", "--detach", second)
+
+    BitbakeSetupConfig(GitClient(), config, layer.parent).synchronize(product, layer)
+
+    assert git(layer, "rev-parse", "HEAD") == first
+
+
 def test_bitbake_setup_resolves_embedded_source_overrides(
     setup_files: tuple[Path, Path, Path, str, str],
 ) -> None:

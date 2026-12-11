@@ -10,7 +10,7 @@ import pytest
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching.patcher_config import (
     LayerSetupConfig,
@@ -69,7 +69,7 @@ def cherry_pick_case(
     client = GitClient()
     layers = Mock(spec=BitbakeLayers)
     layers.show_layers.return_value = [LayerInfo(task.name, layer, 5)]
-    resolver = LayerSetupResolver(client, layers, LayerSetupConfig())
+    resolver = LayerSetupManager(client, layers, LayerSetupConfig())
     config = PatcherConfig(
         upstream_layers={task.name: UpstreamLayerPatcherConfig(writable=True)}
     )

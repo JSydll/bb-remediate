@@ -7,7 +7,9 @@ from unittest.mock import Mock
 import pytest
 import yaml
 
+from bb_remediate.adapters.bitbake_layers import LayerInfo
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import RemediationRecord
@@ -446,7 +448,18 @@ def test_git_client_is_clean_can_allow_selected_paths(repository: Path) -> None:
         repository,
         allowed_paths=[Path("tracked.txt"), Path("untracked.txt")],
     )
+    assert git.is_clean(
+        repository,
+        allowed_paths=[Path("tracked.txt"), Path("untracked.txt")],
+        require_clean_index=True,
+    )
     assert not git.is_clean(repository, allowed_paths=[Path("tracked.txt")])
+    run_git(repository, "add", "tracked.txt")
+    assert not git.is_clean(
+        repository,
+        allowed_paths=[Path("tracked.txt"), Path("untracked.txt")],
+        require_clean_index=True,
+    )
     assert not git.is_clean(repository)
 
 
@@ -580,6 +593,117 @@ def test_workspace_manager_rejects_shared_build_directory(tmp_path: Path) -> Non
 def test_workspace_manager_rejects_duplicate_roots(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="roots must be distinct"):
         WorkspaceManager(GitClient(), make_config(tmp_path, tmp_path / "."))
+
+
+def test_workspace_manager_requires_synchronizer_for_layer_tasks(
+    tmp_path: Path,
+) -> None:
+    manager = WorkspaceManager(Mock(spec=GitClient), make_config(tmp_path))
+    with pytest.raises(RuntimeError, match="synchronization is not configured"):
+        manager.enable_layer_synchronization()
+
+
+def test_workspace_collects_multiple_layer_pins_and_restores_both_checkouts(
+    sync_case: tuple[Workspace, Path, str, str, LayerSetupManager],
+) -> None:
+    workspace, layer, first, second, resolver = sync_case
+    root = workspace.root
+    second_source = root.parent / "second-source"
+    second_source.mkdir()
+    run_git(second_source, "init", "-q")
+    run_git(second_source, "config", "user.email", "test@example.com")
+    run_git(second_source, "config", "user.name", "Test")
+    (second_source / "recipe.bb").write_text("old", encoding="utf-8")
+    run_git(second_source, "add", "recipe.bb")
+    run_git(second_source, "commit", "-qm", "old")
+    second_old = run_git(second_source, "rev-parse", "HEAD")
+    (second_source / "recipe.bb").write_text("new", encoding="utf-8")
+    run_git(second_source, "commit", "-qam", "new")
+    second_new = run_git(second_source, "rev-parse", "HEAD")
+    run_git(
+        root,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(second_source),
+        "layers/second",
+    )
+    second_layer = root / "layers/second"
+    run_git(second_layer, "checkout", "-q", "--detach", second_old)
+    run_git(root, "add", ".gitmodules", "layers/second")
+    run_git(root, "commit", "-qm", "add second layer")
+    resolver.bitbake_layers.show_layers.return_value = [
+        LayerInfo("meta-example", layer, 5),
+        LayerInfo("second", second_layer, 5),
+    ]
+    config = make_config(root)
+    config.main_branch = run_git(root, "branch", "--show-current")
+    remote = root.parent / "product-remote.git"
+    run_git(root.parent, "init", "--bare", str(remote))
+    run_git(root, "remote", "add", "origin", str(remote))
+    run_git(root, "push", "-u", "origin", config.main_branch)
+    manager = WorkspaceManager(GitClient(), config, resolver)
+    assert manager.recreate_staging_branch()
+    manager.enable_layer_synchronization()
+    task = LayerRemediationTask(name="meta-example")
+    task.feature_branch = manager.create_layer_patch_branch(task)
+
+    run_git(layer, "checkout", "-q", "--detach", second)
+    run_git(root, "add", "layers/meta")
+    run_git(root, "commit", "-qm", "first pin")
+    run_git(second_layer, "checkout", "-q", "--detach", second_new)
+    run_git(root, "add", "layers/second")
+    run_git(root, "commit", "-qm", "second pin")
+
+    feature_head = run_git(root, "rev-parse", "HEAD")
+    run_git(root, "push", "origin", task.feature_branch)
+    assert manager.collect_layer_on_staging(task, feature_head=feature_head)
+    run_git(root, "merge-base", "--is-ancestor", feature_head, "HEAD")
+    log = run_git(root, "log", "--format=%s").splitlines()
+    assert "first pin" in log and "second pin" in log
+    assert run_git(layer, "rev-parse", "HEAD") == second
+    assert run_git(second_layer, "rev-parse", "HEAD") == second_new
+    assert run_git(root, "status", "--porcelain") == ""
+
+    manager.create_layer_patch_branch(LayerRemediationTask(name="next"))
+    assert run_git(layer, "rev-parse", "HEAD") == first
+    assert run_git(second_layer, "rev-parse", "HEAD") == second_old
+    assert run_git(root, "status", "--porcelain") == ""
+
+
+def test_resumed_patch_synchronizes_layer_after_rebase(
+    sync_case: tuple[Workspace, Path, str, str, LayerSetupManager],
+) -> None:
+    workspace, layer, first, second, resolver = sync_case
+    root = workspace.root
+    main = run_git(root, "branch", "--show-current")
+    remote = root.parent / "product-remote.git"
+    run_git(root.parent, "init", "--bare", str(remote))
+    run_git(root, "remote", "add", "origin", str(remote))
+    run_git(root, "push", "-u", "origin", main)
+    config = make_config(root)
+    config.main_branch = main
+    manager = WorkspaceManager(GitClient(), config, resolver)
+    manager.enable_layer_synchronization()
+    task = LayerRemediationTask(name="meta-example")
+    task.feature_branch = manager.create_layer_patch_branch(task)
+    (root / "patch.txt").write_text("patch", encoding="utf-8")
+    assert manager.publish_branch(task, workspace)
+
+    run_git(root, "switch", "-q", main)
+    run_git(layer, "checkout", "-q", "--detach", second)
+    run_git(root, "add", "layers/meta")
+    run_git(root, "commit", "-qm", "update layer on main")
+    run_git(root, "push", "origin", main)
+
+    task.feature_branch = manager.create_layer_patch_branch(task)
+    assert task.is_resumable
+    assert run_git(layer, "rev-parse", "HEAD") == first
+    assert manager.rebase_patch_branch(task, workspace)
+    assert run_git(layer, "rev-parse", "HEAD") == second
+    assert run_git(root, "status", "--porcelain") == ""
 
 
 def test_task_workspace_captures_bitbake_and_ai_environment(

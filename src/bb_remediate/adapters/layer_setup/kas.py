@@ -38,7 +38,7 @@ class KasConfig(LayerSetup):
     """
 
     def __init__(self, git: GitClient, config_path: Path, work_dir: Path) -> None:
-        self.git = git
+        super().__init__(git)
         self.config_path = config_path.resolve()
         self.work_dir = work_dir.resolve()
 

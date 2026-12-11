@@ -1,10 +1,15 @@
-"""Fixtures shared by layer and recipe revision strategy tests."""
+"""Fixtures shared by layer setup and revision strategy tests."""
 
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
+from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
+from bb_remediate.patching.patcher_config import LayerSetupConfig
 from bb_remediate.workspace import Workspace
 
 
@@ -47,3 +52,15 @@ def revision_repositories(tmp_path: Path) -> tuple[Workspace, Path, str, str]:
     git(product, "add", ".gitmodules", "layers/meta")
     git(product, "commit", "-qm", "add layer")
     return Workspace(product, product, product / ".state", {}), layer, first, target
+
+
+@pytest.fixture
+def sync_case(
+    revision_repositories: tuple[Workspace, Path, str, str],
+) -> tuple[Workspace, Path, str, str, LayerSetupManager]:
+    """Provide a layer setup manager and a product with a pinned layer."""
+    workspace, layer, first, second = revision_repositories
+    layers = Mock(spec=BitbakeLayers)
+    layers.show_layers.return_value = [LayerInfo("meta-example", layer, 5)]
+    manager = LayerSetupManager(GitClient(), layers, LayerSetupConfig())
+    return workspace, layer, first, second, manager

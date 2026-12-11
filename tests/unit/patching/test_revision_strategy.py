@@ -7,7 +7,7 @@ import pytest
 
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.patching.patcher_config import PatcherConfig
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateAction,
@@ -100,7 +100,7 @@ def test_unimplemented_strategy_fails_closed_on_owned_candidate(
         (
             RecipeCherryPickStrategy(
                 Mock(spec=GitClient),
-                Mock(spec=LayerSetupResolver),
+                Mock(spec=LayerSetupManager),
                 Mock(spec=Bitbake),
                 PatcherConfig(),
             ),
@@ -108,7 +108,7 @@ def test_unimplemented_strategy_fails_closed_on_owned_candidate(
         ),
         (
             LayerRevisionUpdateStrategy(
-                Mock(spec=GitClient), Mock(spec=LayerSetupResolver), Mock(spec=Bitbake)
+                Mock(spec=GitClient), Mock(spec=LayerSetupManager), Mock(spec=Bitbake)
             ),
             "layer_revision_update",
         ),

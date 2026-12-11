@@ -8,9 +8,10 @@ from typing import Literal, Protocol, TypeAlias
 
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.resolver import (
+from bb_remediate.adapters.layer_setup import find_advertised_ref
+from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
-    LayerSetupResolver,
+    LayerSetupManager,
 )
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.patching.layer_fork import LayerForkManager
@@ -110,16 +111,6 @@ class StrategyOutcome:
     record_changes: tuple[RemediationRecordChange, ...] = ()
 
 
-def _advertised_ref(git: GitClient, repo: Path, url: str, commit: str) -> str | None:
-    if not git.origin_matches(repo, url, fetch_only=True):
-        raise RuntimeError("Layer origin does not match the product setup")
-    refs = git.list_remote_branches(repo, "", include_tags_and_oids=True)
-    return next(
-        (ref.removesuffix("^{}") for ref, oid in refs.items() if oid == commit),
-        None,
-    )
-
-
 class RevisionStrategy(Protocol):
     """Define the common evaluation and execution interface."""
 
@@ -173,7 +164,7 @@ class RecipeCherryPickStrategy:
     def __init__(
         self,
         git: GitClient,
-        resolver: LayerSetupResolver,
+        resolver: LayerSetupManager,
         bitbake: Bitbake,
         config: PatcherConfig,
     ) -> None:
@@ -306,7 +297,7 @@ class RecipeCherryPickStrategy:
             raise RuntimeError(
                 "Reviewed paths must be unique files in the recipe directory"
             )
-        ref = _advertised_ref(self.git, repo, url, commit)
+        ref = find_advertised_ref(self.git, repo, url, commit)
         if ref is None:
             raise RuntimeError(
                 "Reviewed commit is not an advertised fork branch or tag tip"
@@ -316,7 +307,7 @@ class RecipeCherryPickStrategy:
         changed = self.git.list_changed_files(repo, commit)
         if not changed or set(changed) != set(allowed):
             raise RuntimeError("Commit changes do not match the reviewed file paths")
-        if _advertised_ref(self.git, repo, url, commit) is None:
+        if find_advertised_ref(self.git, repo, url, commit) is None:
             raise RuntimeError("Reviewed commit is no longer advertised by the fork")
 
     def execute(
@@ -412,7 +403,7 @@ class LayerRevisionUpdateStrategy:
     """Select and apply an acceptable stable revision for an upstream layer."""
 
     def __init__(
-        self, git: GitClient, resolver: LayerSetupResolver, bitbake: Bitbake
+        self, git: GitClient, resolver: LayerSetupManager, bitbake: Bitbake
     ) -> None:
         """Configure collaborators used to inspect and validate layer revisions."""
         self.git = git
@@ -484,7 +475,7 @@ class LayerRevisionUpdateStrategy:
         if base == target:
             raise RuntimeError("Reviewed layer revision is already checked out")
         url = repository.setup.get_remote_url(root, repository.repo_path)
-        if _advertised_ref(self.git, repository.repo_path, url, target) is None:
+        if find_advertised_ref(self.git, repository.repo_path, url, target) is None:
             raise RuntimeError(
                 "Reviewed revision is not an advertised remote branch or tag tip"
             )
@@ -550,7 +541,7 @@ class LayerRevisionUpdateStrategy:
         if repository.setup.validate_base(root, repo) != action.base_revision:
             raise RuntimeError("Layer base changed before checkout")
         url = repository.setup.get_remote_url(root, repo)
-        ref = _advertised_ref(self.git, repo, url, action.target_revision)
+        ref = find_advertised_ref(self.git, repo, url, action.target_revision)
         if ref is None:
             raise RuntimeError(
                 "Reviewed revision is no longer advertised by the remote"
@@ -562,7 +553,7 @@ class LayerRevisionUpdateStrategy:
             != action.target_revision
         ):
             raise RuntimeError("Fetched revision does not match the reviewed commit")
-        if _advertised_ref(self.git, repo, url, action.target_revision) is None:
+        if find_advertised_ref(self.git, repo, url, action.target_revision) is None:
             raise RuntimeError(
                 "Reviewed revision is no longer advertised by the remote"
             )

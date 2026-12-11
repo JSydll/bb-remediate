@@ -255,18 +255,22 @@ class GitClient:
         workspace: Path,
         *,
         allowed_paths: list[Path] | None = None,
+        require_clean_index: bool = False,
         env: Mapping[str, str] | None = None,
     ) -> bool:
-        """Return whether the worktree has no changes outside allowed paths.
+        """Check cleanliness, optionally allowing paths and requiring a clean index.
 
         Args:
             workspace: Repository path to inspect.
             allowed_paths: Repository-relative paths that may have changes.
                 If omitted, any change makes the worktree unclean.
+            require_clean_index: Whether to reject staged changes, including at
+                allowed paths.
             env: Optional environment for the Git command.
 
         Returns:
-            ``True`` if no changes exist outside ``allowed_paths``.
+            Whether there are no unexpected changes and, when requested, the
+            index has no staged changes.
 
         Raises:
             RuntimeError: If Git cannot inspect the workspace.
@@ -284,7 +288,10 @@ class GitClient:
             raise RuntimeError(
                 f"Unable to inspect workspace {workspace}: {result.stderr.strip()}"
             )
-        changed = {entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3}
+        entries = [entry for entry in result.stdout.split("\0") if len(entry) > 3]
+        if require_clean_index and any(entry[0] not in {" ", "?"} for entry in entries):
+            return False
+        changed = {entry[3:] for entry in entries}
         if allowed_paths is None:
             return not changed
         return changed <= {str(path) for path in allowed_paths}

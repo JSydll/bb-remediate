@@ -1,4 +1,4 @@
-"""Tests for resolving layers to their product setup."""
+"""Tests for resolving layers with the layer setup manager."""
 
 from pathlib import Path
 from unittest.mock import Mock
@@ -8,7 +8,7 @@ import pytest
 from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.kas import KasConfig
-from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.layer_setup.submodules import SubmoduleConfig
 from bb_remediate.patching.patcher_config import LayerSetupConfig
 from bb_remediate.workspace import Workspace
@@ -39,7 +39,7 @@ def test_resolves_nested_layer_to_submodule_repository(
     resolver_context: tuple[Workspace, Path, Mock, Mock],
 ) -> None:
     workspace, repo, git, bitbake = resolver_context
-    result = LayerSetupResolver(git, bitbake, LayerSetupConfig()).resolve(
+    result = LayerSetupManager(git, bitbake, LayerSetupConfig()).resolve(
         workspace, "meta-example"
     )
     assert result.repo_path == repo
@@ -58,7 +58,7 @@ def test_rejects_multiple_matching_setup_mechanisms(
         encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match="no unique"):
-        LayerSetupResolver(git, bitbake, LayerSetupConfig()).resolve(
+        LayerSetupManager(git, bitbake, LayerSetupConfig()).resolve(
             workspace, "meta-example"
         )
 
@@ -74,7 +74,7 @@ def test_explicit_kas_selection_resolves_ambiguity(
         encoding="utf-8",
     )
     config = LayerSetupConfig(type="kas", path=Path("custom.yml"))
-    result = LayerSetupResolver(git, bitbake, config).resolve(workspace, "meta-example")
+    result = LayerSetupManager(git, bitbake, config).resolve(workspace, "meta-example")
     assert isinstance(result.setup, KasConfig)
 
 
@@ -87,6 +87,6 @@ def test_rejects_duplicate_layer_names(
         LayerInfo("meta-example", repo / "second", 6),
     ]
     with pytest.raises(RuntimeError, match="missing or ambiguous"):
-        LayerSetupResolver(git, bitbake, LayerSetupConfig()).resolve(
+        LayerSetupManager(git, bitbake, LayerSetupConfig()).resolve(
             workspace, "meta-example"
         )
