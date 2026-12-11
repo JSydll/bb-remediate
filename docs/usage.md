@@ -113,9 +113,12 @@ patching:
     work_dir: sources
 ```
 
-Currently, kas includes, overrides, aliases and constrained or patched
-repositories are not supported. Bitbake-setup requires a single unambiguous
-remote and does not support branch-constrained sources.
+Kas includes are supported when they refer to tracked files within the product
+worktree. They are resolved in kas merge order, and pinning updates the file
+that provides the effective commit. Cross-repository includes, overrides, YAML
+aliases, and constrained or patched repositories are not supported.
+Bitbake-setup requires a single unambiguous remote and does not support
+branch-constrained sources.
 
 ### Strategies
 

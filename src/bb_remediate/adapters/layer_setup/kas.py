@@ -1,7 +1,9 @@
-"""Safely update simple, single-file kas layer declarations."""
+"""Safely update kas layer declarations and same-repository includes."""
 
+import copy
 import io
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,11 +15,26 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup, LayerSetupNotFound
 
 
+@dataclass
+class _KasFile:
+    path: Path
+    contents: str
+    document: dict[str, Any]
+
+
+def _merge(target: dict[str, Any], source: dict[str, Any]) -> None:
+    for key, value in source.items():
+        if isinstance(value, dict) and isinstance(target.get(key), dict):
+            _merge(target[key], value)
+        else:
+            target[key] = copy.deepcopy(value)
+
+
 class KasConfig(LayerSetup):
     """Manage a kas declaration in an explicitly selected configuration file.
 
-    Includes and overrides can change the effective source of a pin, so they
-    are rejected until their complete resolution can be verified.
+    Same-repository includes are resolved in kas merge order. Cross-repository
+    includes and overrides are rejected rather than editing the wrong pin.
     """
 
     def __init__(self, git: GitClient, config_path: Path, work_dir: Path) -> None:
@@ -89,7 +106,7 @@ class KasConfig(LayerSetup):
         """
         if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", target_revision):
             raise RuntimeError("Kas target must be a full Git object ID")
-        document, entry, original = self._entry(product_root, repo)
+        source, entry, files = self._entry(product_root, repo)
         revision = entry.get("commit")
         if (
             not isinstance(revision, str)
@@ -104,25 +121,28 @@ class KasConfig(LayerSetup):
         yaml = YAML()
         yaml.preserve_quotes = True
         output = io.StringIO()
-        yaml.dump(document, output)
-        if self.config_path.read_text(encoding="utf-8") != original:
-            raise RuntimeError("Kas file changed during pinning")
-        self.config_path.write_text(output.getvalue(), encoding="utf-8")
+        yaml.dump(source.document, output)
+        if any(f.path.read_text(encoding="utf-8") != f.contents for f in files):
+            raise RuntimeError("Kas configuration changed during pinning")
+        source.path.write_text(output.getvalue(), encoding="utf-8")
         if self.get_declared_revision(product_root, repo) != target_revision:
             raise RuntimeError("Failed to verify updated kas declaration")
-        return [self.config_path.relative_to(product_root.resolve())]
+        return [source.path.relative_to(product_root.resolve())]
 
-    def _entry(self, product_root: Path, repo: Path) -> tuple[Any, Any, str]:
+    def _entry(
+        self, product_root: Path, repo: Path
+    ) -> tuple[_KasFile, dict[str, Any], list[_KasFile]]:
         root = product_root.resolve()
         repo = repo.resolve()
         self._validate_worktree_roots(root, repo)
-        self._validate_config_path(root)
-        original = self.config_path.read_text(encoding="utf-8")
-        document = self._load_document(original)
-        repos = self._validate_document(document)
-        entry = self._find_repo_entry(repos, repo)
-        self._validate_repo_entry(document, entry)
-        return document, entry, original
+        files = self._load_files(root, self.config_path, ())
+        repos, defaults, origins = self._merge_files(files)
+        name, entry = self._find_repo_entry(repos, repo)
+        self._validate_repo_entry(defaults, entry)
+        if name not in origins:
+            raise RuntimeError("Kas repository has no explicit commit")
+        source, source_entry = origins[name]
+        return source, source_entry, files
 
     def _validate_worktree_roots(self, root: Path, repo: Path) -> None:
         if (
@@ -131,45 +151,34 @@ class KasConfig(LayerSetup):
         ):
             raise RuntimeError("Expected Git worktree roots for product and layer")
 
-    def _validate_config_path(self, root: Path) -> None:
-        try:
-            self.config_path.relative_to(root)
-        except ValueError as exc:
-            raise RuntimeError(
-                "Kas configuration is outside the product worktree"
-            ) from exc
-        if self.git.repository_root(self.config_path.parent) != root:
-            raise RuntimeError("Kas configuration belongs to a different repository")
-        if not self.git.is_tracked(root, self.config_path.relative_to(root)):
-            raise RuntimeError(
-                "Kas configuration is not tracked by the product repository"
-            )
+    def _merge_files(
+        self, files: list[_KasFile]
+    ) -> tuple[
+        dict[str, Any],
+        dict[str, Any],
+        dict[str, tuple[_KasFile, dict[str, Any]]],
+    ]:
+        repos: dict[str, Any] = {}
+        defaults: dict[str, Any] = {}
+        origins: dict[str, tuple[_KasFile, dict[str, Any]]] = {}
+        for kas_file in files:
+            document = kas_file.document
+            file_repos = document.get("repos", {})
+            file_defaults = document.get("defaults", {})
+            if not isinstance(file_repos, dict) or not isinstance(file_defaults, dict):
+                raise TypeError("Invalid kas repository configuration")
+            for name, value in file_repos.items():
+                if isinstance(value, dict) and "commit" in value:
+                    origins[name] = (kas_file, value)
+                elif not isinstance(value, dict):
+                    origins.pop(name, None)
+            _merge(repos, file_repos)
+            _merge(defaults, file_defaults)
+        return repos, defaults, origins
 
-    def _load_document(self, original: str) -> Any:
-        yaml = YAML()
-        yaml.preserve_quotes = True
-        try:
-            if any(isinstance(event, AliasEvent) for event in yaml.parse(original)):
-                raise RuntimeError("Kas YAML aliases are not supported")
-            return yaml.load(original)
-        except YAMLError as exc:
-            raise RuntimeError(
-                f"Invalid kas configuration: {self.config_path}"
-            ) from exc
-
-    def _validate_document(self, document: Any) -> dict[Any, Any]:
-        if not isinstance(document, dict) or not isinstance(
-            document.get("header"), dict
-        ):
-            raise TypeError("Invalid kas configuration header")
-        if document["header"].get("includes") or document.get("overrides"):
-            raise RuntimeError("Kas includes and overrides are not supported")
-        repos = document.get("repos")
-        if not isinstance(repos, dict):
-            raise TypeError("Kas configuration has no repositories")
-        return repos
-
-    def _find_repo_entry(self, repos: dict[Any, Any], repo: Path) -> Any:
+    def _find_repo_entry(
+        self, repos: dict[str, Any], repo: Path
+    ) -> tuple[str, dict[str, Any]]:
         matches = []
         for name, entry in repos.items():
             if not isinstance(name, str) or not isinstance(entry, dict):
@@ -182,18 +191,17 @@ class KasConfig(LayerSetup):
             if not isinstance(path, str):
                 raise TypeError("Invalid kas repository path")
             if (self.work_dir / path).resolve() == repo:
-                matches.append(entry)
+                matches.append((name, entry))
         if not matches:
             raise LayerSetupNotFound("Kas repository declaration is missing")
         if len(matches) != 1:
             raise RuntimeError("Kas repository declaration is ambiguous")
         return matches[0]
 
-    def _validate_repo_entry(self, document: Any, entry: Any) -> None:
-        defaults = document.get("defaults", {})
-        if not isinstance(defaults, dict) or not isinstance(
-            defaults.get("repos", {}), dict
-        ):
+    def _validate_repo_entry(
+        self, defaults: dict[str, Any], entry: dict[str, Any]
+    ) -> None:
+        if not isinstance(defaults.get("repos", {}), dict):
             raise TypeError("Invalid kas repository defaults")
         repo_defaults = defaults.get("repos", {})
         if any(
@@ -203,3 +211,51 @@ class KasConfig(LayerSetup):
             raise RuntimeError(
                 "Kas constrained or patched repositories are not supported"
             )
+
+    def _load_document(self, path: Path, contents: str) -> dict[str, Any]:
+        yaml = YAML()
+        yaml.preserve_quotes = True
+        try:
+            if any(isinstance(event, AliasEvent) for event in yaml.parse(contents)):
+                raise RuntimeError("Kas YAML aliases are not supported")
+            document = yaml.load(contents)
+        except YAMLError as exc:
+            raise RuntimeError(f"Invalid kas configuration: {path}") from exc
+        if not isinstance(document, dict) or not isinstance(
+            document.get("header"), dict
+        ):
+            raise TypeError("Invalid kas configuration header")
+        return document
+
+    def _load_files(
+        self, root: Path, path: Path, parents: tuple[Path, ...]
+    ) -> list[_KasFile]:
+        path = path.resolve()
+        try:
+            relative = path.relative_to(root)
+        except ValueError as exc:
+            raise RuntimeError("Kas include is outside the product worktree") from exc
+        if path in parents:
+            raise RuntimeError(f"Circular kas include: {relative}")
+        if self.git.repository_root(path.parent) != root:
+            raise RuntimeError("Kas configuration belongs to a different repository")
+        if not self.git.is_tracked(root, relative):
+            raise RuntimeError(
+                "Kas configuration is not tracked by the product repository"
+            )
+        original = path.read_text(encoding="utf-8")
+        document = self._load_document(path, original)
+        if document.get("overrides"):
+            raise RuntimeError("Kas overrides are not supported")
+        includes = document["header"].get("includes", [])
+        if not isinstance(includes, list):
+            raise TypeError("Invalid kas includes")
+        files = []
+        for include in includes:
+            if isinstance(include, dict):
+                raise TypeError("Cross-repository kas includes are not supported")
+            if not isinstance(include, str):
+                raise TypeError("Invalid kas include")
+            files.extend(self._load_files(root, root / include, (*parents, path)))
+        files.append(_KasFile(path, original, document))
+        return files
