@@ -10,6 +10,7 @@ from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.bitbake_recipes import BitbakeRecipes
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup_resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup_sync import LayerSetupSync
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
@@ -28,7 +29,9 @@ from bb_remediate.tasks import (
     LayerRemediationTask,
     PackageRemediationTask,
 )
+from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
+from bb_remediate.workspace_manager import WorkspaceManager
 
 
 def git(path: Path, *args: str) -> str:
@@ -255,3 +258,149 @@ def test_failed_recipe_build_never_publishes_or_pins(
     assert "refs/heads/bb-remediate/" not in git(
         workspace.root.parent / "source", "show-ref"
     )
+
+
+def test_collecting_multiple_layer_commits_and_synchronizing(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, operations, _ = revision_case
+    root = workspace.root
+    source = root.parent / "source"
+    first = task.remediation_record.current_revision
+    second = task.remediation_record.recommended_revision
+    git(root, "branch", "staging")
+    git(root, "switch", "-qc", "feature")
+    git(layer, "checkout", "-q", "--detach", second)
+    git(root, "add", "layers/meta")
+    git(root, "commit", "-qm", "first pin")
+    (source / "curl.bb").write_text("newer", encoding="utf-8")
+    git(source, "commit", "-qam", "newer")
+    third = git(source, "rev-parse", "HEAD")
+    git(layer, "fetch", "-q", "origin")
+    git(layer, "checkout", "-q", "--detach", third)
+    git(root, "add", "layers/meta")
+    git(root, "commit", "-qm", "second pin")
+    git(root, "switch", "-q", "staging")
+    sync = LayerSetupSync(GitClient(), operations.resolver)
+    sync.synchronize(workspace, task.name)
+    assert git(layer, "rev-parse", "HEAD") == first
+    assert GitClient().cherry_pick_branch(root, "feature", "master")
+    sync.synchronize(workspace, task.name)
+    assert git(layer, "rev-parse", "HEAD") == third
+    assert git(root, "status", "--porcelain") == ""
+
+
+def test_workspace_collects_multiple_layer_pins_and_restores_both_checkouts(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, operations, _ = revision_case
+    root = workspace.root
+    second_source = root.parent / "second-source"
+    second_source.mkdir()
+    git(second_source, "init", "-q")
+    git(second_source, "config", "user.email", "test@example.com")
+    git(second_source, "config", "user.name", "Test")
+    (second_source / "recipe.bb").write_text("old", encoding="utf-8")
+    git(second_source, "add", "recipe.bb")
+    git(second_source, "commit", "-qm", "old")
+    second_old = git(second_source, "rev-parse", "HEAD")
+    (second_source / "recipe.bb").write_text("new", encoding="utf-8")
+    git(second_source, "commit", "-qam", "new")
+    second_new = git(second_source, "rev-parse", "HEAD")
+    git(
+        root,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(second_source),
+        "layers/second",
+    )
+    second_layer = root / "layers/second"
+    git(second_layer, "checkout", "-q", "--detach", second_old)
+    git(root, "add", ".gitmodules", "layers/second")
+    git(root, "commit", "-qm", "add second layer")
+    operations.resolver.bitbake_layers.show_layers.return_value = [
+        LayerInfo(task.name, layer, 5),
+        LayerInfo("second", second_layer, 5),
+    ]
+    config = WorkflowConfig(
+        sbom_path=Path("sbom"),
+        workspace_roots=[root],
+        product_name="test",
+        product_variant="test",
+        product_layer=Path("product"),
+        product_context=Path("context"),
+        image_name="image",
+        main_branch=git(root, "branch", "--show-current"),
+    )
+    manager = WorkspaceManager(
+        GitClient(), config, LayerSetupSync(GitClient(), operations.resolver)
+    )
+    assert manager.recreate_staging_branch()
+    manager.enable_layer_synchronization()
+    manager.create_layer_patch_branch(task)
+
+    git(
+        layer,
+        "checkout",
+        "-q",
+        "--detach",
+        task.remediation_record.recommended_revision,
+    )
+    git(root, "add", "layers/meta")
+    git(root, "commit", "-qm", "first pin")
+    git(second_layer, "checkout", "-q", "--detach", second_new)
+    git(root, "add", "layers/second")
+    git(root, "commit", "-qm", "second pin")
+
+    assert manager.collect_layer_on_staging(task)
+    assert git(root, "log", "-2", "--format=%s").splitlines() == [
+        "second pin",
+        "first pin",
+    ]
+    assert (
+        git(layer, "rev-parse", "HEAD") == task.remediation_record.recommended_revision
+    )
+    assert git(second_layer, "rev-parse", "HEAD") == second_new
+    assert git(root, "status", "--porcelain") == ""
+
+    manager.create_layer_patch_branch(LayerRemediationTask(name="next", packages=[]))
+    assert git(layer, "rev-parse", "HEAD") == task.remediation_record.current_revision
+    assert git(second_layer, "rev-parse", "HEAD") == second_old
+    assert git(root, "status", "--porcelain") == ""
+
+
+def test_sync_refuses_staged_gitlink_changes(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, operations, _ = revision_case
+    target = task.remediation_record.recommended_revision
+    git(layer, "checkout", "-q", "--detach", target)
+    git(workspace.root, "add", "layers/meta")
+    with pytest.raises(RuntimeError, match="unrelated changes"):
+        LayerSetupSync(GitClient(), operations.resolver).synchronize_all(workspace)
+    assert git(layer, "rev-parse", "HEAD") == target
+    assert git(workspace.root, "diff", "--cached", "--name-only") == "layers/meta"
+
+
+def test_sync_refuses_dirty_layer_before_moving_checkout(
+    revision_case: tuple[
+        Workspace, Path, LayerRemediationTask, LayerRevisionOperations, Mock
+    ],
+) -> None:
+    workspace, layer, task, operations, _ = revision_case
+    target = task.remediation_record.recommended_revision
+    git(layer, "checkout", "-q", "--detach", target)
+    (layer / "curl.bb").write_text("local edits", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="uncommitted changes"):
+        LayerSetupSync(GitClient(), operations.resolver).synchronize_all(workspace)
+    assert git(layer, "rev-parse", "HEAD") == target
+    assert (layer / "curl.bb").read_text(encoding="utf-8") == "local edits"

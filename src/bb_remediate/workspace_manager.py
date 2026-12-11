@@ -18,6 +18,7 @@ from bb_remediate import (
     PATCH_LAYER_BRANCH_PREFIX,
 )
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup_sync import LayerSetupSync
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
@@ -30,12 +31,18 @@ class WorkspaceManager:
     workspaces are assigned consistently to package tasks.
     """
 
-    def __init__(self, git: GitClient, config: WorkflowConfig) -> None:
+    def __init__(
+        self,
+        git: GitClient,
+        config: WorkflowConfig,
+        layer_sync: LayerSetupSync | None = None,
+    ) -> None:
         """Initialize the manager and prepare all configured workspaces.
 
         Args:
             git: Git operations interface used to manage branches and commits.
             config: Workflow configuration containing workspace and branch settings.
+            layer_sync: Optional layer checkout synchronizer for layer patching.
 
         Raises:
             ValueError: If no workspace root is configured.
@@ -46,6 +53,8 @@ class WorkspaceManager:
             raise ValueError("At least one workspace root is required")
         self.git = git
         self.config = config
+        self.layer_sync = layer_sync
+        self._sync_layers = False
         self._workspaces: dict[Path, Workspace] = {}
         for root in config.workspace_roots:
             resolved_root = root.resolve()
@@ -61,6 +70,20 @@ class WorkspaceManager:
             )
         self.integration_workspace = config.workspace_roots[0].resolve()
         self.integration_context = self._workspaces[self.integration_workspace]
+
+    def enable_layer_synchronization(self) -> None:
+        """Synchronize all configured workspaces before processing layer tasks."""
+        if self.layer_sync is None:
+            raise RuntimeError("Layer checkout synchronization is not configured")
+        for workspace in self._workspaces.values():
+            self.layer_sync.synchronize_all(workspace)
+        self._sync_layers = True
+
+    def _synchronize_layers(self, root: Path) -> None:
+        if self._sync_layers:
+            if self.layer_sync is None or root.resolve() not in self._workspaces:
+                raise RuntimeError(f"No layer synchronizer for workspace {root}")
+            self.layer_sync.synchronize_all(self._workspaces[root.resolve()])
 
     def get_workspace(
         self,
@@ -350,6 +373,7 @@ class WorkspaceManager:
         return self._collect_on_staging(
             branch,
             workspace or self.get_workspace(task),
+            collect_all=True,
         )
 
     def cleanup_completed_branches(self) -> bool:
@@ -413,6 +437,7 @@ class WorkspaceManager:
             )
         if not succeeded:
             raise RuntimeError(f"Unable to prepare branch {branch} in {workspace}")
+        self._synchronize_layers(workspace)
 
     def publish_branch(
         self,
@@ -453,6 +478,8 @@ class WorkspaceManager:
         self,
         branch: str,
         source_workspace: Path | Workspace,
+        *,
+        collect_all: bool = False,
     ) -> bool:
         source_root = self.workspace_root(source_workspace)
         target = self.integration_workspace
@@ -466,13 +493,21 @@ class WorkspaceManager:
 
         if not self.git.checkout_branch(target, self.config.staging_branch):
             return False
+        self._synchronize_layers(target)
         if source_root != target and not self.git.fetch_branch(target, branch):
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
         reference = f"origin/{branch}" if source_root != target else branch
         if self.git.is_merged(target, reference, self.config.staging_branch):
             return True
-        return self.git.cherry_pick(target, reference)
+        succeeded = (
+            self.git.cherry_pick_branch(target, reference, self.config.main_branch)
+            if collect_all
+            else self.git.cherry_pick(target, reference)
+        )
+        if succeeded:
+            self._synchronize_layers(target)
+        return succeeded
 
     @staticmethod
     def _task_branch(prefix: str, identifier: str) -> str:

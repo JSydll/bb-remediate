@@ -119,6 +119,13 @@ authoritative configuration that contains the effective overrides.
 Mutating operations require layer repositories to be inside the task
 workspace. Configuration files must be tracked by the product repository;
 generated bitbake-setup fixed-revision snapshots are not modified.
+When layer tasks are present, all active external layers must have a unique
+supported setup and a full commit pin. Their clean checkouts are synchronized
+after product branch switches and staging collection; unavailable commits,
+dirty worktrees, and unsupported setups stop the workflow. Each workspace
+must have its own layer checkouts. Synchronization needs a working BitBake
+environment and may require the pinned commit to be locally available or
+advertised by the declared origin.
 
 ## WORK IN PROGRESS
 

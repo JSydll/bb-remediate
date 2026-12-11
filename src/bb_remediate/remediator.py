@@ -440,6 +440,8 @@ class Remediator:
             task
             for task in self.task_factory.create_layer_tasks(assessed_package_tasks)
         ]
+        if layer_tasks:
+            self.workspace_manager.enable_layer_synchronization()
         package_tasks = [
             task
             for task in assessed_package_tasks

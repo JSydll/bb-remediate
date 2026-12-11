@@ -84,6 +84,12 @@ class GitClient:
         """
         return self._has_only_paths(workspace, paths)
 
+    def is_index_clean(self, workspace: Path) -> bool:
+        """Return whether the index matches HEAD, including submodule entries."""
+        return self._succeeded(
+            workspace, ("diff", "--cached", "--quiet", "--ignore-submodules=none")
+        )
+
     def current_branch(self, workspace: Path) -> str:
         """Get the checked-out branch.
 
@@ -425,6 +431,49 @@ class GitClient:
         if changes.returncode:
             raise RuntimeError("Unable to inspect layer commit paths")
         return [Path(path) for path in changes.stdout.split("\0") if path]
+
+    def cherry_pick_branch(self, workspace: Path, branch: str, base: str) -> bool:
+        """Cherry-pick every linear commit on a branch since its base.
+
+        Args:
+            workspace: Clean destination worktree.
+            branch: Task branch to collect.
+            base: Branch from which the task branch diverged.
+
+        Returns:
+            Whether all task commits were collected. Conflicts may leave a
+            cherry-pick in progress for manual resolution.
+        """
+        if not self.is_clean(workspace):
+            self.logger.warning("Cannot collect into dirty workspace %s", workspace)
+            return False
+        common = self._run(workspace, "merge-base", branch, base, log_failure=False)
+        if common.returncode or not common.stdout.strip():
+            self.logger.warning("Cannot find task branch base in %s", workspace)
+            return False
+        history = self._run(
+            workspace,
+            "rev-list",
+            "--reverse",
+            "--topo-order",
+            "--parents",
+            f"{common.stdout.strip()}..{branch}",
+            log_failure=False,
+        )
+        if history.returncode:
+            self.logger.warning("Cannot inspect task branch history in %s", workspace)
+            return False
+        commits = [line.split() for line in history.stdout.splitlines()]
+        if any(len(fields) != 2 for fields in commits):
+            self.logger.warning(
+                "Cannot collect merge commits from task branch %s", branch
+            )
+            return False
+        if not commits:
+            return True
+        return self._succeeded(
+            workspace, ("cherry-pick", *(fields[0] for fields in commits))
+        )
 
     def commit_paths(
         self,

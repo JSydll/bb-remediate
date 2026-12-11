@@ -15,6 +15,7 @@ from bb_remediate.adapters.bitbake_layers import BitbakeLayers
 from bb_remediate.adapters.bitbake_recipes import BitbakeRecipes
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup_resolver import LayerSetupResolver
+from bb_remediate.adapters.layer_setup_sync import LayerSetupSync
 from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
@@ -46,15 +47,17 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
     devtool = BitbakeDevtool()
     git = GitClient()
-    workspace_manager = WorkspaceManager(git, config)
+    layer_resolver = LayerSetupResolver(
+        git, BitbakeLayers(), config.patcher_config.layer_setup
+    )
+    workspace_manager = WorkspaceManager(
+        git, config, LayerSetupSync(git, layer_resolver)
+    )
 
     agent_cli = create_agent_cli(config)
     assessment_engine = AssessmentEngine(
         VulnScoutAgent(config),
         config,
-    )
-    layer_resolver = LayerSetupResolver(
-        git, BitbakeLayers(), config.patcher_config.layer_setup
     )
     recipes = BitbakeRecipes()
     recipe_version_update_cherrypick = RecipeCherryPickStrategy(

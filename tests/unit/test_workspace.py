@@ -212,6 +212,14 @@ def test_workspace_manager_requires_a_workspace_root() -> None:
         WorkspaceManager(GitClient(), make_config())
 
 
+def test_workspace_manager_requires_synchronizer_for_layer_tasks(
+    tmp_path: Path,
+) -> None:
+    manager = WorkspaceManager(Mock(spec=GitClient), make_config(tmp_path))
+    with pytest.raises(RuntimeError, match="synchronization is not configured"):
+        manager.enable_layer_synchronization()
+
+
 def test_task_workspace_captures_bitbake_and_ai_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

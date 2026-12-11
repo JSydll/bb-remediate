@@ -151,6 +151,11 @@ class FakeGit:
         repo.integrated.setdefault(repo.current, set()).add(commit)
         return True
 
+    def cherry_pick_branch(self, workspace: Path, branch: str, base: str) -> bool:
+        """Integrate a task branch in the fake repository."""
+        self._require_known(self._repo(workspace), base)
+        return self.cherry_pick(workspace, branch)
+
 
 @dataclass
 class PullRequest:
