@@ -89,9 +89,13 @@ class FakeGit:
         repo = self._repo(workspace)
         return branch == self.main_branch or branch in repo.pushed
 
-    def fetch_branch(self, workspace: Path, branch: str) -> bool:
+    def fetch_ref(
+        self, workspace: Path, branch: str, *, update_tracking: bool = True
+    ) -> bool:
         """Fetch a known fake remote branch."""
-        self._log("fetch_branch", branch)
+        if not update_tracking:
+            raise NotImplementedError("FakeGitClient only fetches tracking branches")
+        self._log("fetch_ref", branch)
         if not self.remote_branch_exists(workspace, branch):
             return False
         self._repo(workspace).branches.add(f"origin/{branch}")
@@ -107,8 +111,12 @@ class FakeGit:
         self._log("list_branches", prefix)
         return sorted(b for b in self._repo(workspace).branches if b.startswith(prefix))
 
-    def list_remote_branches(self, workspace: Path, prefix: str) -> list[str]:
+    def list_remote_branches(
+        self, workspace: Path, prefix: str, *, include_tags_and_oids: bool = False
+    ) -> list[str]:
         """List pushed branches starting with ``prefix``."""
+        if include_tags_and_oids:
+            raise NotImplementedError("FakeGit only lists branch names")
         self._log("list_remote_branches", prefix)
         return sorted(b for b in self._repo(workspace).pushed if b.startswith(prefix))
 

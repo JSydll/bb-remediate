@@ -149,7 +149,7 @@ def make_remediator(
     workspace_manager.cleanup_completed_branches.return_value = True
     workspace_manager.git.head_commit.return_value = "feature-head"
     workspace_manager.git.head_commit_at_ref.return_value = "feature-head"
-    workspace_manager.git.fetch_branch.return_value = True
+    workspace_manager.git.fetch_ref.return_value = True
     workspace_manager.git.list_remote_branches.return_value = []
     workspace_manager.git.read_file_at_ref.return_value = "approved"
     workspace_manager.get_reassessment_branch_name.side_effect = lambda task: (

@@ -9,6 +9,7 @@ import logging
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal, overload
 
 
 class GitClient:
@@ -640,19 +641,26 @@ class GitClient:
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
 
-    def origin_matches(self, workspace: Path, expected_url: str) -> bool:
-        """Check that the only fetch and push URLs match the setup URL.
+    def origin_matches(
+        self, workspace: Path, expected_url: str, *, fetch_only: bool = False
+    ) -> bool:
+        """Check that the origin URLs match the setup URL.
 
         Args:
             workspace: Layer repository worktree.
             expected_url: URL declared in the product setup.
+            fetch_only: Check only the fetch URL, not the push URL.
 
         Returns:
-            Whether both effective origin URLs match exactly.
+            Whether the requested effective origin URLs match exactly.
         """
         fetch = self._run(
             workspace, "remote", "get-url", "--all", "origin", log_failure=False
         )
+        if fetch.returncode != 0 or fetch.stdout.splitlines() != [expected_url]:
+            return False
+        if fetch_only:
+            return True
         push = self._run(
             workspace,
             "remote",
@@ -662,29 +670,42 @@ class GitClient:
             "origin",
             log_failure=False,
         )
-        return (
-            fetch.returncode == 0
-            and push.returncode == 0
-            and fetch.stdout.splitlines() == [expected_url]
-            and push.stdout.splitlines() == [expected_url]
-        )
+        return push.returncode == 0 and push.stdout.splitlines() == [expected_url]
 
-    def fetch_branch(self, workspace: Path, branch: str) -> bool:
-        """Fetch one remote branch into its ``origin/<branch>`` tracking ref.
+    def fetch_ref(
+        self, workspace: Path, reference: str, *, update_tracking: bool = True
+    ) -> bool:
+        """Fetch a remote branch or an advertised branch or tag ref.
 
         Args:
-            workspace: Repository path in which to fetch the branch.
-            branch: Remote branch name to fetch.
+            workspace: Repository path in which to fetch.
+            reference: Branch name when updating its tracking ref, otherwise a
+                full branch or tag ref.
+            update_tracking: Update ``origin/<branch>`` instead of fetching
+                without changing local refs or FETCH_HEAD.
 
         Returns:
             ``True`` if the fetch succeeded.
         """
+        if not update_tracking:
+            valid = self._run(
+                workspace, "check-ref-format", reference, log_failure=False
+            )
+            if valid.returncode or not reference.startswith(
+                ("refs/heads/", "refs/tags/")
+            ):
+                self.logger.warning("Invalid remote ref %s", reference)
+                return False
+            return self._succeeded(
+                workspace,
+                ("fetch", "--no-tags", "--no-write-fetch-head", "origin", reference),
+            )
         return self._succeeded(
             workspace,
             (
                 "fetch",
                 "origin",
-                f"+refs/heads/{branch}:refs/remotes/origin/{branch}",
+                f"+refs/heads/{reference}:refs/remotes/origin/{reference}",
             ),
         )
 
@@ -715,20 +736,59 @@ class GitClient:
             branch for branch in result.stdout.splitlines() if branch.startswith(prefix)
         ]
 
-    def list_remote_branches(self, workspace: Path, prefix: str) -> list[str]:
-        """List authoritative remote branches matching a prefix."""
-        result = self._run(
-            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{prefix}*"
-        )
+    @overload
+    def list_remote_branches(
+        self,
+        workspace: Path,
+        prefix: str,
+        *,
+        include_tags_and_oids: Literal[False] = False,
+    ) -> list[str]: ...
+
+    @overload
+    def list_remote_branches(
+        self, workspace: Path, prefix: str, *, include_tags_and_oids: Literal[True]
+    ) -> dict[str, str]: ...
+
+    def list_remote_branches(
+        self, workspace: Path, prefix: str, *, include_tags_and_oids: bool = False
+    ) -> list[str] | dict[str, str]:
+        """List remote branches, optionally including tags and object IDs.
+
+        Args:
+            workspace: Repository containing the remote.
+            prefix: Prefix of branch and tag names to include.
+            include_tags_and_oids: Return full ref names and object IDs,
+                including peeled ``^{}`` entries for annotated tags.
+
+        Returns:
+            Sorted branch names by default, or a mapping of full refs to their
+            advertised object IDs when details are requested.
+
+        Raises:
+            RuntimeError: If the remote cannot be inspected or its output is invalid.
+        """
+        args = ["ls-remote", "--heads"]
+        if include_tags_and_oids:
+            args.append("--tags")
+        args.extend(("origin", f"refs/heads/{prefix}*"))
+        if include_tags_and_oids:
+            args.append(f"refs/tags/{prefix}*")
+        result = self._run(workspace, *args)
         if result.returncode != 0:
             raise RuntimeError(f"Unable to list remote branches with prefix {prefix}")
-        branches = []
+        refs: dict[str, str] = {}
+        allowed_prefixes = (f"refs/heads/{prefix}",)
+        if include_tags_and_oids:
+            allowed_prefixes += (f"refs/tags/{prefix}",)
         for line in result.stdout.splitlines():
             parts = line.split()
-            if len(parts) != 2 or not parts[1].startswith(f"refs/heads/{prefix}"):
+            if len(parts) != 2 or not parts[1].startswith(allowed_prefixes):
                 raise RuntimeError(f"Invalid remote branch listing: {line}")
-            branches.append(parts[1].removeprefix("refs/heads/"))
-        return sorted(branches)
+            refs[parts[1]] = parts[0]
+        if include_tags_and_oids:
+            return dict(sorted(refs.items()))
+        return sorted(ref.removeprefix("refs/heads/") for ref in refs)
 
     def list_changed_files(
         self, workspace: Path, base: str, reference: str | None = None

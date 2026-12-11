@@ -1,9 +1,13 @@
 """Tests for revision strategy contracts."""
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
+from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup.resolver import LayerSetupResolver
 from bb_remediate.patching.revision_strategy import (
     LayerRevisionUpdateAction,
     LayerRevisionUpdateStrategy,
@@ -30,7 +34,6 @@ def _workspace(tmp_path: Path) -> Workspace:
     ("strategy", "name"),
     [
         (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
-        (LayerRevisionUpdateStrategy(), "layer_revision_update"),
         (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
     ],
 )
@@ -71,15 +74,6 @@ def test_package_upgrade_requires_configured_sbom_artifact_path(
             ),
         ),
         (
-            LayerRevisionUpdateStrategy(),
-            "layer_revision_update",
-            LayerRevisionUpdateAction(
-                base_revision="base",
-                target_revision="fixed",
-                impact_assessment="Reviewed.",
-            ),
-        ),
-        (
             PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")),
             "package_upgrade",
             PackageUpgradeAction(recipe="curl", target_version="8.1"),
@@ -113,7 +107,12 @@ def test_unimplemented_strategy_fails_closed_on_owned_candidate(
     ("strategy", "name"),
     [
         (RecipeCherryPickStrategy(), "recipe_version_update_cherrypick"),
-        (LayerRevisionUpdateStrategy(), "layer_revision_update"),
+        (
+            LayerRevisionUpdateStrategy(
+                Mock(spec=GitClient), Mock(spec=LayerSetupResolver), Mock(spec=Bitbake)
+            ),
+            "layer_revision_update",
+        ),
         (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
     ],
 )

@@ -386,7 +386,7 @@ def test_remote_review_recovery_and_gating(
     elif state == "merged":
         run_git(repository, "merge", "--no-ff", "--no-edit", branch)
         run_git(repository, "push", "origin", "main")
-    assert manager.git.fetch_branch(repository, "main")
+    assert manager.git.fetch_ref(repository, "main")
     backend = Mock(spec=PullRequestBackend)
     backend.list_open.return_value = {"pr": branch} if state == "open" else {}
     backend.list_all.return_value = (
@@ -505,7 +505,7 @@ def test_workspace_manager_collects_task_into_staging(tmp_path: Path) -> None:
 
     assert manager.collect_on_staging(make_package_task(), feature_head="feature-head")
     git.checkout_branch.assert_called_once_with(integration, "bb-remediate/staging")
-    git.fetch_branch.assert_called_once_with(
+    git.fetch_ref.assert_called_once_with(
         integration,
         "bb-remediate/patch/package-a",
     )
@@ -730,7 +730,7 @@ def test_rebase_does_not_overwrite_concurrent_remote_change(
         run_git(other, "add", "concurrent.txt")
         run_git(other, "commit", "-m", "concurrent")
         run_git(other, "push")
-        assert manager.git.fetch_branch(workspace, task.feature_branch)
+        assert manager.git.fetch_ref(workspace, task.feature_branch)
         return original_rebase(workspace, upstream)
 
     monkeypatch.setattr(manager.git, "rebase_branch", concurrent_update)

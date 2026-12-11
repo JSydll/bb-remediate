@@ -121,7 +121,7 @@ class AssessmentTaskFactory:
         """
         git = self.workspace_manager.git
         integration_workspace = Path(self.workspace_manager.integration_workspace)
-        if not git.fetch_branch(integration_workspace, self.config.main_branch):
+        if not git.fetch_ref(integration_workspace, self.config.main_branch):
             raise RuntimeError("Unable to fetch main for assessment discovery")
         branch_locations: dict[str, tuple[Path, str]] = {
             self.config.main_branch: (
@@ -147,7 +147,7 @@ class AssessmentTaskFactory:
                 continue
             branches.add(branch)
         for branch in sorted(branches):
-            if not git.fetch_branch(integration_workspace, branch):
+            if not git.fetch_ref(integration_workspace, branch):
                 raise RuntimeError(f"Unable to fetch assessment branch {branch}")
             branch_locations[branch] = (
                 integration_workspace,

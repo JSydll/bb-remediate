@@ -79,6 +79,17 @@ def test_verifies_metadata_versions_without_building(
     )
 
 
+@pytest.mark.parametrize("requirements", [{}, {"curl": []}, {"curl": [""]}])
+def test_rejects_missing_version_requirements(
+    recipe_workspace: tuple[Mock, Path], requirements: dict[str, list[str]]
+) -> None:
+    workspace, layer = recipe_workspace
+
+    with pytest.raises(RuntimeError, match="fixed-version requirements"):
+        Bitbake().verify_recipe_versions(workspace, layer, requirements)
+    workspace.run.assert_not_called()
+
+
 def test_rejects_version_below_fixed_requirement(
     recipe_workspace: tuple[Mock, Path],
 ) -> None:

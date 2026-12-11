@@ -102,6 +102,11 @@ class Bitbake:
         Raises:
             RuntimeError: If metadata or version requirements cannot be verified.
         """
+        if not requirements or any(
+            not versions or any(not version for version in versions)
+            for versions in requirements.values()
+        ):
+            raise RuntimeError("Every recipe must have fixed-version requirements")
         evidence = []
         for recipe, minimums in sorted(requirements.items()):
             metadata = self._parse_recipe_identity_and_version(

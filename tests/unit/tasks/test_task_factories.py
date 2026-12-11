@@ -132,7 +132,7 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
     manager.integration_workspace = tmp_path
     manager.git.list_branches.return_value = ["bb-remediate/assessment/local"]
     manager.git.list_remote_branches.return_value = ["bb-remediate/assessment/open"]
-    manager.git.fetch_branch.return_value = True
+    manager.git.fetch_ref.return_value = True
     proposals = {
         "origin/main": package_record("CVE-2025-0001"),
         "origin/bb-remediate/assessment/open": package_record("CVE-2025-0002"),
@@ -161,7 +161,7 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
     assert len(tasks) == 1
     assert tasks[0].name == "demo"
     assert list(tasks[0].records) == ["CVE-2025-0003"]
-    assert manager.git.fetch_branch.call_args_list == [
+    assert manager.git.fetch_ref.call_args_list == [
         call(tmp_path, "main"),
         call(tmp_path, "bb-remediate/assessment/open"),
     ]
