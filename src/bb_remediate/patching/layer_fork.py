@@ -179,6 +179,8 @@ class LayerForkManager:
             raise RuntimeError(f"Layer {layer} is not configured as a fork")
         repository = self.resolver.resolve(workspace, layer)
         root = workspace.root.resolve()
+        if not repository.repo_path.is_relative_to(root):
+            raise RuntimeError("Layer repository must be isolated inside the workspace")
         base = repository.setup.validate_base(root, repository.repo_path)
         url = repository.setup.remote_url(root, repository.repo_path)
         if not self.git.origin_matches(repository.repo_path, url):

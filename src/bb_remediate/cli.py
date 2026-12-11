@@ -11,7 +11,10 @@ from bb_remediate._version import __version__
 from bb_remediate.adapters.agents import create_agent_cli
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
+from bb_remediate.adapters.bitbake_layers import BitbakeLayers
+from bb_remediate.adapters.bitbake_recipes import BitbakeRecipes
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup_resolver import LayerSetupResolver
 from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
@@ -19,6 +22,7 @@ from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
 )
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.patching.code_patcher import CodePatcher
+from bb_remediate.patching.layer_revision_operations import LayerRevisionOperations
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchSchedulerFactory
 from bb_remediate.patching.revision_patcher import RevisionPatcher
@@ -47,7 +51,12 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         config,
     )
     recipe_version_update_cherrypick = RecipeCherryPickStrategy()
-    layer_revision_update = LayerRevisionUpdateStrategy()
+    layer_resolver = LayerSetupResolver(
+        git, BitbakeLayers(), config.patcher_config.layer_setup
+    )
+    layer_revision_update = LayerRevisionUpdateStrategy(
+        LayerRevisionOperations(git, layer_resolver, BitbakeRecipes())
+    )
     package_upgrade = PackageUpgradeStrategy(
         build_sbom_path=config.build_sbom_path,
     )

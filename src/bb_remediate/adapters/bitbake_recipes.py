@@ -33,6 +33,11 @@ class BitbakeRecipes:
         executable = shutil.which("bitbake", path=workspace.env.get("PATH", ""))
         if executable is None:
             raise RuntimeError("BitBake executable is not available in the workspace")
+        if not requirements or any(
+            not versions or any(not version for version in versions)
+            for versions in requirements.values()
+        ):
+            raise RuntimeError("Every recipe must have fixed-version requirements")
         lib_dir = Path(executable).resolve().parent.parent / "lib"
         evidence = []
         for recipe, minimums in sorted(requirements.items()):

@@ -6,6 +6,7 @@ workspaces.
 """
 
 import logging
+import re
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
@@ -544,9 +545,6 @@ class GitClient:
         Returns:
             Whether both effective origin URLs match exactly.
         """
-        fetch = self._run(
-            workspace, "remote", "get-url", "--all", "origin", log_failure=False
-        )
         push = self._run(
             workspace,
             "remote",
@@ -557,11 +555,100 @@ class GitClient:
             log_failure=False,
         )
         return (
-            fetch.returncode == 0
+            self.origin_fetch_matches(workspace, expected_url)
             and push.returncode == 0
-            and fetch.stdout.splitlines() == [expected_url]
             and push.stdout.splitlines() == [expected_url]
         )
+
+    def origin_fetch_matches(self, workspace: Path, expected_url: str) -> bool:
+        """Check that the only origin fetch URL matches the setup URL.
+
+        Args:
+            workspace: Layer repository worktree.
+            expected_url: URL declared in the product setup.
+
+        Returns:
+            Whether the effective origin fetch URL matches exactly.
+        """
+        fetch = self._run(
+            workspace, "remote", "get-url", "--all", "origin", log_failure=False
+        )
+        return fetch.returncode == 0 and fetch.stdout.splitlines() == [expected_url]
+
+    def advertised_ref(
+        self, workspace: Path, expected_url: str, commit: str
+    ) -> str | None:
+        """Find a remote branch or tag whose advertised tip is a commit.
+
+        Args:
+            workspace: Layer repository worktree.
+            expected_url: URL declared in the product setup.
+            commit: Full target commit object ID.
+
+        Returns:
+            An advertised ref to fetch, or ``None`` if no ref names the commit.
+
+        Raises:
+            RuntimeError: If the origin or its advertised refs cannot be read.
+        """
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+            raise RuntimeError("Layer target must be a full Git object ID")
+        if not self.origin_fetch_matches(workspace, expected_url):
+            raise RuntimeError("Layer origin does not match the product setup")
+        result = self._run(
+            workspace, "ls-remote", "--heads", "--tags", "origin", log_failure=False
+        )
+        if result.returncode:
+            raise RuntimeError("Unable to inspect layer remote refs")
+        for line in result.stdout.splitlines():
+            fields = line.split("\t")
+            if len(fields) == 2 and fields[0] == commit:
+                ref = fields[1].removesuffix("^{}")
+                if ref.startswith(("refs/heads/", "refs/tags/")):
+                    return ref
+        return None
+
+    def fetch_ref(self, workspace: Path, ref: str) -> None:
+        """Fetch an advertised branch or tag without changing local refs.
+
+        Args:
+            workspace: Layer repository worktree.
+            ref: Full branch or tag ref returned by ``advertised_ref``.
+
+        Raises:
+            RuntimeError: If the ref is invalid or cannot be fetched.
+        """
+        valid = self._run(workspace, "check-ref-format", ref, log_failure=False)
+        if valid.returncode or not ref.startswith(("refs/heads/", "refs/tags/")):
+            raise RuntimeError("Invalid layer remote ref")
+        result = self._run(
+            workspace,
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            ref,
+            log_failure=False,
+        )
+        if result.returncode:
+            raise RuntimeError("Unable to fetch layer remote ref")
+
+    def checkout_detached(self, workspace: Path, commit: str) -> None:
+        """Check out a commit without changing a branch.
+
+        Args:
+            workspace: Layer repository worktree.
+            commit: Full commit object ID.
+
+        Raises:
+            RuntimeError: If the worktree is dirty or checkout fails.
+        """
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
+            raise RuntimeError("Layer target must be a full Git object ID")
+        if not self.is_clean(workspace):
+            raise RuntimeError("Layer worktree must be clean before checkout")
+        if not self._succeeded(workspace, ("switch", "--detach", commit)):
+            raise RuntimeError("Unable to check out layer revision")
 
     def publish_new_branch(
         self, workspace: Path, branch: str, expected_url: str

@@ -81,10 +81,13 @@ configuration. See the [example configuration](examples/workflow.yaml).
 For recipe cherry-picks, set `fork: true` under the affected layer in
 `patching.upstream_layers` only when its existing setup URL is a writable
 downstream fork. The previous `fork_url` setting is no longer accepted.
-Layer-revision and cherry-pick strategy operations are not yet implemented.
+Reviewed layer revision updates require a full commit ID advertised as a remote
+branch or tag tip; the tool checks recipe versions and builds before committing
+the product pin. Automatic recipe cherry-pick candidate discovery is not yet
+implemented.
 
-The layer setup resolver (not yet wired into the workflow) recognizes
-submodules, `kas*.yml` / `kas*.yaml` in the product worktree root, and
+The layer setup resolver recognizes submodules, `kas*.yml` / `kas*.yaml` in
+the product worktree root, and
 `config/config-upstream.json` from bitbake-setup. When the active setup is
 elsewhere or detection is ambiguous, select it:
 
@@ -103,8 +106,9 @@ Separate bitbake-setup source overrides are not discovered; select an
 authoritative configuration that contains the effective overrides.
 The `LayerForkManager` building block commits or cherry-picks scoped layer
 changes, publishes a new branch to the declared fork, and then updates the
-product pin. Strategy discovery and recipe verification are still required
-before the workflow can use it.
+product pin. Recipe cherry-pick discovery and validation are still required
+before the workflow can use it. Mutating operations require layer repositories
+to be inside the task workspace.
 
 ## WORK IN PROGRESS
 
