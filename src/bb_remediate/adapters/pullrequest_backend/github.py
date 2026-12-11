@@ -9,6 +9,12 @@ from typing import Any
 class GitHubBackend:
     """Create and inspect pull requests using an authenticated ``gh`` CLI."""
 
+    def __init__(self, timeout_seconds: float = 300.0) -> None:
+        """Initialize the backend with a bounded GitHub CLI timeout."""
+        if timeout_seconds <= 0:
+            raise ValueError("GitHub CLI timeout must be positive")
+        self.timeout_seconds = timeout_seconds
+
     def _execute(self, workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
         try:
             result = subprocess.run(
@@ -17,10 +23,16 @@ class GitHubBackend:
                 capture_output=True,
                 text=True,
                 check=False,
+                timeout=self.timeout_seconds,
             )
         except FileNotFoundError as error:
             raise RuntimeError(
                 "GitHub CLI 'gh' is required to use the GitHub pull-request backend"
+            ) from error
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"GitHub CLI command timed out in {workspace} "
+                f"after {self.timeout_seconds:g}s"
             ) from error
 
         if result.returncode != 0:

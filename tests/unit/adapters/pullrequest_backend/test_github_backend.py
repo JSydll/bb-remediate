@@ -149,3 +149,17 @@ def test_gh_failure_is_reported(
 
     with pytest.raises(RuntimeError, match="authentication required"):
         GitHubBackend().list_open(tmp_path, "bb-remediate/")
+
+
+def test_gh_timeout_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def timeout(*_args: object, **_kwargs: object) -> None:
+        raise subprocess.TimeoutExpired(["gh", "pr", "list"], 1)
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run", timeout
+    )
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        GitHubBackend(timeout_seconds=1).list_open(tmp_path, "bb-remediate/")

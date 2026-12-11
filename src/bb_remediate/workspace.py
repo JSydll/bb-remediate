@@ -39,6 +39,7 @@ class Workspace:
         *,
         init_script: Path | None = None,
         build_dir: Path | None = None,
+        setup_timeout_seconds: float = 300.0,
     ) -> Workspace:
         """Create a workspace context and capture its exported environment.
 
@@ -68,23 +69,32 @@ class Workspace:
 
         env = os.environ.copy()
         if init_script is not None:
+            if setup_timeout_seconds <= 0:
+                raise ValueError("Workspace setup timeout must be positive")
             script = init_script.expanduser().resolve()
-            result = subprocess.run(
-                [
-                    "bash",
-                    "--noprofile",
-                    "--norc",
-                    "-c",
-                    'source "$1" "$2" >/dev/null && env -0',
-                    "bb-remediate",
-                    str(script),
-                    str(configured_build_dir),
-                ],
-                cwd=root,
-                env=env,
-                capture_output=True,
-                check=False,
-            )
+            try:
+                result = subprocess.run(
+                    [
+                        "bash",
+                        "--noprofile",
+                        "--norc",
+                        "-c",
+                        'source "$1" "$2" >/dev/null && env -0',
+                        "bb-remediate",
+                        str(script),
+                        str(configured_build_dir),
+                    ],
+                    cwd=root,
+                    env=env,
+                    capture_output=True,
+                    check=False,
+                    timeout=setup_timeout_seconds,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError(
+                    f"Workspace setup timed out after "
+                    f"{setup_timeout_seconds:g}s for {root}"
+                ) from error
             if result.returncode != 0:
                 stderr = result.stderr.decode(errors="replace").strip()
                 raise RuntimeError(
@@ -108,6 +118,7 @@ class Workspace:
         check: bool = False,
         capture_output: bool = False,
         text: bool = True,
+        timeout: float = 3600.0,
     ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
         """Run a command using this workspace's directory and environment.
 
@@ -121,6 +132,7 @@ class Workspace:
             capture_output: If ``True``, capture standard output and error.
             text: If ``True``, decode captured output as text; otherwise return
                 bytes.
+            timeout: Maximum seconds to wait for the command.
 
         Returns:
             The completed subprocess result.
@@ -129,15 +141,26 @@ class Workspace:
             subprocess.CalledProcessError: If ``check`` is true and the command
                 returns a non-zero status.
             OSError: If the executable cannot be started.
+            RuntimeError: If the command exceeds its timeout.
         """
-        return subprocess.run(
-            list(command),
-            cwd=cwd or self.build_dir,
-            env={**self.env, **(env or {})},
-            check=check,
-            capture_output=capture_output,
-            text=text,
-        )
+        if timeout <= 0:
+            raise ValueError("Workspace command timeout must be positive")
+        try:
+            return subprocess.run(
+                list(command),
+                cwd=cwd or self.build_dir,
+                env={**self.env, **(env or {})},
+                check=check,
+                capture_output=capture_output,
+                text=text,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired as error:
+            rendered_command = " ".join(command)
+            raise RuntimeError(
+                f"Workspace command timed out after {timeout:g}s in "
+                f"{cwd or self.build_dir}: {rendered_command}"
+            ) from error
 
     def __hash__(self) -> int:
         """Return a hash based on the repository root.
