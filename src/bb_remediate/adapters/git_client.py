@@ -56,20 +56,6 @@ class GitClient:
     ) -> bool:
         return self._run(workspace, *args, env=env).returncode == 0
 
-    def _has_only_paths(self, workspace: Path, paths: list[Path]) -> bool:
-        result = self._run(
-            workspace,
-            "status",
-            "--porcelain",
-            "--untracked-files=all",
-            "-z",
-        )
-        if result.returncode != 0:
-            return False
-        expected = {str(path) for path in paths}
-        changed = {entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3}
-        return changed <= expected
-
     def current_branch(self, workspace: Path) -> str:
         """Get the checked-out branch.
 
@@ -119,20 +105,129 @@ class GitClient:
             )
         return result.stdout.strip()
 
+    def repository_root(self, path: Path) -> Path:
+        """Return the root of the Git worktree containing ``path``.
+
+        Args:
+            path: Directory inside a Git worktree.
+
+        Returns:
+            Resolved worktree root.
+
+        Raises:
+            RuntimeError: If Git cannot identify a worktree.
+        """
+        result = self._run(path, "rev-parse", "--show-toplevel")
+        if result.returncode:
+            raise RuntimeError(f"Unable to identify Git worktree for {path}")
+        return Path(result.stdout.strip()).resolve()
+
+    def submodule_revision(self, workspace: Path, path: Path, *, staged: bool) -> str:
+        """Read the exact gitlink revision at a repository-relative path.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Relative path to the submodule.
+            staged: Read the index rather than the committed tree.
+
+        Returns:
+            Full gitlink object ID.
+
+        Raises:
+            RuntimeError: If the path is not a single, unconflicted gitlink.
+        """
+        args = (
+            ("ls-files", "--stage", "-z", "--", str(path))
+            if staged
+            else ("ls-tree", "-z", "HEAD", "--", str(path))
+        )
+        result = self._run(workspace, *args)
+        records = result.stdout.split("\0")
+        records = [record for record in records if record]
+        if result.returncode or len(records) != 1 or "\t" not in records[0]:
+            raise RuntimeError(f"Unable to read submodule gitlink {path}")
+        metadata, name = records[0].split("\t", 1)
+        fields = metadata.split()
+        if (
+            name != str(path)
+            or len(fields) != 3
+            or fields[0] != "160000"
+            or (staged and fields[2] != "0")
+            or (not staged and fields[1] != "commit")
+        ):
+            raise RuntimeError(f"Invalid or conflicted submodule gitlink {path}")
+        return fields[1] if staged else fields[2]
+
+    def has_submodule_definition(self, workspace: Path, path: Path) -> bool:
+        """Check that ``.gitmodules`` uniquely declares a path and URL.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Returns:
+            Whether exactly one declaration identifies the path and has a URL.
+        """
+        result = self._run(
+            workspace,
+            "config",
+            "--null",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+            log_failure=False,
+        )
+        if result.returncode:
+            return False
+        names = []
+        for record in result.stdout.split("\0"):
+            key, separator, value = record.partition("\n")
+            if separator and value == str(path):
+                names.append(key.removesuffix(".path"))
+        if len(names) != 1:
+            return False
+        url = self._run(
+            workspace,
+            "config",
+            "--file",
+            ".gitmodules",
+            "--get",
+            f"{names[0]}.url",
+            log_failure=False,
+        )
+        return url.returncode == 0 and bool(url.stdout.strip())
+
+    def stage_submodule(self, workspace: Path, path: Path) -> None:
+        """Stage a submodule gitlink without staging unrelated paths.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Raises:
+            RuntimeError: If staging fails.
+        """
+        if not self._succeeded(workspace, ("add", "--", str(path))):
+            raise RuntimeError(f"Unable to stage submodule gitlink {path}")
+
     def is_clean(
         self,
         workspace: Path,
         *,
+        allowed_paths: list[Path] | None = None,
         env: Mapping[str, str] | None = None,
     ) -> bool:
-        """Return whether the worktree and index have no changes.
+        """Return whether the worktree has no changes outside allowed paths.
 
         Args:
             workspace: Repository path to inspect.
+            allowed_paths: Repository-relative paths that may have changes.
+                If omitted, any change makes the worktree unclean.
             env: Optional environment for the Git command.
 
         Returns:
-            ``True`` if the worktree and index are unchanged.
+            ``True`` if no changes exist outside ``allowed_paths``.
 
         Raises:
             RuntimeError: If Git cannot inspect the workspace.
@@ -142,13 +237,18 @@ class GitClient:
             "status",
             "--porcelain",
             "--untracked-files=all",
+            "--ignore-submodules=none",
+            "-z",
             env=env,
         )
         if result.returncode != 0:
             raise RuntimeError(
                 f"Unable to inspect workspace {workspace}: {result.stderr.strip()}"
             )
-        return not result.stdout.strip()
+        changed = {entry[3:] for entry in result.stdout.split("\0") if len(entry) > 3}
+        if allowed_paths is None:
+            return not changed
+        return changed <= {str(path) for path in allowed_paths}
 
     def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
         """Resolve a Git reference to its commit hash.
@@ -164,7 +264,11 @@ class GitClient:
             RuntimeError: If the reference cannot be resolved to a commit.
         """
         result = self._run(
-            workspace, "rev-parse", "--verify", f"{reference}^{{commit}}"
+            workspace,
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            f"{reference}^{{commit}}",
         )
         if result.returncode != 0:
             raise RuntimeError(f"Unable to resolve Git reference {reference}")
@@ -383,10 +487,8 @@ class GitClient:
             ``True`` if the commit was created or no selected staged changes
             remained.
         """
-        has_unrelated_changes = not self.is_clean(
-            workspace
-        ) and not self._has_only_paths(workspace, paths)
-        if not paths or has_unrelated_changes:
+        changes_are_allowed = self.is_clean(workspace, allowed_paths=paths)
+        if not paths or not changes_are_allowed:
             self.logger.warning(
                 "Cannot commit selected paths in dirty workspace %s",
                 workspace,
@@ -461,7 +563,12 @@ class GitClient:
         return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
     def push_branch(
-        self, workspace: Path, branch: str, *, expected_remote_head: str | None = None
+        self,
+        workspace: Path,
+        branch: str,
+        *,
+        expected_remote_head: str | None = None,
+        only_if_absent: bool = False,
     ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
@@ -469,12 +576,19 @@ class GitClient:
             workspace: Repository path containing the local branch.
             branch: Local branch name to push.
             expected_remote_head: Required remote commit when pushing a rebase.
+            only_if_absent: Create the remote branch only if it does not exist.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
         args = ["push"]
-        if expected_remote_head is not None:
+        if only_if_absent and expected_remote_head is not None:
+            raise ValueError(
+                "Cannot require an absent remote branch and an expected remote head"
+            )
+        if only_if_absent:
+            args.append(f"--force-with-lease=refs/heads/{branch}:")
+        elif expected_remote_head is not None:
             if not expected_remote_head:
                 self.logger.error("Cannot force-push without an expected remote head")
                 return False
@@ -483,26 +597,6 @@ class GitClient:
             )
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
-
-    def push_new_branch(self, workspace: Path, branch: str) -> bool:
-        """Publish a branch only if it does not already exist remotely.
-
-        Args:
-            workspace: Repository containing the branch.
-            branch: Branch name to publish.
-
-        Returns:
-            ``True`` if the remote branch was created.
-        """
-        return self._succeeded(
-            workspace,
-            (
-                "push",
-                f"--force-with-lease=refs/heads/{branch}:",
-                "origin",
-                f"{branch}:refs/heads/{branch}",
-            ),
-        )
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.
