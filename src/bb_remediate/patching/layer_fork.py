@@ -150,7 +150,7 @@ class LayerForkChange:
             repo, self.branch, only_if_absent=True, no_follow_tags=True
         ):
             raise RuntimeError("Unable to publish new layer branch")
-        if not self.git.fetch_branch(repo, self.branch):
+        if not self.git.fetch_ref(repo, self.branch):
             raise RuntimeError("Unable to verify published layer branch")
         if self.git.head_commit_at_ref(repo, f"origin/{self.branch}") != revision:
             raise RuntimeError("Published layer revision differs from the commit")
@@ -190,6 +190,8 @@ class LayerForkManager:
             raise RuntimeError(f"Layer {layer} is not configured as writable")
         repository = self.resolver.resolve(workspace, layer)
         root = workspace.root.resolve()
+        if not repository.repo_path.is_relative_to(root):
+            raise RuntimeError("Layer repository must be isolated inside the workspace")
         base = repository.setup.validate_base(root, repository.repo_path)
         url = repository.setup.get_remote_url(root, repository.repo_path)
         if not self.git.origin_matches(repository.repo_path, url):

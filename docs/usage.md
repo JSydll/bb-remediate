@@ -120,6 +120,11 @@ aliases, and constrained or patched repositories are not supported.
 Bitbake-setup requires a single unambiguous remote and does not support
 branch-constrained sources.
 
+For an approved layer revision, the layer repository must be inside the
+workspace and the full target commit must be an advertised remote branch or
+tag tip. The tool verifies recipe ownership, fixed versions and builds before
+committing the updated product pin.
+
 ### Strategies
 
 `patching.strategies` controls global strategy availability. A layer's

@@ -1,9 +1,16 @@
 """Strategy interfaces and candidate models for layer remediation."""
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, TypeAlias
 
+from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.layer_setup.resolver import (
+    LayerRepository,
+    LayerSetupResolver,
+)
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
@@ -205,6 +212,14 @@ class RecipeCherryPickStrategy:
 class LayerRevisionUpdateStrategy:
     """Select and apply an acceptable stable revision for an upstream layer."""
 
+    def __init__(
+        self, git: GitClient, resolver: LayerSetupResolver, bitbake: Bitbake
+    ) -> None:
+        """Configure collaborators used to inspect and validate layer revisions."""
+        self.git = git
+        self.resolver = resolver
+        self.bitbake = bitbake
+
     @property
     def name(self) -> Literal["layer_revision_update"]:
         """Return the layer revision update strategy identifier."""
@@ -226,8 +241,77 @@ class LayerRevisionUpdateStrategy:
             Candidates identifying stable revisions that satisfy requirements,
             with impact assessments and reasons for unavailable options.
         """
+        try:
+            return self._evaluate(task, workspace)
+        except (RuntimeError, ValueError, TypeError, OSError) as exc:
+            return StrategyEvaluation(unavailable_reasons=(str(exc),))
+
+    def _evaluate(
+        self, task: LayerRemediationTask, workspace: Workspace
+    ) -> StrategyEvaluation:
+        record = task.remediation_record
+        if record is None or record.layer != task.name:
+            raise RuntimeError("A matching reviewed layer record is required")
+        if not record.rationale.strip() or not record.side_effects.strip():
+            raise RuntimeError(
+                "The reviewed layer record needs rationale and side effects"
+            )
+        target = record.recommended_revision
+        if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", target):
+            raise RuntimeError(
+                "The reviewed layer revision must be a full Git object ID"
+            )
+        coverage = frozenset(
+            (package.name, vulnerability)
+            for package in task.package_tasks
+            for vulnerability, finding in package.get_revision_records().items()
+            if finding.strategy == self.name
+            and vulnerability in record.affected_vulnerabilities
+        )
+        if not coverage:
+            raise RuntimeError(
+                "The reviewed layer record covers no approved requirements"
+            )
+        repository = self.resolver.resolve(workspace, task.name)
+        root = workspace.root.resolve()
+        if not repository.repo_path.is_relative_to(root):
+            raise RuntimeError("Layer repository must be isolated inside the workspace")
+        base = repository.setup.validate_base(root, repository.repo_path)
+        if (
+            self.git.head_commit_at_ref(repository.repo_path, record.current_revision)
+            != base
+        ):
+            raise RuntimeError("Reviewed layer base does not match the product setup")
+        if base == target:
+            raise RuntimeError("Reviewed layer revision is already checked out")
+        url = repository.setup.get_remote_url(root, repository.repo_path)
+        if self._advertised_ref(repository.repo_path, url, target) is None:
+            raise RuntimeError(
+                "Reviewed revision is not an advertised remote branch or tag tip"
+            )
         return StrategyEvaluation(
-            unavailable_reasons=(f"{self.name} strategy is not implemented",)
+            candidates=(
+                RevisionCandidate(
+                    strategy=self.name,
+                    action=LayerRevisionUpdateAction(
+                        base_revision=base,
+                        target_revision=target,
+                        impact_assessment=record.side_effects,
+                    ),
+                    covered_requirements=coverage,
+                    impact_rank=10,
+                    evidence=(record.rationale,),
+                ),
+            )
+        )
+
+    def _advertised_ref(self, repo: Path, url: str, commit: str) -> str | None:
+        if not self.git.origin_matches(repo, url, fetch_only=True):
+            raise RuntimeError("Layer origin does not match the product setup")
+        refs = self.git.list_remote_branches(repo, "", include_tags_and_oids=True)
+        return next(
+            (ref.removesuffix("^{}") for ref, oid in refs.items() if oid == commit),
+            None,
         )
 
     def execute(
@@ -253,10 +337,89 @@ class LayerRevisionUpdateStrategy:
                 succeeded=False,
                 reason=f"Candidate does not belong to {self.name}",
             )
-        return StrategyOutcome(
-            succeeded=False,
-            reason=f"{self.name} strategy is not implemented",
+        try:
+            return self._execute(candidate, task, workspace)
+        except (RuntimeError, ValueError, TypeError, OSError) as exc:
+            return StrategyOutcome(False, str(exc))
+
+    def _execute(
+        self,
+        candidate: RevisionCandidate,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+    ) -> StrategyOutcome:
+        evaluation = self._evaluate(task, workspace)
+        if candidate not in evaluation.candidates:
+            raise RuntimeError("Layer candidate no longer matches the reviewed record")
+        action = candidate.action
+        if not isinstance(action, LayerRevisionUpdateAction):
+            raise TypeError("Expected a layer revision update candidate")
+        repository = self.resolver.resolve(workspace, task.name)
+        root = workspace.root.resolve()
+        repo = repository.repo_path
+        if repository.setup.validate_base(root, repo) != action.base_revision:
+            raise RuntimeError("Layer base changed before checkout")
+        url = repository.setup.get_remote_url(root, repo)
+        ref = self._advertised_ref(repo, url, action.target_revision)
+        if ref is None:
+            raise RuntimeError(
+                "Reviewed revision is no longer advertised by the remote"
+            )
+        if not self.git.fetch_ref(repo, ref, update_tracking=False):
+            raise RuntimeError("Unable to fetch layer remote ref")
+        if (
+            self.git.head_commit_at_ref(repo, action.target_revision)
+            != action.target_revision
+        ):
+            raise RuntimeError("Fetched revision does not match the reviewed commit")
+        if self._advertised_ref(repo, url, action.target_revision) is None:
+            raise RuntimeError(
+                "Reviewed revision is no longer advertised by the remote"
+            )
+        if not self.git.checkout_detached(repo, action.target_revision):
+            raise RuntimeError("Unable to check out layer revision")
+        try:
+            return self._validate_and_pin(candidate, task, workspace, repository)
+        except (RuntimeError, ValueError, TypeError, OSError) as exc:
+            raise RuntimeError(
+                f"{exc}; the layer checkout or product setup may have changed"
+            ) from exc
+
+    def _validate_and_pin(
+        self,
+        candidate: RevisionCandidate,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+        repository: LayerRepository,
+    ) -> StrategyOutcome:
+        action = candidate.action
+        if not isinstance(action, LayerRevisionUpdateAction):
+            raise TypeError("Expected a layer revision update candidate")
+        root = workspace.root.resolve()
+        repo = repository.repo_path
+        requirements: dict[str, list[str]] = {}
+        for package in task.package_tasks:
+            for vulnerability, record in package.get_revision_records().items():
+                if (package.name, vulnerability) in candidate.covered_requirements:
+                    requirements.setdefault(package.name, []).append(
+                        record.first_fixed_version
+                    )
+        evidence = self.bitbake.verify_recipe_versions(
+            workspace, repository.layer_path, requirements
         )
+        for recipe in sorted(requirements):
+            if not self.bitbake.build(workspace, recipe):
+                raise RuntimeError(f"BitBake build failed for {recipe}")
+        evidence += tuple(f"{recipe}: build passed" for recipe in sorted(requirements))
+        paths = repository.setup.pin(
+            root,
+            repo,
+            base_revision=action.base_revision,
+            target_revision=action.target_revision,
+        )
+        if not self.git.commit_paths(root, paths, f"Update {task.name} layer revision"):
+            raise RuntimeError("Unable to commit the product layer pin")
+        return StrategyOutcome(True, "Layer revision validated and pinned", evidence)
 
 
 class PackageUpgradeStrategy:

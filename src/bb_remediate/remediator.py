@@ -545,7 +545,7 @@ class Remediator:
             return False
         git = self.workspace_manager.git
         root = self.workspace_manager.integration_workspace
-        if not git.fetch_branch(root, branch):
+        if not git.fetch_ref(root, branch):
             self.logger.error("Unable to verify published patch branch %s", branch)
             return False
         if git.head_commit_at_ref(root, f"origin/{branch}") != task.feature_head:
@@ -570,7 +570,7 @@ class Remediator:
             task_root = (
                 workspace.root if isinstance(workspace, Workspace) else workspace
             )
-            if not git.fetch_branch(task_root, self.config.main_branch):
+            if not git.fetch_ref(task_root, self.config.main_branch):
                 return False
             if not self._patch_records_are_current(task, workspace):
                 return False
@@ -782,7 +782,7 @@ class Remediator:
         if not remote_exists:
             return state == "OPEN"
         git = self.workspace_manager.git
-        if not git.fetch_branch(root, branch):
+        if not git.fetch_ref(root, branch):
             raise RuntimeError(f"Cannot fetch assessment branch {branch}")
         if state == "MERGED":
             main = f"origin/{self.config.main_branch}"
@@ -806,7 +806,7 @@ class Remediator:
         self, branch: str, packages: list[PackageRemediationTask], root: Path
     ) -> set[tuple[str, str]]:
         git = self.workspace_manager.git
-        if not git.fetch_branch(root, branch):
+        if not git.fetch_ref(root, branch):
             raise RuntimeError(f"Cannot fetch assessment branch {branch}")
         reference = f"origin/{branch}"
         directory = records_directory(self.config, root)

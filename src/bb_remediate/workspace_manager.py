@@ -141,7 +141,7 @@ class WorkspaceManager:
             ``True`` if the staging branch was synchronized successfully.
         """
         workspace = self.integration_workspace
-        if not self.git.fetch_branch(workspace, self.config.main_branch):
+        if not self.git.fetch_ref(workspace, self.config.main_branch):
             return False
         return self.git.synchronize_branch(
             workspace, self.config.staging_branch, f"origin/{self.config.main_branch}"
@@ -245,10 +245,10 @@ class WorkspaceManager:
     def _prepare_remote_feature_branch(self, workspace: Path, branch: str) -> bool:
         remote_exists = self.git.remote_branch_exists(workspace, branch)
         local_exists = branch in self.git.list_branches(workspace, branch)
-        if not self.git.fetch_branch(workspace, self.config.main_branch):
+        if not self.git.fetch_ref(workspace, self.config.main_branch):
             raise RuntimeError("Unable to fetch main for feature branch")
         if remote_exists:
-            if not self.git.fetch_branch(workspace, branch):
+            if not self.git.fetch_ref(workspace, branch):
                 raise RuntimeError(f"Unable to fetch feature branch {branch}")
             remote_head = self.git.head_commit_at_ref(workspace, f"origin/{branch}")
             if local_exists:
@@ -292,7 +292,7 @@ class WorkspaceManager:
         """
         root = self.workspace_root(workspace)
         branch = task.feature_branch
-        if branch is None or not self.git.fetch_branch(root, self.config.main_branch):
+        if branch is None or not self.git.fetch_ref(root, self.config.main_branch):
             return False
         expected = self.git.head_commit(root)
         if self.git.head_commit_at_ref(root, f"origin/{branch}") != expected:
@@ -375,7 +375,7 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         root = self.workspace_root(workspace)
-        if not self.git.fetch_branch(root, self.config.main_branch):
+        if not self.git.fetch_ref(root, self.config.main_branch):
             raise RuntimeError("Unable to fetch main for reassessment")
         base = self.git.head_commit_at_ref(root, f"origin/{self.config.main_branch}")
         branch = self.get_reassessment_branch_name(task)
@@ -441,7 +441,7 @@ class WorkspaceManager:
                 "Cannot discard published or mismatched patch for %s", task.name
             )
             return False
-        if not self.git.fetch_branch(root, self.config.main_branch):
+        if not self.git.fetch_ref(root, self.config.main_branch):
             return False
         base = self.git.head_commit_at_ref(root, f"origin/{self.config.main_branch}")
         if not self.git.discard_changes(root) or not self.git.checkout_detached(
@@ -633,7 +633,7 @@ class WorkspaceManager:
 
         if not self.git.checkout_branch(target, self.config.staging_branch):
             return False
-        if not self.git.fetch_branch(target, branch):
+        if not self.git.fetch_ref(target, branch):
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
         if self.git.head_commit_at_ref(target, f"origin/{branch}") != feature_head:
