@@ -140,6 +140,8 @@ class BitbakeSetup:
             raise RuntimeError(
                 "bitbake-setup configuration belongs to another repository"
             )
+        if not self.git.is_tracked(root, self.config_path.relative_to(root)):
+            raise RuntimeError("bitbake-setup configuration is not tracked by product")
         if self.config_path.name == "sources-fixed-revisions.json":
             raise RuntimeError(
                 "Generated fixed-revisions snapshots are not authoritative"

@@ -128,6 +128,10 @@ class KasLayerSetup:
             ) from exc
         if self.git.repository_root(self.config_path.parent) != root:
             raise RuntimeError("Kas configuration belongs to a different repository")
+        if not self.git.is_tracked(root, self.config_path.relative_to(root)):
+            raise RuntimeError(
+                "Kas configuration is not tracked by the product repository"
+            )
         original = self.config_path.read_text(encoding="utf-8")
         yaml = YAML()
         yaml.preserve_quotes = True

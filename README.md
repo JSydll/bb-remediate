@@ -83,6 +83,24 @@ For recipe cherry-picks, set `fork: true` under the affected layer in
 downstream fork. The previous `fork_url` setting is no longer accepted.
 Layer-revision and cherry-pick strategy operations are not yet implemented.
 
+The layer setup resolver (not yet wired into the workflow) recognizes
+submodules, `kas*.yml` / `kas*.yaml` in the product worktree root, and
+`config/config-upstream.json` from bitbake-setup. When the active setup is
+elsewhere or detection is ambiguous, select it:
+
+```yaml
+patching:
+  layer_setup:
+    type: kas              # kas, bitbake-setup, or submodule
+    path: config/kas.yml   # required for kas and bitbake-setup
+    work_dir: sources      # checkout root, relative to the product worktree
+```
+
+The initial file adapters reject kas includes, overrides, and constrained or
+patched repositories, and bitbake-setup branch-constrained or multi-remote
+sources. Separate bitbake-setup source overrides are not discovered; select
+an authoritative configuration that contains the effective overrides.
+
 ## WORK IN PROGRESS
 
 - Revision patcher design and implementation

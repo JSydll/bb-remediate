@@ -174,6 +174,21 @@ class GitClient:
             raise RuntimeError(f"Unable to resolve revision in {workspace}")
         return result.stdout.strip()
 
+    def is_tracked(self, workspace: Path, path: Path) -> bool:
+        """Check whether a repository-relative file is tracked by Git.
+
+        Args:
+            workspace: Repository worktree.
+            path: Repository-relative file path.
+
+        Returns:
+            Whether the file has an index entry.
+        """
+        result = self._run(
+            workspace, "ls-files", "-z", "--", str(path), log_failure=False
+        )
+        return result.returncode == 0 and str(path) in result.stdout.split("\0")
+
     def submodule_revision(self, workspace: Path, path: Path, *, staged: bool) -> str:
         """Read the exact gitlink revision at a repository-relative path.
 

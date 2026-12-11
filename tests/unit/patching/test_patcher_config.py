@@ -58,6 +58,34 @@ def test_patching_config_defaults_all_strategies_enabled() -> None:
     assert not UpstreamLayerPatcherConfig().fork
 
 
+def test_patching_config_parses_explicit_layer_setup() -> None:
+    config = parse_patcher_config(
+        {
+            "layer_setup": {
+                "type": "kas",
+                "path": "config/kas.yml",
+                "work_dir": "sources",
+            }
+        }
+    )
+    assert config.layer_setup.type == "kas"
+    assert config.layer_setup.path == Path("config/kas.yml")
+    assert config.layer_setup.work_dir == Path("sources")
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        {"type": "kas"},
+        {"type": "bitbake-setup"},
+        {"type": "submodule", "path": "config.yml"},
+    ],
+)
+def test_patching_config_rejects_incomplete_layer_setup(setup: dict[str, str]) -> None:
+    with pytest.raises(ValueError, match="configuration path"):
+        parse_patcher_config({"layer_setup": setup})
+
+
 def test_empty_strategy_list_disables_all_strategies() -> None:
     config = PatcherConfig(strategies=frozenset())
 
@@ -138,18 +166,30 @@ def test_default_strategy_prefers_cherry_pick_for_explicit_fork() -> None:
     config = PatcherConfig(
         upstream_layers={"meta-oe": UpstreamLayerPatcherConfig(fork=True)}
     )
-    assert get_default_strategy(
-        has_fixed_version=True,
-        layer="meta-oe",
-        config=config,
-        known_strategies=("recipe_version_update_cherrypick", "layer_revision_update"),
-    ) == "recipe_version_update_cherrypick"
-    assert get_default_strategy(
-        has_fixed_version=True,
-        layer="meta-other",
-        config=config,
-        known_strategies=("recipe_version_update_cherrypick", "layer_revision_update"),
-    ) == "layer_revision_update"
+    assert (
+        get_default_strategy(
+            has_fixed_version=True,
+            layer="meta-oe",
+            config=config,
+            known_strategies=(
+                "recipe_version_update_cherrypick",
+                "layer_revision_update",
+            ),
+        )
+        == "recipe_version_update_cherrypick"
+    )
+    assert (
+        get_default_strategy(
+            has_fixed_version=True,
+            layer="meta-other",
+            config=config,
+            known_strategies=(
+                "recipe_version_update_cherrypick",
+                "layer_revision_update",
+            ),
+        )
+        == "layer_revision_update"
+    )
 
 
 @pytest.mark.parametrize(

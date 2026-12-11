@@ -27,8 +27,13 @@ agent_config:
 patching:
   strategies: include('patcher_strategies', required=False)
   upstream_layers: map(str(), include('upstream_layer'), required=False)
+  layer_setup: include('layer_setup', required=False)
 upstream_layer:
   enabled: include('patcher_strategies', required=False)
   fork: bool(required=False)
+layer_setup:
+  type: enum('auto', 'submodule', 'kas', 'bitbake-setup', required=False)
+  path: str(required=False)
+  work_dir: str(required=False)
 patcher_strategies:
   list(enum('recipe_version_update_cherrypick', 'layer_revision_update', 'package_upgrade', 'upstream_patch_backport', 'custom_patch'))
