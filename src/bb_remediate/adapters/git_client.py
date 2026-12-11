@@ -183,6 +183,25 @@ class GitClient:
         Returns:
             Whether exactly one declaration identifies the path and has a URL.
         """
+        try:
+            self.get_submodule_url(workspace, path)
+        except RuntimeError:
+            return False
+        return True
+
+    def get_submodule_url(self, workspace: Path, path: Path) -> str:
+        """Return the unique URL declared for a submodule path.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Returns:
+            URL exactly as declared in ``.gitmodules``.
+
+        Raises:
+            RuntimeError: If the declaration is missing or ambiguous.
+        """
         result = self._run(
             workspace,
             "config",
@@ -194,24 +213,28 @@ class GitClient:
             log_failure=False,
         )
         if result.returncode:
-            return False
+            raise RuntimeError(f"No submodule definition for {path}")
         names = []
         for record in result.stdout.split("\0"):
             key, separator, value = record.partition("\n")
             if separator and value == str(path):
                 names.append(key.removesuffix(".path"))
         if len(names) != 1:
-            return False
+            raise RuntimeError(f"Ambiguous submodule definition for {path}")
         url = self._run(
             workspace,
             "config",
+            "--null",
             "--file",
             ".gitmodules",
-            "--get",
+            "--get-all",
             f"{names[0]}.url",
             log_failure=False,
         )
-        return url.returncode == 0 and bool(url.stdout.strip())
+        urls = [value for value in url.stdout.split("\0") if value]
+        if url.returncode or len(urls) != 1:
+            raise RuntimeError(f"No unique submodule URL for {path}")
+        return urls[0]
 
     def stage_submodule(self, workspace: Path, path: Path) -> None:
         """Stage a submodule gitlink without staging unrelated paths.
@@ -584,6 +607,7 @@ class GitClient:
         *,
         expected_remote_head: str | None = None,
         only_if_absent: bool = False,
+        no_follow_tags: bool = False,
     ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
@@ -592,11 +616,14 @@ class GitClient:
             branch: Local branch name to push.
             expected_remote_head: Required remote commit when pushing a rebase.
             only_if_absent: Create the remote branch only if it does not exist.
+            no_follow_tags: Do not automatically push reachable tags.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
         args = ["push"]
+        if no_follow_tags:
+            args.append("--no-follow-tags")
         if only_if_absent and expected_remote_head is not None:
             raise ValueError(
                 "Cannot require an absent remote branch and an expected remote head"
@@ -612,6 +639,35 @@ class GitClient:
             )
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
+
+    def origin_matches(self, workspace: Path, expected_url: str) -> bool:
+        """Check that the only fetch and push URLs match the setup URL.
+
+        Args:
+            workspace: Layer repository worktree.
+            expected_url: URL declared in the product setup.
+
+        Returns:
+            Whether both effective origin URLs match exactly.
+        """
+        fetch = self._run(
+            workspace, "remote", "get-url", "--all", "origin", log_failure=False
+        )
+        push = self._run(
+            workspace,
+            "remote",
+            "get-url",
+            "--push",
+            "--all",
+            "origin",
+            log_failure=False,
+        )
+        return (
+            fetch.returncode == 0
+            and push.returncode == 0
+            and fetch.stdout.splitlines() == [expected_url]
+            and push.stdout.splitlines() == [expected_url]
+        )
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.
@@ -675,13 +731,57 @@ class GitClient:
         return sorted(branches)
 
     def list_changed_files(
-        self, workspace: Path, base: str, reference: str
+        self, workspace: Path, base: str, reference: str | None = None
     ) -> list[Path]:
-        """List paths changed on a branch since its merge base with ``base``."""
-        result = self._run(
-            workspace, "diff", "--name-only", "-z", f"{base}...{reference}", "--"
-        )
+        """List changed paths since a merge base or in a single-parent commit.
+
+        If ``reference`` is omitted, ``base`` is treated as a single-parent
+        commit and its paths are compared with its first parent.
+
+        Args:
+            workspace: Repository containing the references.
+            base: Base reference, or the commit to inspect if ``reference`` is
+                omitted.
+            reference: Branch or commit to compare with ``base``.
+
+        Returns:
+            Changed repository-relative paths.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the references or the commit
+                does not have exactly one parent.
+        """
+        if reference is None:
+            log_failure = False
+            parents = self._run(
+                workspace,
+                "rev-list",
+                "--parents",
+                "-n",
+                "1",
+                base,
+                log_failure=False,
+            )
+            if parents.returncode or len(parents.stdout.split()) != 2:
+                raise RuntimeError("Expected an existing single-parent layer commit")
+            args = (
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-r",
+                "--no-renames",
+                "-z",
+                f"{base}^",
+                base,
+                "--",
+            )
+        else:
+            log_failure = True
+            args = ("diff", "--name-only", "-z", f"{base}...{reference}", "--")
+        result = self._run(workspace, *args, log_failure=log_failure)
         if result.returncode != 0:
+            if reference is None:
+                raise RuntimeError("Unable to inspect layer commit paths")
             raise RuntimeError(f"Unable to compare {reference} with {base}")
         return [Path(path) for path in result.stdout.split("\0") if path]
 

@@ -26,6 +26,21 @@ class LayerSetup(Protocol):
         """
         ...
 
+    def get_remote_url(self, product_root: Path, repo: Path) -> str:
+        """Return the unique remote declared for the layer repository.
+
+        Args:
+            product_root: Root directory of the product setup.
+            repo: Root directory of the layer repository.
+
+        Returns:
+            Configured Git URL for the layer repository.
+
+        Raises:
+            RuntimeError: If the setup does not declare one unique remote.
+        """
+        ...
+
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Validate and return the checked-out base commit.
 
