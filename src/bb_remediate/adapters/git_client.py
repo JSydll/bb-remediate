@@ -150,6 +150,26 @@ class GitClient:
             )
         return not result.stdout.strip()
 
+    def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
+        """Resolve a Git reference to its commit hash.
+
+        Args:
+            workspace: Repository path to inspect.
+            reference: Branch, tag, or commit to resolve.
+
+        Returns:
+            The full hash of the referenced commit.
+
+        Raises:
+            RuntimeError: If the reference cannot be resolved to a commit.
+        """
+        result = self._run(
+            workspace, "rev-parse", "--verify", f"{reference}^{{commit}}"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Unable to resolve Git reference {reference}")
+        return result.stdout.strip()
+
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create and check out a branch from a base reference.
 
@@ -206,6 +226,87 @@ class GitClient:
             self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
             return False
         return self._succeeded(workspace, ("cherry-pick", commit))
+
+    def remote_branch_exists(self, workspace: Path, branch: str) -> bool:
+        """Check whether a branch exists on ``origin``.
+
+        Args:
+            workspace: Repository path in which to inspect the remote.
+            branch: Remote branch name to check.
+
+        Returns:
+            ``True`` if the remote branch exists.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the remote.
+        """
+        result = self._run(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{branch}"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Unable to check remote branch {branch}")
+        return bool(result.stdout.strip())
+
+    def checkout_remote_branch(self, workspace: Path, branch: str) -> bool:
+        """Create and check out a tracking branch for a fetched remote branch.
+
+        Args:
+            workspace: Repository path in which to create the branch.
+            branch: Name of the local and remote branch.
+
+        Returns:
+            ``True`` if the tracking branch was created and checked out.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace.
+        """
+        return self.is_clean(workspace) and self._succeeded(
+            workspace, ("switch", "--track", "--create", branch, f"origin/{branch}")
+        )
+
+    def rebase_branch(self, workspace: Path, upstream: str) -> bool:
+        """Rebase the current branch, attempting to abort on failure.
+
+        Args:
+            workspace: Repository path in which to rebase.
+            upstream: Reference onto which to rebase.
+
+        Returns:
+            ``True`` if the rebase succeeded; ``False`` if the workspace is
+            dirty or the rebase failed.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace.
+        """
+        if not self.is_clean(workspace):
+            return False
+        if self._succeeded(workspace, ("rebase", upstream)):
+            return True
+        if not self._succeeded(workspace, ("rebase", "--abort")):
+            self.logger.error("Unable to abort failed rebase in %s", workspace)
+        return False
+
+    def merge_branch(self, workspace: Path, reference: str) -> bool:
+        """Merge a reference into the current branch, attempting to abort on failure.
+
+        Args:
+            workspace: Repository path in which to merge.
+            reference: Branch or commit to merge.
+
+        Returns:
+            ``True`` if the merge succeeded; ``False`` if the workspace is
+            dirty or the merge failed.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace.
+        """
+        if not self.is_clean(workspace):
+            return False
+        if self._succeeded(workspace, ("merge", "--no-ff", "--no-edit", reference)):
+            return True
+        if not self._succeeded(workspace, ("merge", "--abort")):
+            self.logger.error("Unable to abort failed merge in %s", workspace)
+        return False
 
     def commit_paths(
         self,
@@ -301,20 +402,29 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
-    def push_branch(self, workspace: Path, branch: str) -> bool:
+    def push_branch(
+        self, workspace: Path, branch: str, *, expected_remote_head: str | None = None
+    ) -> bool:
         """Push a local branch to the matching branch on ``origin``.
 
         Args:
             workspace: Repository path containing the local branch.
             branch: Local branch name to push.
+            expected_remote_head: Required remote commit when pushing a rebase.
 
         Returns:
             ``True`` if the branch was pushed successfully.
         """
-        return self._succeeded(
-            workspace,
-            ("push", "origin", f"{branch}:refs/heads/{branch}"),
-        )
+        args = ["push"]
+        if expected_remote_head is not None:
+            if not expected_remote_head:
+                self.logger.error("Cannot force-push without an expected remote head")
+                return False
+            args.append(
+                f"--force-with-lease=refs/heads/{branch}:{expected_remote_head}"
+            )
+        args.extend(("origin", f"{branch}:refs/heads/{branch}"))
+        return self._succeeded(workspace, tuple(args))
 
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.

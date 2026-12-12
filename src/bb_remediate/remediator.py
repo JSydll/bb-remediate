@@ -1,7 +1,7 @@
 import json
 import logging
 
-from bb_remediate import TEMPLATES_PATH
+from bb_remediate import PATCH_BRANCH_PREFIX, TEMPLATES_PATH
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
@@ -21,6 +21,7 @@ from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 from bb_remediate.workspace_manager import WorkspaceManager
 
+_PATCH_ORDER_FILE = "patch-order.json"
 _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.package_assessment.pr_msg"
 _LAYER_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.layer_assessment.pr_msg"
 _PACKAGE_PATCH_PR_BODY_TEMPLATE = "remediator.package_patch.pr_msg"
@@ -52,6 +53,8 @@ class Remediator:
         self.task_factory = task_factory
         self.patch_scheduler_factory = patch_scheduler_factory
         self._patch_order: list[dict[str, str | int]] = []
+        self._has_open_patch_pr = False
+        self._open_patch_branches: set[str] = set()
 
         if not self.workspace_manager.cleanup_completed_branches():
             self.logger.error("Unable to clean completed workflow branches")
@@ -233,10 +236,15 @@ class Remediator:
             ),
         )
         task.feature_branch = task.accept(visitor)
+        if task.is_resumable and not self.workspace_manager.rebase_patch_branch(
+            task, workspace
+        ):
+            self.logger.error("Unable to rebase pending patch branch for %s", task.name)
+            return False
         return True
 
     def _patch_one(self, task: PatchTask, workspace: Workspace) -> bool:
-        succeeded = task.accept(
+        succeeded = task.is_resumable or task.accept(
             RemediationTaskVisitor(
                 on_package_task=lambda package_task: self.patch_engine.patch_package(
                     package_task,
@@ -249,7 +257,11 @@ class Remediator:
             )
         )
         if succeeded:
-            return True
+            if not self.workspace_manager.publish_branch(task, workspace):
+                return False
+            root = workspace.root if isinstance(workspace, Workspace) else workspace
+            task.feature_head = self.workspace_manager.git.head_commit(root)
+            return bool(task.feature_head)
         task.accept(
             RemediationTaskVisitor(
                 on_package_task=lambda package_task: (
@@ -283,7 +295,7 @@ class Remediator:
                 return
 
     def _save_patch_order(self) -> bool:
-        path = self.config.state_dir / "patch-order.json"
+        path = self.config.state_dir / _PATCH_ORDER_FILE
         temporary_path = path.with_suffix(".json.tmp")
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -297,11 +309,87 @@ class Remediator:
             return False
         return True
 
+    def _load_patch_order(self) -> bool:
+        path = self.config.state_dir / _PATCH_ORDER_FILE
+        if not path.exists():
+            self._patch_order = []
+            return True
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            self.logger.error("Unable to load patch order from %s: %s", path, error)
+            return False
+        if not isinstance(loaded, list) or not all(
+            isinstance(entry, dict)
+            and isinstance(entry.get("task"), str)
+            and isinstance(entry.get("branch"), str)
+            for entry in loaded
+        ):
+            self.logger.error("Invalid patch order state in %s", path)
+            return False
+        branches = [entry["branch"] for entry in loaded]
+        if len(set(branches)) != len(branches):
+            self.logger.error("Duplicate branches in patch order state %s", path)
+            return False
+        for entry in loaded:
+            if entry.get("status") not in {"pending", "open", "merged", "skipped"}:
+                self.logger.warning(
+                    "Skipping legacy patch state for manual resolution: %s",
+                    entry["branch"],
+                )
+                entry["status"] = "skipped"
+        self._patch_order = loaded
+        return True
+
+    def _reconcile_patch_order(self) -> bool:
+        workspace = self.workspace_manager.integration_workspace
+        open_requests = self.pr_backend.list_open(workspace, PATCH_BRANCH_PREFIX)
+        if not isinstance(open_requests, dict) or not all(
+            isinstance(pr, str) and pr and isinstance(branch, str) and branch
+            for pr, branch in open_requests.items()
+        ):
+            self.logger.error("Invalid open patch pull-request list")
+            return False
+        by_branch = {branch: pr for pr, branch in open_requests.items()}
+        if len(by_branch) != len(open_requests):
+            self.logger.error("Multiple open patch pull requests share a branch")
+            return False
+        self._has_open_patch_pr = bool(by_branch)
+        self._open_patch_branches = set(by_branch)
+        changed = False
+        for entry in self._patch_order:
+            branch = str(entry["branch"])
+            if branch in by_branch:
+                entry["status"] = "open"
+                entry["pull_request"] = by_branch[branch]
+                changed = True
+            elif entry.get("status") == "open":
+                pull_request = entry.get("pull_request")
+                if not isinstance(pull_request, str) or not pull_request:
+                    self.logger.error("Missing pull-request identifier for %s", branch)
+                    return False
+                entry["status"] = (
+                    "merged"
+                    if self.pr_backend.is_merged(workspace, pull_request)
+                    else "skipped"
+                )
+                changed = True
+        return not changed or self._save_patch_order()
+
     def _record_patch_order(self, task: PatchTask, branch: str) -> bool:
+        existing = next(
+            (entry for entry in self._patch_order if entry.get("branch") == branch),
+            None,
+        )
+        if existing is not None:
+            existing.update(status="pending", feature_head=task.feature_head)
+            return self._save_patch_order()
         entry: dict[str, str | int] = {
             "sequence": len(self._patch_order) + 1,
             "task": task.name,
             "branch": branch,
+            "status": "pending",
+            "feature_head": task.feature_head,
         }
         self._patch_order.append(entry)
         if self._save_patch_order():
@@ -319,25 +407,25 @@ class Remediator:
             self.logger.error("No patch feature branch prepared for %s", task.name)
             return False
 
-        if not self.workspace_manager.publish_branch(task, workspace):
+        if not task.feature_head:
+            self.logger.error("No published patch head for %s", task.name)
+            return False
+        if not self._record_patch_order(task, branch):
             return False
 
         collected = task.accept(
             RemediationTaskVisitor(
                 on_package_task=lambda t: self.workspace_manager.collect_on_staging(
-                    t, workspace
+                    t, workspace, feature_head=task.feature_head
                 ),
                 on_layer_task=lambda t: self.workspace_manager.collect_layer_on_staging(
-                    t, workspace
+                    t, workspace, feature_head=task.feature_head
                 ),
             )
         )
         if not collected:
             self.logger.error("Unable to collect %s on staging", task.name)
             return False
-        if not self._record_patch_order(task, branch):
-            return False
-
         if not self.bitbake.build_image(
             self.workspace_manager.integration_context,
             self.config.image_name,
@@ -349,6 +437,17 @@ class Remediator:
                 task.name,
             )
             return False
+        git = self.workspace_manager.git
+        root = self.workspace_manager.integration_workspace
+        if not git.fetch_branch(root, branch):
+            self.logger.error("Unable to verify published patch branch %s", branch)
+            return False
+        if git.head_commit_at_ref(root, f"origin/{branch}") != task.feature_head:
+            self.logger.error("Patch branch %s changed after its staging build", branch)
+            return False
+        if self._has_open_patch_pr:
+            self.logger.info("Patch branch %s is pending another patch PR", branch)
+            return True
 
         def package_description(task: PackageRemediationTask) -> tuple[str, str]:
             identifiers = sorted(task.records)
@@ -393,6 +492,12 @@ class Remediator:
         if not pull_request:
             self.logger.error("Unable to open patch pull request for %s", task.name)
             return False
+        entry = next(item for item in self._patch_order if item["branch"] == branch)
+        entry["status"] = "open"
+        entry["pull_request"] = pull_request
+        if not self._save_patch_order():
+            return False
+        self._has_open_patch_pr = True
         return True
 
     def _render_template(self, template_name: str, values: dict[str, str]) -> str:
@@ -428,13 +533,11 @@ class Remediator:
         """
         if not self.workspace_manager.ensure_clean_state():
             return False
+        if not self._load_patch_order() or not self._reconcile_patch_order():
+            return False
         if not self.workspace_manager.recreate_staging_branch():
             self.logger.error("Unable to recreate the staging branch")
             return False
-        self._patch_order = []
-        if not self._save_patch_order():
-            return False
-
         assessed_package_tasks = self.task_factory.create_patch_tasks()
         layer_tasks = [
             task
@@ -450,6 +553,17 @@ class Remediator:
         ]
 
         ordered_tasks = get_ordered_patch_tasks(package_tasks, layer_tasks)
+        excluded = {
+            entry["branch"]
+            for entry in self._patch_order
+            if entry.get("status") in {"open", "merged", "skipped"}
+        }
+        ordered_tasks = [
+            task
+            for task in ordered_tasks
+            if self.workspace_manager.get_patch_branch_name(task)
+            not in excluded | self._open_patch_branches
+        ]
         return self._patch_tasks(ordered_tasks)
 
     def run(self) -> bool:

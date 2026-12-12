@@ -18,7 +18,11 @@ from bb_remediate import (
     PATCH_LAYER_BRANCH_PREFIX,
 )
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.tasks import (
+    LayerRemediationTask,
+    PackageRemediationTask,
+    RemediationTaskVisitor,
+)
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
@@ -119,15 +123,16 @@ class WorkspaceManager:
         return clean
 
     def recreate_staging_branch(self) -> bool:
-        """Recreate the staging branch from the configured main branch.
+        """Recreate the staging branch from the fetched remote main branch.
 
         Returns:
             ``True`` if the staging branch was synchronized successfully.
         """
+        workspace = self.integration_workspace
+        if not self.git.fetch_branch(workspace, self.config.main_branch):
+            return False
         return self.git.synchronize_branch(
-            self.integration_workspace,
-            self.config.staging_branch,
-            self.config.main_branch,
+            workspace, self.config.staging_branch, f"origin/{self.config.main_branch}"
         )
 
     def commit_paths(
@@ -144,7 +149,7 @@ class WorkspaceManager:
             message: Commit message to use.
 
         Returns:
-            ``True`` if the commit was created successfully.
+            ``True`` if the commit was created or no changes needed committing.
         """
         return self.git.commit_paths(workspace, paths, message)
 
@@ -171,10 +176,7 @@ class WorkspaceManager:
             ASSESSMENT_BRANCH_PREFIX,
             task.name,
         )
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        self._prepare_feature_branch(workspace or self.get_workspace(task), branch)
         return branch
 
     def create_layer_assessment_branch(
@@ -200,11 +202,93 @@ class WorkspaceManager:
             ASSESSMENT_LAYER_BRANCH_PREFIX,
             task.name,
         )
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        self._prepare_feature_branch(workspace or self.get_workspace(task), branch)
         return branch
+
+    def get_patch_branch_name(
+        self, task: PackageRemediationTask | LayerRemediationTask
+    ) -> str:
+        """Return the deterministic patch branch name for a task.
+
+        Args:
+            task: Package or layer remediation task.
+
+        Returns:
+            The task's patch branch name.
+
+        Raises:
+            ValueError: If the task name has no branch-safe characters.
+        """
+        return task.accept(
+            RemediationTaskVisitor(
+                on_package_task=lambda package: self._task_branch(
+                    PATCH_BRANCH_PREFIX, package.name
+                ),
+                on_layer_task=lambda layer: self._task_branch(
+                    PATCH_LAYER_BRANCH_PREFIX, layer.name
+                ),
+            )
+        )
+
+    def _prepare_patch_branch(self, workspace: Path, branch: str) -> bool:
+        remote_exists = self.git.remote_branch_exists(workspace, branch)
+        local_exists = branch in self.git.list_branches(workspace, branch)
+        if not self.git.fetch_branch(workspace, self.config.main_branch):
+            raise RuntimeError("Unable to fetch main for patching")
+        if remote_exists:
+            if not self.git.fetch_branch(workspace, branch):
+                raise RuntimeError(f"Unable to fetch patch branch {branch}")
+            remote_head = self.git.head_commit_at_ref(workspace, f"origin/{branch}")
+            if local_exists:
+                local_head = self.git.head_commit_at_ref(workspace, branch)
+                if local_head != remote_head:
+                    raise RuntimeError(
+                        f"Local and remote patch branch {branch} differ; manual resolution required"
+                    )
+                succeeded = self.git.checkout_branch(workspace, branch)
+            else:
+                succeeded = self.git.checkout_remote_branch(workspace, branch)
+        else:
+            if local_exists:
+                raise RuntimeError(
+                    f"Local-only patch branch {branch} requires manual resolution"
+                )
+            succeeded = self.git.create_branch(
+                workspace, branch, f"origin/{self.config.main_branch}"
+            )
+        if not succeeded:
+            raise RuntimeError(f"Unable to prepare patch branch {branch}")
+        return remote_exists
+
+    def rebase_patch_branch(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+        workspace: Path | Workspace,
+    ) -> bool:
+        """Rebase a pending branch onto remote main and publish with a lease.
+
+        Args:
+            task: Task whose prepared patch branch is to be rebased.
+            workspace: Workspace containing the checked-out patch branch.
+
+        Returns:
+            ``True`` if the branch was rebased and pushed successfully.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace or resolve a
+                required reference.
+        """
+        root = self.workspace_root(workspace)
+        branch = task.feature_branch
+        if branch is None or not self.git.fetch_branch(root, self.config.main_branch):
+            return False
+        expected = self.git.head_commit(root)
+        if self.git.head_commit_at_ref(root, f"origin/{branch}") != expected:
+            self.logger.error("Patch branch %s changed before rebase", branch)
+            return False
+        if not self.git.rebase_branch(root, f"origin/{self.config.main_branch}"):
+            return False
+        return self.git.push_branch(root, branch, expected_remote_head=expected)
 
     def create_patch_branch(
         self,
@@ -212,6 +296,8 @@ class WorkspaceManager:
         workspace: Path | Workspace | None = None,
     ) -> str:
         """Create or resume a package patch branch from main.
+
+        Sets the task's ``is_resumable`` flag when the branch exists remotely.
 
         Args:
             task: Package remediation task associated with the branch.
@@ -226,10 +312,8 @@ class WorkspaceManager:
             ValueError: If the task name has no branch-safe characters.
         """
         branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        root = self.workspace_root(workspace or self.get_workspace(task))
+        task.is_resumable = self._prepare_patch_branch(root, branch)
         return branch
 
     def create_layer_patch_branch(
@@ -238,6 +322,8 @@ class WorkspaceManager:
         workspace: Path | Workspace | None = None,
     ) -> str:
         """Create or resume a layer patch branch from main.
+
+        Sets the task's ``is_resumable`` flag when the branch exists remotely.
 
         Args:
             task: Layer remediation task associated with the branch.
@@ -255,10 +341,8 @@ class WorkspaceManager:
             PATCH_LAYER_BRANCH_PREFIX,
             task.name,
         )
-        self._prepare_feature_branch(
-            workspace or self.get_workspace(task),
-            branch,
-        )
+        root = self.workspace_root(workspace or self.get_workspace(task))
+        task.is_resumable = self._prepare_patch_branch(root, branch)
         return branch
 
     def create_strategy_review_branch(
@@ -305,16 +389,19 @@ class WorkspaceManager:
         self,
         task: PackageRemediationTask,
         workspace: Path | Workspace | None = None,
+        *,
+        feature_head: str,
     ) -> bool:
-        """Cherry-pick a package task branch into staging.
+        """Merge a published package task head into staging.
 
         Args:
             task: Package remediation task whose patch branch is collected.
-            workspace: Optional source workspace or path; defaults to the
-                task's assigned workspace.
+            workspace: Optional source workspace or path; currently unused.
+                The branch is fetched into the integration workspace.
+            feature_head: Published feature commit to integrate.
 
         Returns:
-            ``True`` if the branch was already collected or cherry-picked.
+            ``True`` if the commit was already collected or merged.
 
         Raises:
             ValueError: If the task name has no branch-safe characters.
@@ -322,23 +409,26 @@ class WorkspaceManager:
         branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
         return self._collect_on_staging(
             branch,
-            workspace or self.get_workspace(task),
+            feature_head,
         )
 
     def collect_layer_on_staging(
         self,
         task: LayerRemediationTask,
         workspace: Path | Workspace | None = None,
+        *,
+        feature_head: str,
     ) -> bool:
-        """Cherry-pick a layer task branch into staging.
+        """Merge a published layer task head into staging.
 
         Args:
             task: Layer remediation task whose patch branch is collected.
-            workspace: Optional source workspace or path; defaults to the
-                task's assigned workspace.
+            workspace: Optional source workspace or path; currently unused.
+                The branch is fetched into the integration workspace.
+            feature_head: Published feature commit to integrate.
 
         Returns:
-            ``True`` if the branch was already collected or cherry-picked.
+            ``True`` if the commit was already collected or merged.
 
         Raises:
             ValueError: If the task name has no branch-safe characters.
@@ -349,7 +439,7 @@ class WorkspaceManager:
         )
         return self._collect_on_staging(
             branch,
-            workspace or self.get_workspace(task),
+            feature_head,
         )
 
     def cleanup_completed_branches(self) -> bool:
@@ -452,10 +542,12 @@ class WorkspaceManager:
     def _collect_on_staging(
         self,
         branch: str,
-        source_workspace: Path | Workspace,
+        feature_head: str,
     ) -> bool:
-        source_root = self.workspace_root(source_workspace)
         target = self.integration_workspace
+        if not feature_head:
+            self.logger.error("Missing published head for %s", branch)
+            return False
         if not self.git.is_clean(target):
             self.logger.warning(
                 "Cannot collect %s into dirty staging workspace %s",
@@ -466,13 +558,15 @@ class WorkspaceManager:
 
         if not self.git.checkout_branch(target, self.config.staging_branch):
             return False
-        if source_root != target and not self.git.fetch_branch(target, branch):
+        if not self.git.fetch_branch(target, branch):
             self.logger.error("Unable to fetch task branch %s from origin", branch)
             return False
-        reference = f"origin/{branch}" if source_root != target else branch
-        if self.git.is_merged(target, reference, self.config.staging_branch):
+        if self.git.head_commit_at_ref(target, f"origin/{branch}") != feature_head:
+            self.logger.error("Published task branch %s changed before staging", branch)
+            return False
+        if self.git.is_merged(target, feature_head, self.config.staging_branch):
             return True
-        return self.git.cherry_pick(target, reference)
+        return self.git.merge_branch(target, feature_head)
 
     @staticmethod
     def _task_branch(prefix: str, identifier: str) -> str:

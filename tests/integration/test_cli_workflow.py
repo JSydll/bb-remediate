@@ -63,10 +63,10 @@ def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
 
     events = workflow.git.events
     order = [
-        events.index(("synchronize_branch", DEFAULT_STAGING_BRANCH, "main")),
-        events.index(("create_branch", branch, "main")),
+        events.index(("synchronize_branch", DEFAULT_STAGING_BRANCH, "origin/main")),
+        events.index(("create_branch", branch, "origin/main")),
         events.index(("push_branch", branch)),
-        events.index(("cherry_pick", branch)),
+        events.index(("merge_branch", branch)),
     ]
     assert order == sorted(order)
     assert workflow.git.pushed(workflow.workspace) == {branch}
@@ -76,7 +76,16 @@ def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
     assert image == IMAGE
 
     patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
-    assert patch_order == [{"sequence": 1, "task": RECIPE, "branch": branch}]
+    assert patch_order == [
+        {
+            "sequence": 1,
+            "task": RECIPE,
+            "branch": branch,
+            "status": "open",
+            "feature_head": branch,
+            "pull_request": "PR-1",
+        }
+    ]
 
     (pull_request,) = workflow.pull_requests.created
     assert pull_request.source_branch == branch
@@ -104,6 +113,14 @@ def test_patch_stops_when_staging_build_fails(workflow: WorkflowEnv) -> None:
     assert workflow.pull_requests.created == []
     assert len(workflow.bitbake.builds) == 1
     assert workflow.git.pushed(workflow.workspace) == {branch}
-    assert ("cherry_pick", branch) in workflow.git.events
+    assert ("merge_branch", branch) in workflow.git.events
     patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
-    assert patch_order == [{"sequence": 1, "task": RECIPE, "branch": branch}]
+    assert patch_order == [
+        {
+            "sequence": 1,
+            "task": RECIPE,
+            "branch": branch,
+            "status": "pending",
+            "feature_head": branch,
+        }
+    ]
