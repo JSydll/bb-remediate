@@ -47,7 +47,9 @@ def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None
     _assert_no_patching_or_build(workflow)
 
 
-def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
+def test_patch_publishes_branch_and_pull_request(
+    workflow: WorkflowEnv, patch_order_filename: str
+) -> None:
     """``patch`` patches a seeded record, builds staging and opens a PR."""
     workflow.seed_record()
 
@@ -75,7 +77,9 @@ def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
     assert build_workspace.root == workflow.workspace.resolve()
     assert image == IMAGE
 
-    patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
+    patch_order = json.loads(
+        (workflow.state_dir / patch_order_filename).read_text(encoding="utf-8")
+    )
     assert patch_order == [
         {
             "sequence": 1,
@@ -97,7 +101,9 @@ def test_patch_publishes_branch_and_pull_request(workflow: WorkflowEnv) -> None:
     assert workflow.agent_cli.mock_calls == []
 
 
-def test_patch_stops_when_staging_build_fails(workflow: WorkflowEnv) -> None:
+def test_patch_stops_when_staging_build_fails(
+    workflow: WorkflowEnv, patch_order_filename: str
+) -> None:
     """A failing staging build returns 1 and opens no patch pull request.
 
     Branch publication, staging collection and the patch order are not rolled
@@ -114,7 +120,9 @@ def test_patch_stops_when_staging_build_fails(workflow: WorkflowEnv) -> None:
     assert len(workflow.bitbake.builds) == 1
     assert workflow.git.pushed(workflow.workspace) == {branch}
     assert ("merge_branch", branch) in workflow.git.events
-    patch_order = json.loads((workflow.state_dir / "patch-order.json").read_text())
+    patch_order = json.loads(
+        (workflow.state_dir / patch_order_filename).read_text(encoding="utf-8")
+    )
     assert patch_order == [
         {
             "sequence": 1,

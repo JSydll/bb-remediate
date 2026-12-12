@@ -1,9 +1,12 @@
+"""Tests for remediation workflow orchestration."""
+
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
+from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
@@ -22,6 +25,7 @@ from bb_remediate.tasks import (
     PackageRemediationTask,
 )
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace_manager import WorkspaceManager
 
 
 class InlinePatchScheduler:
@@ -116,8 +120,10 @@ def make_remediator(
     tasks: list[PackageRemediationTask] | None = None,
 ) -> tuple[Remediator, Mock, Mock, Mock, Mock, Mock, Mock]:
     config = make_config(workspace)
-    workspace_manager = Mock()
+    workspace_manager = Mock(spec=WorkspaceManager)
     workspace_manager.integration_workspace = workspace
+    workspace_manager.integration_context = workspace
+    workspace_manager.git = Mock(spec=GitClient)
     workspace_manager.get_workspace.return_value = workspace
     workspace_manager.create_assessment_branch.return_value = (
         "bb-remediate/assessment/package-a"
@@ -225,7 +231,7 @@ def test_assess_creates_review_pr_for_every_assessment_result(
 
     workspace_manager.create_assessment_branch.assert_called_once_with(task, tmp_path)
     workspace_manager.ensure_clean_state.assert_called_once_with()
-    workspace_manager.workspace_for_task.assert_not_called()
+    workspace_manager.get_workspace.assert_called_once_with(task)
     assessment_engine.assess_packages.assert_called_once_with([task])
     pr_backend.create_pull_request.assert_called_once()
     args = pr_backend.create_pull_request.call_args.args
@@ -354,7 +360,10 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     workspace_manager.create_layer_assessment_branch.assert_called_once_with(
         layer_task, tmp_path
     )
-    workspace_manager.workspace_for_task.assert_not_called()
+    assert workspace_manager.get_workspace.call_args_list == [
+        call(layer_task),
+        call(package_task),
+    ]
     assert {call.args[0] for call in pr_backend.create_pull_request.call_args_list} == {
         tmp_path
     }
@@ -558,6 +567,7 @@ def test_patch_applies_layer_revisions_before_package_changes(
 
 def test_staging_build_failure_keeps_integrated_branch_order(
     tmp_path: Path,
+    patch_order_filename: str,
 ) -> None:
     task = make_task("package-a", "CRITICAL")
     remediator, _, _, patch_engine, bitbake, pr_backend, task_factory = make_remediator(
@@ -569,7 +579,7 @@ def test_staging_build_failure_keeps_integrated_branch_order(
 
     assert not remediator.patch()
 
-    order_file = remediator.config.state_dir / "patch-order.json"
+    order_file = remediator.config.state_dir / patch_order_filename
     order = json.loads(order_file.read_text(encoding="utf-8"))
     assert order == [
         {
@@ -585,7 +595,7 @@ def test_staging_build_failure_keeps_integrated_branch_order(
 
 @pytest.mark.parametrize("merged", [True, False])
 def test_pending_patch_resumes_after_predecessor_resolves(
-    tmp_path: Path, merged: bool
+    tmp_path: Path, patch_order_filename: str, merged: bool
 ) -> None:
     high = make_task("package-high", "CRITICAL")
     low = make_task("package-low", "LOW")
@@ -613,17 +623,23 @@ def test_pending_patch_resumes_after_predecessor_resolves(
         backend.create_pull_request.call_args.args[1]
         == "bb-remediate/patch/package-low"
     )
-    order = json.loads((remediator.config.state_dir / "patch-order.json").read_text())
+    order = json.loads(
+        (remediator.config.state_dir / patch_order_filename).read_text(encoding="utf-8")
+    )
     assert order[0]["status"] == ("merged" if merged else "skipped")
 
 
-def test_open_patch_request_blocks_other_pull_requests(tmp_path: Path) -> None:
+def test_open_patch_request_blocks_other_pull_requests(
+    tmp_path: Path, patch_order_filename: str
+) -> None:
     task = make_task("package-a", "HIGH")
     remediator, _, _, _, _, backend, _ = make_remediator(tmp_path, tasks=[task])
     backend.list_open.return_value = {"existing-pr": "bb-remediate/patch/other"}
     assert remediator.patch()
     backend.create_pull_request.assert_not_called()
-    order = json.loads((remediator.config.state_dir / "patch-order.json").read_text())
+    order = json.loads(
+        (remediator.config.state_dir / patch_order_filename).read_text(encoding="utf-8")
+    )
     assert order[0]["status"] == "pending"
 
 

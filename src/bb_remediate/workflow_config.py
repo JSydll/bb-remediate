@@ -1,3 +1,5 @@
+"""Load and represent workflow configuration."""
+
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -45,16 +47,16 @@ class WorkflowConfig:
         product_variant: Product revision identity used by external assessment tools.
         product_layer: Product layer path.
         product_context: VulnScout project-context including the threat model.
-        remediation_records_dir: Record directory.
+        remediation_records_dir: Record directory relative to each workspace.
         image_name: Integration image target.
         main_branch: Source branch.
         staging_branch: Integration branch.
         bitbake_init_script: Optional Yocto environment setup script. When set,
             it is sourced separately for each workspace with that workspace's
             configured build directory.
-        bitbake_build_dir: Build directory relative to each workspace root, or
-            an absolute directory shared by all workspaces. Defaults to the
-            workspace root.
+        bitbake_build_dir: Build directory relative to each workspace root.
+            Defaults to the workspace root. Absolute paths must not be shared
+            by multiple workspaces.
         build_sbom_path: Optional SBOM path emitted by a per-task image build.
         state_dir: Persistent workflow state directory.
         templates_dir: Optional directory containing workflow prompts,
@@ -122,8 +124,9 @@ def load_workflow_config(path: Path) -> WorkflowConfig:
     """Load a schema-validated YAML workflow configuration.
 
     Relative paths are resolved relative to the configuration file, except
-    ``build_sbom_path``, which remains relative to each workspace's build
-    directory.
+    ``remediation_records_dir`` and ``bitbake_build_dir``, which are relative
+    to each workspace root, and ``build_sbom_path``, which is relative to each
+    workspace's build directory.
 
     Args:
         path: YAML configuration file.
@@ -156,19 +159,16 @@ def load_workflow_config(path: Path) -> WorkflowConfig:
         "product_layer",
         "sbom_path",
         "product_context",
-        "remediation_records_dir",
         "state_dir",
         "templates_dir",
         "bitbake_init_script",
-        "bitbake_build_dir",
     )
     for name in path_fields:
         if name in config_values and config_values[name] is not None:
             config_values[name] = _config_path(config_values[name], config_dir)
-    if config_values.get("build_sbom_path") is not None:
-        config_values["build_sbom_path"] = Path(
-            config_values["build_sbom_path"]
-        ).expanduser()
+    for name in ("remediation_records_dir", "bitbake_build_dir", "build_sbom_path"):
+        if config_values.get(name) is not None:
+            config_values[name] = Path(config_values[name]).expanduser()
     if "workspace_roots" in config_values:
         config_values["workspace_roots"] = [
             _config_path(root, config_dir) for root in config_values["workspace_roots"]
@@ -180,8 +180,5 @@ def load_workflow_config(path: Path) -> WorkflowConfig:
             config_values.pop("patching")
         )
 
-    config_values.setdefault(
-        "remediation_records_dir", _config_path("remediation-records", config_dir)
-    )
     config_values.setdefault("state_dir", _config_path(".bb-remediate", config_dir))
     return WorkflowConfig(**config_values)

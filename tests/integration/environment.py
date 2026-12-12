@@ -38,7 +38,7 @@ class WorkflowEnv:
         config_path: Workflow YAML passed to the CLI.
         workspace: Integration workspace root (the only workspace).
         records_dir: Directory holding remediation records.
-        state_dir: Workflow state directory (``patch-order.json``).
+        state_dir: Workflow state directory.
         git: Fake Git client.
         pull_requests: Fake pull-request backend.
         bitbake: Fake BitBake adapter.
