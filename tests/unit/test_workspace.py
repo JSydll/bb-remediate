@@ -150,19 +150,17 @@ def test_workspace_manager_collects_task_into_staging(tmp_path: Path) -> None:
     git.checkout_branch.return_value = True
     git.is_merged.return_value = False
     git.list_branches.return_value = ["bb-remediate/patch/package-a"]
-    git.cherry_pick.return_value = True
+    git.head_commit_at_ref.return_value = "feature-head"
+    git.merge_branch.return_value = True
     manager = WorkspaceManager(git, make_config(integration, worker))
 
-    assert manager.collect_on_staging(make_package_task())
+    assert manager.collect_on_staging(make_package_task(), feature_head="feature-head")
     git.checkout_branch.assert_called_once_with(integration, "bb-remediate/staging")
     git.fetch_branch.assert_called_once_with(
         integration,
         "bb-remediate/patch/package-a",
     )
-    git.cherry_pick.assert_called_once_with(
-        integration,
-        "origin/bb-remediate/patch/package-a",
-    )
+    git.merge_branch.assert_called_once_with(integration, "feature-head")
 
 
 def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
@@ -172,6 +170,7 @@ def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
     worker = tmp_path / "worker"
     git = Mock()
     git.list_branches.return_value = []
+    git.remote_branch_exists.return_value = False
     git.create_branch.return_value = True
     manager = WorkspaceManager(git, make_config(integration, worker))
     task = LayerRemediationTask(name="meta-product", packages=[])
@@ -182,7 +181,7 @@ def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
     git.create_branch.assert_called_once_with(
         worker,
         "bb-remediate/patch/layer/meta-product",
-        "main",
+        "origin/main",
     )
 
 
@@ -276,5 +275,96 @@ def test_worker_branch_is_pushed_and_fetched_for_integration(
 
     assert manager.publish_branch(task, workspace)
     assert manager.recreate_staging_branch()
-    assert manager.collect_on_staging(task, workspace)
+    assert manager.collect_on_staging(
+        task, workspace, feature_head=run_git(worker, "rev-parse", "HEAD")
+    )
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "patched\n"
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_conflicting_local_patch_branch_is_preserved(
+    tmp_path: Path, repository: Path, published: bool
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    branch = "bb-remediate/patch/package-a"
+    run_git(repository, "switch", "-c", branch)
+    if published:
+        run_git(repository, "push", "origin", branch)
+    (repository / "local.txt").write_text("keep\n")
+    run_git(repository, "add", "local.txt")
+    run_git(repository, "commit", "-m", "local work")
+    local_head = run_git(repository, "rev-parse", "HEAD")
+    run_git(repository, "switch", "main")
+
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    with pytest.raises(RuntimeError, match="manual resolution"):
+        manager.create_patch_branch(make_package_task(), repository)
+    assert run_git(repository, "rev-parse", branch) == local_head
+
+
+def test_resumed_branch_rebases_and_staging_merges_all_commits(
+    tmp_path: Path, repository: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    task = make_package_task()
+    task.feature_branch = manager.create_patch_branch(task, repository)
+    for name in ("first", "second"):
+        (repository / f"{name}.txt").write_text(name)
+        run_git(repository, "add", f"{name}.txt")
+        run_git(repository, "commit", "-m", name)
+    assert manager.publish_branch(task, repository)
+    run_git(repository, "switch", "main")
+    (repository / "upstream.txt").write_text("upstream")
+    run_git(repository, "add", "upstream.txt")
+    run_git(repository, "commit", "-m", "upstream")
+    run_git(repository, "push", "origin", "main")
+    task.feature_branch = manager.create_patch_branch(task, repository)
+    assert task.is_resumable
+    assert manager.rebase_patch_branch(task, repository)
+    feature_head = run_git(repository, "rev-parse", "HEAD")
+    assert manager.recreate_staging_branch()
+    assert manager.collect_on_staging(task, repository, feature_head=feature_head)
+    assert (repository / "first.txt").read_text() == "first"
+    assert (repository / "second.txt").read_text() == "second"
+    assert (repository / "upstream.txt").read_text() == "upstream"
+
+
+def test_rebase_does_not_overwrite_concurrent_remote_change(
+    tmp_path: Path, repository: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    task = make_package_task()
+    task.feature_branch = manager.create_patch_branch(task, repository)
+    (repository / "patch.txt").write_text("patch")
+    assert manager.publish_branch(task, repository)
+    other = tmp_path / "other"
+    run_git(tmp_path, "clone", "--branch", task.feature_branch, str(remote), str(other))
+    run_git(other, "config", "user.name", "Test User")
+    run_git(other, "config", "user.email", "test@example.com")
+    original_rebase = manager.git.rebase_branch
+
+    def concurrent_update(workspace: Path, upstream: str) -> bool:
+        (other / "concurrent.txt").write_text("concurrent")
+        run_git(other, "add", "concurrent.txt")
+        run_git(other, "commit", "-m", "concurrent")
+        run_git(other, "push")
+        assert manager.git.fetch_branch(workspace, task.feature_branch)
+        return original_rebase(workspace, upstream)
+
+    monkeypatch.setattr(manager.git, "rebase_branch", concurrent_update)
+    assert not manager.rebase_patch_branch(task, repository)
+    remote_head = run_git(
+        repository, "ls-remote", "origin", task.feature_branch
+    ).split()[0]
+    assert remote_head == run_git(other, "rev-parse", "HEAD")

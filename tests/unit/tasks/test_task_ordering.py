@@ -65,6 +65,8 @@ def test_patch_tasks_are_ordered_by_severity_with_layers_first() -> None:
     unknown_layer = make_layer_task("layer-unknown")
     low_layer = make_layer_task("layer-low", "a-low")
     critical_layer = make_layer_task("layer-critical", "z-critical")
+    low_layer.package_tasks = [low_package]
+    critical_layer.package_tasks = [critical_package]
 
     ordered = get_ordered_patch_tasks(
         package_tasks,

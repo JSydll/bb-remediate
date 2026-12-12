@@ -74,6 +74,29 @@ class FakeGit:
         self._log("current_branch")
         return self._repo(workspace).current
 
+    def head_commit(self, workspace: Path, *, env: object = None) -> str:
+        """Return the fake commit associated with the checked-out branch."""
+        return self._repo(workspace).current
+
+    def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
+        """Resolve a local or fetched branch to its fake commit."""
+        repo = self._repo(workspace)
+        self._require_known(repo, reference)
+        return reference.removeprefix("origin/")
+
+    def remote_branch_exists(self, workspace: Path, branch: str) -> bool:
+        """Return whether the fake remote contains the branch."""
+        repo = self._repo(workspace)
+        return branch == self.main_branch or branch in repo.pushed
+
+    def fetch_branch(self, workspace: Path, branch: str) -> bool:
+        """Fetch a known fake remote branch."""
+        self._log("fetch_branch", branch)
+        if not self.remote_branch_exists(workspace, branch):
+            return False
+        self._repo(workspace).branches.add(f"origin/{branch}")
+        return True
+
     def is_clean(self, workspace: Path, *, env: object = None) -> bool:
         """Return whether the workspace has no uncommitted changes."""
         self._log("is_clean")
@@ -133,13 +156,24 @@ class FakeGit:
         self._repo(workspace).dirty = False
         return True
 
-    def push_branch(self, workspace: Path, branch: str) -> bool:
+    def push_branch(
+        self, workspace: Path, branch: str, *, expected_remote_head: str | None = None
+    ) -> bool:
         """Publish an existing local branch to the fake ``origin``."""
         self._log("push_branch", branch)
         repo = self._repo(workspace)
         if branch not in repo.branches or repo.dirty:
             return False
         repo.pushed.add(branch)
+        return True
+
+    def merge_branch(self, workspace: Path, reference: str) -> bool:
+        """Merge a known fake feature commit into the current branch."""
+        self._log("merge_branch", reference)
+        repo = self._repo(workspace)
+        if repo.dirty or reference not in repo.branches:
+            return False
+        repo.integrated.setdefault(repo.current, set()).add(reference)
         return True
 
     def cherry_pick(self, workspace: Path, commit: str) -> bool:

@@ -74,6 +74,8 @@ class PackageRemediationTask:
     current_version: str
     records: dict[str, RemediationRecord]
     feature_branch: str | None = None
+    feature_head: str = field(default="", kw_only=True)
+    is_resumable: bool = field(default=False, kw_only=True)
     strategy_review_needed: bool = False
     strategy_review_reason: str | None = None
 
@@ -112,6 +114,8 @@ class LayerRemediationTask:
     packages: list[LayerPackageVersion]
     remediation_record: LayerRemediationRecord | None = None
     feature_branch: str | None = None
+    feature_head: str = field(default="", kw_only=True)
+    is_resumable: bool = field(default=False, kw_only=True)
     package_tasks: list[PackageRemediationTask] = field(default_factory=list)
     strategy_review_needed: bool = False
     strategy_review_reason: str | None = None
@@ -178,13 +182,6 @@ def get_ordered_patch_tasks(
         A combined list with layer tasks first, followed by package tasks,
         each ordered by priority and then name.
     """
-    severity_by_recipe: dict[str, int] = {}
-    for task in package_tasks:
-        severity = get_package_severity(task)
-        severity_by_recipe[task.name] = min(
-            severity_by_recipe.get(task.name, UNASSESSED_PACKAGE_SEVERITY),
-            severity,
-        )
 
     def priority(
         task: PackageRemediationTask | LayerRemediationTask,
@@ -196,8 +193,8 @@ def get_ordered_patch_tasks(
             recipes = sorted(package.recipe for package in task.packages)
             severity = min(
                 (
-                    severity_by_recipe.get(recipe, UNASSESSED_PACKAGE_SEVERITY)
-                    for recipe in recipes
+                    get_package_severity(package_task)
+                    for package_task in task.package_tasks
                 ),
                 default=UNASSESSED_PACKAGE_SEVERITY,
             )
