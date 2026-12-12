@@ -1,3 +1,5 @@
+"""Tests for revision strategy contracts."""
+
 from pathlib import Path
 
 import pytest
@@ -12,22 +14,12 @@ from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyOutcome,
 )
-from bb_remediate.tasks import LayerPackageVersion, LayerRemediationTask
+from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
 
 def _task() -> LayerRemediationTask:
-    return LayerRemediationTask(
-        name="meta-oe",
-        packages=[
-            LayerPackageVersion(
-                recipe="curl",
-                current_version="8.0",
-                first_fixed_versions={"CVE-2025-0001": "8.1"},
-                strategies={"CVE-2025-0001": "layer_revision_update"},
-            )
-        ],
-    )
+    return LayerRemediationTask(name="meta-oe")
 
 
 def _workspace(tmp_path: Path) -> Workspace:

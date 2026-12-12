@@ -242,20 +242,20 @@ class WorkspaceManager:
             )
         )
 
-    def _prepare_patch_branch(self, workspace: Path, branch: str) -> bool:
+    def _prepare_remote_feature_branch(self, workspace: Path, branch: str) -> bool:
         remote_exists = self.git.remote_branch_exists(workspace, branch)
         local_exists = branch in self.git.list_branches(workspace, branch)
         if not self.git.fetch_branch(workspace, self.config.main_branch):
-            raise RuntimeError("Unable to fetch main for patching")
+            raise RuntimeError("Unable to fetch main for feature branch")
         if remote_exists:
             if not self.git.fetch_branch(workspace, branch):
-                raise RuntimeError(f"Unable to fetch patch branch {branch}")
+                raise RuntimeError(f"Unable to fetch feature branch {branch}")
             remote_head = self.git.head_commit_at_ref(workspace, f"origin/{branch}")
             if local_exists:
                 local_head = self.git.head_commit_at_ref(workspace, branch)
                 if local_head != remote_head:
                     raise RuntimeError(
-                        f"Local and remote patch branch {branch} differ; manual resolution required"
+                        f"Local and remote branch {branch} differ; manual resolution required"
                     )
                 succeeded = self.git.checkout_branch(workspace, branch)
             else:
@@ -263,13 +263,13 @@ class WorkspaceManager:
         else:
             if local_exists:
                 raise RuntimeError(
-                    f"Local-only patch branch {branch} requires manual resolution"
+                    f"Local-only branch {branch} requires manual resolution"
                 )
             succeeded = self.git.create_branch(
                 workspace, branch, f"origin/{self.config.main_branch}"
             )
         if not succeeded:
-            raise RuntimeError(f"Unable to prepare patch branch {branch}")
+            raise RuntimeError(f"Unable to prepare feature branch {branch}")
         return remote_exists
 
     def rebase_patch_branch(
@@ -325,7 +325,7 @@ class WorkspaceManager:
         """
         branch = self._task_branch(PATCH_BRANCH_PREFIX, task.name)
         root = self.workspace_root(workspace or self.get_workspace(task))
-        task.is_resumable = self._prepare_patch_branch(root, branch)
+        task.is_resumable = self._prepare_remote_feature_branch(root, branch)
         return branch
 
     def create_layer_patch_branch(
@@ -354,34 +354,108 @@ class WorkspaceManager:
             task.name,
         )
         root = self.workspace_root(workspace or self.get_workspace(task))
-        task.is_resumable = self._prepare_patch_branch(root, branch)
+        task.is_resumable = self._prepare_remote_feature_branch(root, branch)
         return branch
 
-    def create_strategy_review_branch(
-        self,
-        task: PackageRemediationTask,
-        workspace: Path | Workspace | None = None,
+    def create_reassessment_branch(
+        self, task: PackageRemediationTask, workspace: Path | Workspace
     ) -> str:
-        """Create a fresh assessment branch for a replacement strategy proposal.
+        """Create a new reassessment branch from the latest remote main.
 
         Args:
-            task: Package task associated with the strategy proposal.
-            workspace: Optional workspace or path; defaults to the task's
-                assigned workspace.
+            task: Package requiring reassessment.
+            workspace: Clean review workspace.
 
         Returns:
-            The prepared strategy review branch name.
+            The new review branch name.
 
         Raises:
-            RuntimeError: If the branch cannot be prepared.
-            ValueError: If the generated branch name has no branch-safe characters.
+            RuntimeError: If main cannot be fetched or the branch exists or
+                cannot be created.
+            ValueError: If the task name has no branch-safe characters.
         """
-        branch = self._task_branch(
-            ASSESSMENT_STRATEGY_BRANCH_PREFIX,
-            task.name,
-        )
-        self._prepare_feature_branch(workspace or self.get_workspace(task), branch)
+        root = self.workspace_root(workspace)
+        if not self.git.fetch_branch(root, self.config.main_branch):
+            raise RuntimeError("Unable to fetch main for reassessment")
+        base = self.git.head_commit_at_ref(root, f"origin/{self.config.main_branch}")
+        branch = self.get_reassessment_branch_name(task)
+        if self.git.remote_branch_exists(root, branch) or (
+            branch in self.git.list_branches(root, branch)
+        ):
+            raise RuntimeError(
+                f"Reassessment branch {branch} already exists; manual resolution required"
+            )
+        if not self.git.create_branch(root, branch, base):
+            raise RuntimeError(f"Unable to create reassessment branch {branch}")
         return branch
+
+    def get_reassessment_branch_name(self, task: PackageRemediationTask) -> str:
+        """Return the deterministic reassessment branch for a package."""
+        return self._task_branch(ASSESSMENT_STRATEGY_BRANCH_PREFIX, task.name)
+
+    def publish_new_review_branch(
+        self, workspace: Path | Workspace, branch: str
+    ) -> bool:
+        """Publish a clean review branch without replacing remote work.
+
+        Args:
+            workspace: Review workspace containing the committed proposal.
+            branch: Branch to create on the remote.
+
+        Returns:
+            ``True`` if the branch was published.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the workspace.
+        """
+        root = self.workspace_root(workspace)
+        if self.git.current_branch(root) != branch or not self.git.is_clean(root):
+            self.logger.error("Review branch %s is not clean and checked out", branch)
+            return False
+        return self.git.push_new_branch(root, branch)
+
+    def discard_unpublished_work(
+        self,
+        task: PackageRemediationTask | LayerRemediationTask,
+        workspace: Path | Workspace,
+    ) -> bool:
+        """Discard an abandoned, unpublished feature branch and return to remote main.
+
+        Args:
+            task: Patch task whose clean workspace was modified by feature branch work.
+            workspace: Workspace containing the task's patch branch.
+
+        Returns:
+            ``True`` if the workspace was cleaned and the local branch deleted.
+        """
+        root = self.workspace_root(workspace)
+        branch = task.feature_branch
+        if (
+            task.is_resumable
+            or branch is None
+            or branch != self.get_patch_branch_name(task)
+            or self.git.current_branch(root) != branch
+            or self.git.remote_branch_exists(root, branch)
+        ):
+            self.logger.error(
+                "Cannot discard published or mismatched patch for %s", task.name
+            )
+            return False
+        if not self.git.fetch_branch(root, self.config.main_branch):
+            return False
+        base = self.git.head_commit_at_ref(root, f"origin/{self.config.main_branch}")
+        if not self.git.discard_changes(root) or not self.git.checkout_detached(
+            root, base
+        ):
+            self.logger.error("Unable to clean abandoned patch workspace %s", root)
+            return False
+        if self.git.remote_branch_exists(root, branch):
+            self.logger.error("Patch branch %s was published during cleanup", branch)
+            return False
+        if not self.git.delete_abandoned_branch(root, branch):
+            self.logger.error("Unable to delete abandoned patch branch %s", branch)
+            return False
+        return True
 
     def list_pending_patch_branches(self) -> list[str]:
         """List patch branches not yet merged into the main branch.
@@ -503,18 +577,7 @@ class WorkspaceManager:
         workspace: Path | Workspace,
         branch: str,
     ) -> None:
-        workspace = self.workspace_root(workspace)
-        branches = self.git.list_branches(workspace, branch)
-        if branch in branches:
-            succeeded = self.git.checkout_branch(workspace, branch)
-        else:
-            succeeded = self.git.create_branch(
-                workspace,
-                branch,
-                self.config.main_branch,
-            )
-        if not succeeded:
-            raise RuntimeError(f"Unable to prepare branch {branch} in {workspace}")
+        self._prepare_remote_feature_branch(self.workspace_root(workspace), branch)
 
     def publish_branch(
         self,

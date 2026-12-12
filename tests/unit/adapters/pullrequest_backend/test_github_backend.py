@@ -119,6 +119,24 @@ def test_list_open_filters_source_branch_prefix(
     }
 
 
+def test_list_all_orders_review_history_newest_first(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entries = [
+        {"headRefName": "review/a", "url": "old", "state": "CLOSED", "number": 1},
+        {"headRefName": "review/a", "url": "new", "state": "OPEN", "number": 2},
+        {"headRefName": "other", "url": "other", "state": "OPEN", "number": 3},
+    ]
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run",
+        lambda *_args, **_kwargs: _result(json.dumps(entries)),
+    )
+    assert list(GitHubBackend().list_all(tmp_path, "review/").items()) == [
+        ("new", ("review/a", "OPEN")),
+        ("old", ("review/a", "CLOSED")),
+    ]
+
+
 @pytest.mark.parametrize(
     ("state", "expected"),
     [("MERGED", True), ("CLOSED", False), ("OPEN", False)],

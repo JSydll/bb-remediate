@@ -2,8 +2,8 @@
 
 ``RemediationTaskVisitor`` dispatches package and layer tasks to their
 respective handlers. ``RemediationTask`` holds their shared state, while
-``PackageRemediationTask``, ``LayerPackageVersion``, and
-``LayerRemediationTask`` represent work derived from findings.
+``PackageRemediationTask`` and ``LayerRemediationTask`` represent work derived
+from findings.
 ``RemediationTaskFactory`` provides a facade over the task factories.
 """
 
@@ -19,11 +19,20 @@ from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
+from bb_remediate.patching.patcher_config import get_strategy_priority
 
 if TYPE_CHECKING:
     from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
     from bb_remediate.workflow_config import WorkflowConfig
     from bb_remediate.workspace_manager import WorkspaceManager
+
+
+def is_revision_record(record: RemediationRecord) -> bool:
+    """Return whether a finding uses an applicable revision strategy."""
+    return record.assessment_status in (
+        None,
+        "affected",
+    ) and record.strategy in get_strategy_priority(has_fixed_version=True)
 
 
 class RemediationTaskVisitor:
@@ -74,8 +83,7 @@ class RemediationTask(ABC):
     feature_branch: str | None = field(default=None, kw_only=True)
     feature_head: str = field(default="", kw_only=True)
     is_resumable: bool = field(default=False, kw_only=True)
-    strategy_review_needed: bool = field(default=False, kw_only=True)
-    strategy_review_reason: str | None = field(default=None, kw_only=True)
+    records_commit: str = field(default="", kw_only=True)
 
     @abstractmethod
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
@@ -97,6 +105,14 @@ class PackageRemediationTask(RemediationTask):
     current_version: str
     records: dict[str, RemediationRecord]
 
+    def get_revision_records(self) -> dict[str, RemediationRecord]:
+        """Return affected findings with approved fixed-version strategies."""
+        return {
+            key: record
+            for key, record in self.records.items()
+            if record.first_fixed_version and is_revision_record(record)
+        }
+
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this package task.
 
@@ -110,16 +126,6 @@ class PackageRemediationTask(RemediationTask):
 
 
 @dataclass
-class LayerPackageVersion:
-    """Package version requirements for layer revision selection."""
-
-    recipe: str
-    current_version: str
-    first_fixed_versions: dict[str, str]
-    strategies: dict[str, str] = field(default_factory=dict)
-
-
-@dataclass
 class LayerRemediationTask(RemediationTask):
     """Work unit for findings addressed by a single upstream layer.
 
@@ -128,9 +134,8 @@ class LayerRemediationTask(RemediationTask):
     task's layer as a whole.
     """
 
-    packages: list[LayerPackageVersion]
-    remediation_record: LayerRemediationRecord | None = None
     package_tasks: list[PackageRemediationTask] = field(default_factory=list)
+    remediation_record: LayerRemediationRecord | None = None
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this layer task.
@@ -202,7 +207,7 @@ def get_ordered_patch_tasks(
             return get_package_severity(task), task.name.casefold(), ""
 
         def layer_priority(task: LayerRemediationTask) -> tuple[int, str, str]:
-            recipes = sorted(package.recipe for package in task.packages)
+            recipes = sorted(package.name for package in task.package_tasks)
             severity = min(
                 (
                     get_package_severity(package_task)

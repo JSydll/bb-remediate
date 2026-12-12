@@ -107,6 +107,23 @@ class FakeGit:
         self._log("list_branches", prefix)
         return sorted(b for b in self._repo(workspace).branches if b.startswith(prefix))
 
+    def list_remote_branches(self, workspace: Path, prefix: str) -> list[str]:
+        """List pushed branches starting with ``prefix``."""
+        self._log("list_remote_branches", prefix)
+        return sorted(b for b in self._repo(workspace).pushed if b.startswith(prefix))
+
+    def list_files_at_ref(
+        self, workspace: Path, reference: str, directory: Path
+    ) -> list[Path]:
+        """List the fake workspace's record files."""
+        root = Path(workspace)
+        record_dir = root / directory
+        return sorted(p.relative_to(root) for p in record_dir.glob("*") if p.is_file())
+
+    def read_file_at_ref(self, workspace: Path, reference: str, path: Path) -> str:
+        """Read an unchanged fake record."""
+        return (Path(workspace) / path).read_text(encoding="utf-8")
+
     def is_merged(self, workspace: Path, branch: str, base: str) -> bool:
         """Return whether ``branch`` was integrated into ``base``."""
         self._log("is_merged", branch, base)
@@ -217,7 +234,21 @@ class FakePullRequestBackend:
     def list_open(self, workspace: Path, source_branch_prefix: str) -> dict[str, str]:
         """Return the configured open pull requests."""
         self.list_open_calls.append(source_branch_prefix)
-        return dict(self.open_pull_requests)
+        return {
+            pr: branch
+            for pr, branch in self.open_pull_requests.items()
+            if branch.startswith(source_branch_prefix)
+        }
+
+    def list_all(
+        self, workspace: Path, source_branch_prefix: str
+    ) -> dict[str, tuple[str, str]]:
+        """Return known matching review states."""
+        return {
+            pr: (branch, "OPEN")
+            for pr, branch in self.open_pull_requests.items()
+            if branch.startswith(source_branch_prefix)
+        }
 
     def create_pull_request(
         self,

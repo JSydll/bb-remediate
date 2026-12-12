@@ -50,14 +50,12 @@ do not extract a separate planner, validator, or executor without a
 demonstrated need.
 
 The strategy boundary is not an execution fallback chain. Evaluate only the
-approved strategy first. If it has no viable candidate, check subsequent
-enabled strategies in priority order without applying them. When one has a
-viable candidate, update the remediation record on a fresh assessment feature
-branch, publish it for human review, and stop the current patch run. Never
-execute that replacement until its assessment is approved. An execution
-failure is recorded with any partial state; it does not itself authorize a
-different strategy. A strategy must not claim success based only on its own
-command completing.
+approved strategy. If it has no viable candidate or execution fails, propose
+the next enabled strategy in a fresh assessment PR and stop the patch run.
+Never evaluate or execute that replacement until its assessment is approved.
+An execution failure does not authorize applying a different strategy or
+carrying partial patch changes into the review. A strategy must not claim
+success based only on its own command completing.
 
 ## Strategy configuration
 
@@ -141,8 +139,7 @@ The initial assessment records the prioritized default strategy and rationale
 for each affected finding. Approval applies only to that strategy. If its
 non-mutating evaluation finds no viable candidate, record a clear reason, such
 as `recipe_version_update_cherrypick disabled` or `fork URL missing`, then
-evaluate the next enabled strategy. Any viable replacement requires a new
-human review.
+propose the next enabled strategy for human review.
 
 ## Evaluation before execution
 
@@ -150,8 +147,8 @@ Before changing the feature branch, evaluate the approved strategy for every
 affected upstream layer, grouping recipe requirements by the layer that
 provides their recipes. A layer revision can update several affected recipes
 within that layer at once. If the approved strategy has no viable candidate,
-evaluate subsequent enabled strategies in priority order without applying
-them; a viable replacement is an assessment update for human review, not
+propose the next enabled strategy without evaluating or applying
+it; the replacement is an assessment update for human review, not
 permission to continue patching. Do not assume a single upstream revision or
 downstream fork applies across all upstream layers.
 
@@ -160,7 +157,7 @@ The evaluation should:
 - Enumerate the affected recipes and their required fixed versions.
 - Identify candidates for the approved strategy and determine their recipe
   coverage.
-- If no complete candidate plan exists, evaluate the next enabled strategy in
+- If no complete candidate plan exists, propose the next enabled strategy in
   the documented priority order, without mutating the feature branch.
 - Record candidate evidence and produce an explicit plan before applying
   changes.
@@ -459,9 +456,8 @@ operation.
 
 The revision patcher is complete when focused tests demonstrate that it:
 
-- Evaluates only approved strategies without mutating the workspace, checks
-  subsequent strategies in priority order when no complete candidate exists,
-  and publishes a viable replacement for human review without executing it.
+- Evaluates only approved strategies without mutating the workspace and
+  proposes the next enabled strategy for human review without executing it.
 - Reconsiders `PatcherBase` and shared `CodePatcher` responsibilities, keeping
   only useful common contracts/helpers and preserving existing patcher
   behavior.
@@ -477,9 +473,8 @@ The revision patcher is complete when focused tests demonstrate that it:
   and pins that fork revision in the feature branch.
 - Refuses unsafe fork operations, including a dirty checkout, unexpected base,
   unconfigured remote, non-immutable layer pin, or unrelated recipe changes.
-- On missing, ambiguous, conflicting, or invalid candidates, evaluates the
-  next enabled strategy without applying it and requests human approval for
-  any viable replacement.
+- On missing, ambiguous, conflicting, invalid, or failed candidates, proposes
+  the next enabled strategy and requests human approval.
 - Requests an agent assessment during evaluation before any full layer revision
   update and applies only an update that passes the side-effect and validation
   gates.

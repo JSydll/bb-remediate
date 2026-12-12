@@ -1,4 +1,4 @@
-"""Creates package assessment work without duplicate open proposals.
+"""Create package assessment work without duplicating Git-tracked records.
 
 Needs an SBOM, workspace branches, and pull-request state to determine which
 findings still require assessment.
@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 
 
 class AssessmentTaskFactory:
-    """Build package assessment tasks for findings without an open proposal."""
+    """Build package assessment tasks for findings without existing records."""
 
     def __init__(
         self,
@@ -50,14 +50,14 @@ class AssessmentTaskFactory:
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def create_assessment_tasks(self) -> list[PackageRemediationTask]:
-        """Create package assessment tasks for findings without open proposals.
+        """Create package assessment tasks for findings without existing records.
 
         Returns:
             Assessment tasks grouped by layer and recipe.
 
         Raises:
             ValueError: If the SBOM contains conflicting versions for one recipe.
-            RuntimeError: If an open assessment branch cannot be fetched.
+            RuntimeError: If main or an assessment branch cannot be fetched.
         """
         findings = load_sbom_findings(self.config.sbom_path)
         proposed_package_findings, proposed_layer_findings = self._proposed_findings()
@@ -110,22 +110,28 @@ class AssessmentTaskFactory:
     def _proposed_findings(
         self,
     ) -> tuple[set[tuple[str, str, str]], set[tuple[str, str]]]:
-        """Find package and layer findings covered by existing proposals.
+        """Find package and layer findings on remote main and assessment branches.
 
         Returns:
             A pair of sets containing proposed package findings and layer findings.
 
         Raises:
-            RuntimeError: If an open assessment branch cannot be fetched.
+            RuntimeError: If main or an assessment branch cannot be fetched.
             ValueError: If an existing remediation record is unrecognized.
         """
         git = self.workspace_manager.git
         integration_workspace = Path(self.workspace_manager.integration_workspace)
-        branch_locations: dict[str, tuple[Path, str]] = {}
-        for configured_workspace in self.config.workspace_roots:
-            workspace = Path(configured_workspace).resolve()
-            for branch in git.list_branches(workspace, ASSESSMENT_BRANCH_PREFIX):
-                branch_locations.setdefault(branch, (workspace, branch))
+        if not git.fetch_branch(integration_workspace, self.config.main_branch):
+            raise RuntimeError("Unable to fetch main for assessment discovery")
+        branch_locations: dict[str, tuple[Path, str]] = {
+            self.config.main_branch: (
+                integration_workspace,
+                f"origin/{self.config.main_branch}",
+            )
+        }
+        branches = set(
+            git.list_remote_branches(integration_workspace, ASSESSMENT_BRANCH_PREFIX)
+        )
 
         open_pull_requests = self.pull_request_backend.list_open(
             integration_workspace,
@@ -139,11 +145,10 @@ class AssessmentTaskFactory:
                     pull_request,
                 )
                 continue
+            branches.add(branch)
+        for branch in sorted(branches):
             if not git.fetch_branch(integration_workspace, branch):
-                raise RuntimeError(
-                    "Unable to fetch open assessment branch "
-                    f"{branch} from {pull_request}"
-                )
+                raise RuntimeError(f"Unable to fetch assessment branch {branch}")
             branch_locations[branch] = (
                 integration_workspace,
                 f"origin/{branch}",

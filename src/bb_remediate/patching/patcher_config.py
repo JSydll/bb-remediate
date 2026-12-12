@@ -97,6 +97,29 @@ def get_default_strategy(
     return None
 
 
+def get_next_strategy(strategy: str, layer: str, config: PatcherConfig) -> str | None:
+    """Return the next enabled strategy after the failed strategy.
+
+    Args:
+        strategy: Previously approved strategy.
+        layer: Layer being remediated.
+        config: Workflow patcher settings.
+
+    Returns:
+        The next eligible strategy, or ``None`` if there is none.
+    """
+    priority = get_strategy_priority(has_fixed_version=True) + get_strategy_priority(
+        has_fixed_version=False
+    )
+    if strategy not in priority:
+        return None
+    for candidate in priority[priority.index(strategy) + 1 :]:
+        if not config.is_enabled(candidate, layer):
+            continue
+        return candidate
+    return None
+
+
 def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
     """Build patching settings from validated workflow configuration values.
 

@@ -55,6 +55,10 @@ Most notably, `bb_remediate` leverages
   scan for upstream patches, apply them to the Yocto metadata and smoketest the result (using devtool).
 - [Bitbake's devtool](https://docs.yoctoproject.org/dev/dev-manual/devtool.html) for all operations that affect the code base / metadata.
 
+> ⚠️ Fixed-version selection assumes VulnScout's assessment REST API already
+> exposes the NVD and target-specific OSV version evidence described in the
+> documentation. This extension is not yet available upstream.
+
 ## Prerequisites and dependencies
 
 Besides the obvious Yocto build environment and the above mentioned tools, `bb_remediate` requires
@@ -80,9 +84,9 @@ configuration. See the [example configuration](examples/workflow.yaml).
 
 ## WORK IN PROGRESS
 
+- TODO: Contribute the assessment API version-evidence extension to VulnScout.
 - Revision patcher design and implementation
   - Selection of patch strategies (e.g. skipping layer/recipe upgrades)
-  - Check if PatcherBase still needed
 - Code patcher extension: Letting it run ptest
 - Actual integration testing with a real project!
 - Logging for external tool calls, following the bitbake conventions

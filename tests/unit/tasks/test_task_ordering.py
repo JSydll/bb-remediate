@@ -1,7 +1,8 @@
+"""Tests for remediation task ordering."""
+
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.tasks import (
     UNASSESSED_PACKAGE_SEVERITY,
-    LayerPackageVersion,
     LayerRemediationTask,
     PackageRemediationTask,
     get_ordered_patch_tasks,
@@ -35,15 +36,8 @@ def make_package_task(name: str, *severities: str) -> PackageRemediationTask:
 
 
 def make_layer_task(name: str, *recipes: str) -> LayerRemediationTask:
-    packages = [
-        LayerPackageVersion(
-            recipe=recipe,
-            current_version="1.0",
-            first_fixed_versions={},
-        )
-        for recipe in recipes
-    ]
-    return LayerRemediationTask(name=name, packages=packages)
+    packages = [make_package_task(recipe) for recipe in recipes]
+    return LayerRemediationTask(name=name, package_tasks=packages)
 
 
 def test_get_package_severity_uses_most_severe_record() -> None:

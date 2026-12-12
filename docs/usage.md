@@ -93,4 +93,17 @@ Initial selection is deterministic and honors the enabled list:
 - No known fix: `upstream_patch_backport` → `custom_patch`
 
 `recipe_version_update_cherrypick` needs a writable `fork_url` for the layer.
-Reviewers can change the strategy in the record before approving.
+Reviewers can always change the fixed version (including adding one found manually) and strategy before approving.
+If an approved strategy fails, the next enabled strategy is proposed in a new assessment PR; it is not run until approved.
+Once revision options are exhausted, the order continues with upstream backport and then custom patch.
+If none remains, the failure requires manual resolution.
+
+A record update edits the existing record in a new assessment PR. The affected
+package and layer wait for review; unrelated packages can continue. Before
+publishing, the tool discards the unpublished patch branch and its tracked
+and untracked changes; ignored build artifacts are preserved. If the branch
+was published, a record changed since patching started, or a review branch
+cannot be safely resumed, inspect the logs and resolve the conflict manually.
+A closed, unmerged reassessment branch remains blocked while it exists
+remotely; after resolving it, delete that remote branch or open a replacement
+review.

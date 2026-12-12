@@ -58,6 +58,12 @@ class PullRequestBackend(Protocol):
         """
         ...
 
+    def list_all(
+        self, workspace: Path, source_branch_prefix: str
+    ) -> dict[str, tuple[str, str]]:
+        """List PR identifiers mapped to branches and states, newest first."""
+        ...
+
 
 def create_pullrequest_backend(config: WorkflowConfig) -> PullRequestBackend:
     """Create the pullrequest backend selected by workflow configuration.

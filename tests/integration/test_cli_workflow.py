@@ -7,7 +7,6 @@ from environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
 
 from bb_remediate.assessment.remediation_records import package_record_from_payload
 
-REMEDIATION_RECORD_DIR = "remediation-records"
 ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
 DEFAULT_STAGING_BRANCH = "bb-remediate/staging"
 
@@ -31,7 +30,7 @@ def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None
     record = package_record_from_payload(payload, record_path)
     assert record.assessment_status == "affected"
     assert record.strategy == "custom_patch"
-    assert payload["source_path"] == f"{REMEDIATION_RECORD_DIR}/{record_path.name}"
+    assert "source_path" not in payload
 
     (pull_request,) = workflow.pull_requests.created
     assert pull_request.source_branch == f"{ASSESSMENT_BRANCH_PREFIX}{RECIPE}"
@@ -40,9 +39,9 @@ def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None
     assert VULNERABILITY in pull_request.body
 
     git = workflow.git
-    assert git.events.index(("create_branch", pull_request.source_branch, "main")) < (
-        git.events.index(("push_branch", pull_request.source_branch))
-    )
+    assert git.events.index(
+        ("create_branch", pull_request.source_branch, "origin/main")
+    ) < (git.events.index(("push_branch", pull_request.source_branch)))
     assert pull_request.source_branch in git.pushed(workflow.workspace)
     _assert_no_patching_or_build(workflow)
 

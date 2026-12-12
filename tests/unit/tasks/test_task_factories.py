@@ -1,6 +1,6 @@
 import json
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import yaml
@@ -131,13 +131,14 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
     manager = Mock()
     manager.integration_workspace = tmp_path
     manager.git.list_branches.return_value = ["bb-remediate/assessment/local"]
+    manager.git.list_remote_branches.return_value = ["bb-remediate/assessment/open"]
     manager.git.fetch_branch.return_value = True
     proposals = {
-        "bb-remediate/assessment/local": package_record("CVE-2025-0001"),
+        "origin/main": package_record("CVE-2025-0001"),
         "origin/bb-remediate/assessment/open": package_record("CVE-2025-0002"),
     }
     record_paths = {
-        "bb-remediate/assessment/local": Path("remediation-records/local.yaml"),
+        "origin/main": Path("remediation-records/approved.yaml"),
         "origin/bb-remediate/assessment/open": Path("remediation-records/open.yml"),
     }
     manager.git.list_files_at_ref.side_effect = (
@@ -160,10 +161,11 @@ def test_assessment_tasks_exclude_findings_from_open_proposals(
     assert len(tasks) == 1
     assert tasks[0].name == "demo"
     assert list(tasks[0].records) == ["CVE-2025-0003"]
-    manager.git.fetch_branch.assert_called_once_with(
-        tmp_path,
-        "bb-remediate/assessment/open",
-    )
+    assert manager.git.fetch_branch.call_args_list == [
+        call(tmp_path, "main"),
+        call(tmp_path, "bb-remediate/assessment/open"),
+    ]
+    manager.git.list_branches.assert_not_called()
 
 
 @pytest.mark.parametrize("extension", [".yaml", ".yml"])
@@ -203,9 +205,74 @@ def test_patch_and_layer_factories_load_record_formats(
 
     assert len(layer_tasks) == 1
     assert layer_tasks[0].name == "core"
-    assert layer_tasks[0].packages[0].first_fixed_versions == {"CVE-2025-0001": "1.3"}
+    assert (
+        layer_tasks[0]
+        .package_tasks[0]
+        .get_revision_records()["CVE-2025-0001"]
+        .first_fixed_version
+        == "1.3"
+    )
     assert layer_tasks[0].remediation_record is not None
     assert layer_tasks[0].remediation_record.recommended_revision == "new"
+
+
+def test_reviewed_manual_fixed_version_drives_revision_task(tmp_path: Path) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    directory = tmp_path / "remediation-records"
+    directory.mkdir()
+    path = directory / "demo-CVE-2025-0001.yaml"
+    proposed = package_record("CVE-2025-0001", status="affected")
+    proposed["first_fixed_version"] = ""
+    proposed["strategy"] = "upstream_patch_backport"
+    path.write_text(yaml.safe_dump(proposed))
+    reviewed = yaml.safe_load(path.read_text())
+    reviewed["first_fixed_version"] = "1.4"
+    reviewed["strategy"] = "package_upgrade"
+    path.write_text(yaml.safe_dump(reviewed))
+
+    packages = PatchTaskFactory(config, tmp_path).create_patch_tasks()
+    layers = LayerTaskFactory(config, tmp_path).create_layer_tasks(packages)
+
+    record = layers[0].package_tasks[0].get_revision_records()["CVE-2025-0001"]
+    assert record.first_fixed_version == "1.4"
+    assert record.strategy == "package_upgrade"
+
+
+@pytest.mark.parametrize("kind", ["duplicate", "symlink"])
+def test_ambiguous_package_records_are_rejected(tmp_path: Path, kind: str) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    directory = tmp_path / "remediation-records"
+    directory.mkdir()
+    path = directory / "demo.yaml"
+    payload = package_record("CVE-2025-0001", status="affected")
+    path.write_text(yaml.safe_dump(payload))
+    if kind == "duplicate":
+        payload["assessment_status"] = "not_affected"
+        (directory / "duplicate.yaml").write_text(yaml.safe_dump(payload))
+    elif kind == "symlink":
+        (directory / "link.yaml").symlink_to(path)
+
+    with pytest.raises(ValueError):
+        PatchTaskFactory(config, tmp_path).create_patch_tasks()
+
+
+def test_legacy_embedded_source_path_does_not_override_actual_path(
+    tmp_path: Path,
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    directory = tmp_path / "remediation-records"
+    directory.mkdir()
+    payload = package_record("CVE-2025-0001", status="affected")
+    payload["source_path"] = "remediation-records/old-name.yaml"
+    (directory / "renamed.yaml").write_text(yaml.safe_dump(payload))
+
+    task = PatchTaskFactory(config, tmp_path).create_patch_tasks()[0]
+    assert task.records["CVE-2025-0001"].source_path == Path(
+        "remediation-records/renamed.yaml"
+    )
 
 
 def test_package_record_schema_rejects_invalid_yaml_payload() -> None:

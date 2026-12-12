@@ -49,12 +49,16 @@ class PatchTaskFactory:
             return []
 
         tasks: dict[tuple[str, str], PackageRemediationTask] = {}
+        seen: set[tuple[str, str, str]] = set()
         paths = sorted(
             path
             for path in directory.iterdir()
-            if path.is_file() and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
+            if (path.is_file() or path.is_symlink())
+            and path.suffix.lower() in REMEDIATION_RECORD_SUFFIXES
         )
         for path in paths:
+            if path.is_symlink():
+                raise ValueError(f"Remediation record is a symlink: {path}")
             payload = load_record_payload(path)
             if not isinstance(payload, dict) or "vulnerability_id" not in payload:
                 continue
@@ -62,9 +66,15 @@ class PatchTaskFactory:
                 payload,
                 path.relative_to(self.workspace),
             )
+            finding_key = (record.layer, record.recipe, record.vulnerability_id)
+            if finding_key in seen:
+                raise ValueError(
+                    f"Duplicate remediation records for {record.layer}/"
+                    f"{record.recipe}/{record.vulnerability_id}"
+                )
+            seen.add(finding_key)
             if record.assessment_status != "affected":
                 continue
-            finding_key = (record.layer, record.recipe, record.vulnerability_id)
             finding = findings.get(finding_key)
             if finding is None:
                 continue

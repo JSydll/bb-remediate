@@ -91,6 +91,8 @@ With a single root it serves both roles.
 - A task is assigned to a workspace by a stable hash of its name, so a retry
   lands in the same workspace and finds its branch.
 - Workspaces run concurrently; tasks sharing one run serially.
+- Revision patching keeps planning and execution state per call; its result
+  carries the plan and outcomes without sharing them between workspace tasks.
 - Patching is parallel, **integration is not**: results wait until all
   higher-priority tasks have been integrated.
 
@@ -98,7 +100,9 @@ Considerations:
 
 - Every workspace needs its own build dir and a (shared) sstate/download
   cache to keep builds affordable. Disk and CPU are the practical limit.
-- Workspaces must be clean; the tool never resets uncommitted changes.
+- Workspaces must be clean before patching. If reassessment is required, the
+  unpublished patch branch and its changes are discarded before publishing
+  the review; ignored build artifacts are preserved.
 - Hash assignment can load workspaces unevenly.
 - Parallel patches are built against `main`, not against each other; only
   staging verifies the combination.
@@ -138,6 +142,24 @@ composition root.
 
 Strategies evaluate without mutating, then execute a chosen candidate.
 Success is never claimed from a command exit alone.
+
+#### Revision patcher
+
+The revision patcher groups approved fixed-version requirements by upstream
+layer and plans coverage using only approved strategies. A failed or
+unavailable strategy proposes the next enabled option in an assessment PR;
+no alternative is executed without approval. Changed fixed-version evidence
+also updates the existing record for renewed review. Review branches start
+from current remote main and do not include partial patch workspace changes.
+
+Patchers return proposed record edits without changing approved records. The
+record's Git commit is retained for the run; an edit is published only if the
+entire record still matches that commit on remote main. Changed, missing, or
+ambiguous records require manual resolution. An open assessment blocks the
+affected package and layer patch work. A pushed reassessment branch without a
+PR is checked and resumed when safe; closed, unmerged branches are left for
+manual resolution. Pending patch branches are checked against current approved
+records before reuse and before opening a PR.
 
 ## Remediation record
 

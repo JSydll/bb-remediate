@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Protocol, TypeAlias
 
+from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
@@ -86,6 +87,7 @@ class StrategyEvaluation:
 
     candidates: tuple[RevisionCandidate, ...] = ()
     unavailable_reasons: tuple[str, ...] = ()
+    record_changes: tuple[RemediationRecordChange, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +97,7 @@ class StrategyOutcome:
     succeeded: bool
     reason: str = ""
     evidence: tuple[str, ...] = ()
+    record_changes: tuple[RemediationRecordChange, ...] = ()
 
 
 class RevisionStrategy(Protocol):

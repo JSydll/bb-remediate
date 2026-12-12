@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
-from typing import Any
-
-from bb_remediate.adapters.vulnscout.worker import (
-    VulnScoutAssessmentResult,
+from bb_remediate.adapters.vulnscout.assessment_report import (
+    apply_assessment_report,
 )
 from bb_remediate.adapters.vulnscout.worker_pool import VulnScoutWorkerPool
 from bb_remediate.assessment import AssessmentAgent
-from bb_remediate.assessment.remediation_records import RemediationRecord
-from bb_remediate.patching.patcher_config import get_default_strategy
 from bb_remediate.tasks import PackageRemediationTask
-from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
-
-_VALID_STATUSES = {"affected", "not_affected", "under_investigation"}
+from bb_remediate.workflow_config import WorkflowConfig
 
 
 class VulnScoutAgent(AssessmentAgent):
@@ -67,7 +59,7 @@ class VulnScoutAgent(AssessmentAgent):
 
         with self.worker_factory.acquire() as worker:
             result = worker.run_assessment(self._assessment_arguments(task))
-        self._apply_assessments(task, result, self.config)
+        apply_assessment_report(task, result, self.config)
         return True
 
     @staticmethod
@@ -77,148 +69,3 @@ class VulnScoutAgent(AssessmentAgent):
             arguments.extend(["--cve", record.vulnerability_id])
         arguments.append("--json")
         return arguments
-
-    @classmethod
-    def _apply_assessments(
-        cls,
-        task: PackageRemediationTask,
-        result: VulnScoutAssessmentResult,
-        config: WorkflowConfig,
-    ) -> None:
-        assessment_ids = cls._assessment_ids_by_vulnerability(
-            result.report,
-            package_name=task.name,
-        )
-        assessed_records: dict[str, tuple[RemediationRecord, Mapping[str, Any]]] = {}
-        for key, record in task.records.items():
-            ids = assessment_ids.get(record.vulnerability_id)
-            if not ids:
-                raise ValueError(
-                    f"VulnScout report has no assessment for {record.vulnerability_id}"
-                )
-            if len(ids) != 1:
-                raise ValueError(
-                    f"VulnScout returned multiple assessments for "
-                    f"{record.vulnerability_id}"
-                )
-            assessment = result.assessments.get(ids[0])
-            if not isinstance(assessment, Mapping):
-                raise TypeError(f"VulnScout assessment {ids[0]} must be an object")
-            status = assessment.get("status")
-            if not isinstance(status, str):
-                raise TypeError(
-                    f"VulnScout status for {record.vulnerability_id} must be a string"
-                )
-            if status not in _VALID_STATUSES:
-                raise ValueError(
-                    f"Unsupported VulnScout status for {record.vulnerability_id}: "
-                    f"{status!r}"
-                )
-            assessed_records[key] = (record, assessment)
-
-        updates: list[tuple[RemediationRecord, str, str | None, str, str | None]] = []
-        for record, assessment in assessed_records.values():
-            status = assessment["status"]
-            rationale = cls._format_rationale(assessment)
-            impact = assessment.get("impact_statement")
-            if impact is not None and not isinstance(impact, str):
-                raise TypeError("VulnScout impact_statement must be a string")
-            strategy = None
-            if status == "affected":
-                strategy = get_default_strategy(
-                    has_fixed_version=bool(record.first_fixed_version),
-                    layer=record.layer,
-                    config=config.patcher_config,
-                    known_strategies=patch_strategy_names(),
-                )
-                if strategy is None:
-                    raise ValueError(
-                        "No enabled remediation strategy is available for "
-                        f"{record.vulnerability_id} in layer {record.layer}"
-                    )
-                rationale = "\n".join(
-                    value
-                    for value in (
-                        rationale,
-                        f"Default strategy selected by priority: {strategy}.",
-                    )
-                    if value
-                )
-            updates.append((record, rationale, impact, status, strategy))
-
-        for record, rationale, impact, status, strategy in updates:
-            if rationale:
-                record.recommendation_rationale = rationale
-            if impact:
-                record.threat_model_context = impact
-            record.assessment_status = status
-            if strategy is not None:
-                record.strategy = strategy
-
-    @staticmethod
-    def _assessment_ids_by_vulnerability(
-        report: Mapping[str, Any],
-        *,
-        package_name: str,
-    ) -> dict[str, list[str]]:
-        results = report.get("results")
-        if not isinstance(results, list):
-            raise TypeError("VulnScout report must contain a results list")
-
-        ids_by_vulnerability: dict[str, list[str]] = {}
-        for item in results:
-            if not isinstance(item, Mapping):
-                raise TypeError("VulnScout report results must be objects")
-            vulnerability_id = item.get("id")
-            if not isinstance(vulnerability_id, str):
-                raise TypeError("VulnScout report result IDs must be strings")
-            targets = item.get("targets")
-            if not isinstance(targets, list):
-                raise TypeError(
-                    f"VulnScout targets for {vulnerability_id} must be a list"
-                )
-            assessment_ids: list[str] = []
-            has_package_targets = any(
-                isinstance(target, Mapping) and "package" in target
-                for target in targets
-            )
-            for target in targets:
-                if not isinstance(target, Mapping):
-                    raise TypeError("VulnScout report targets must be objects")
-                target_package = target.get("package")
-                if target_package is not None and not isinstance(target_package, str):
-                    raise TypeError("VulnScout target package names must be strings")
-                if has_package_targets and target_package != package_name:
-                    continue
-                if not has_package_targets and len(targets) > 1:
-                    raise ValueError(
-                        f"VulnScout targets for {vulnerability_id} cannot be "
-                        "matched to a package"
-                    )
-                target_ids = target.get("assessment_ids")
-                if not isinstance(target_ids, list) or not all(
-                    isinstance(value, str) and value for value in target_ids
-                ):
-                    raise TypeError(
-                        f"VulnScout assessment IDs for {vulnerability_id} "
-                        "must be non-empty strings"
-                    )
-                for assessment_id in target_ids:
-                    if assessment_id not in assessment_ids:
-                        assessment_ids.append(assessment_id)
-            ids_by_vulnerability[vulnerability_id] = assessment_ids
-        return ids_by_vulnerability
-
-    @staticmethod
-    def _format_rationale(assessment: Mapping[str, Any]) -> str:
-        details: list[str] = []
-        for field in ("justification", "status_notes", "workaround", "responses"):
-            value = assessment.get(field)
-            if value is None or value == "":
-                continue
-            if isinstance(value, str):
-                rendered = value
-            else:
-                rendered = json.dumps(value, ensure_ascii=False, sort_keys=True)
-            details.append(f"{field.replace('_', ' ').capitalize()}: {rendered}")
-        return "\n".join(details)
