@@ -121,7 +121,7 @@ def test_patch_engine_does_not_run_disabled_package_patcher(
     code.patch.assert_not_called()
 
 
-def test_disabled_strategy_is_not_replaced_or_executed(
+def test_disabled_strategy_is_proposed_for_review_without_execution(
     tmp_path: Path,
 ) -> None:
     workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
@@ -146,9 +146,33 @@ def test_disabled_strategy_is_not_replaced_or_executed(
     code = Mock()
     engine = PatchEngine(Mock(), upstream, code, config)
 
-    assert not engine.patch_package(task, workspace)
-
-    assert not task.strategy_review_needed
+    result = engine.patch_package(task, workspace)
+    assert not result
+    assert result.changes[0].strategy == "custom_patch"
     assert record.strategy == "upstream_patch_backport"
     upstream.patch.assert_not_called()
+    code.patch.assert_not_called()
+
+
+def test_failed_upstream_patch_proposes_custom_strategy(tmp_path: Path) -> None:
+    workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+    record = make_record("CVE-1", "upstream_patch_backport")
+    task = PackageRemediationTask("package-a", "meta-product", "1.0", {"CVE-1": record})
+    config = WorkflowConfig(
+        image_name="image",
+        workspace_roots=[tmp_path],
+        product_layer=tmp_path / "meta-product",
+        sbom_path=tmp_path / "sbom.json",
+        product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
+    )
+    upstream = Mock()
+    upstream.patch.return_value = False
+    code = Mock()
+
+    result = PatchEngine(Mock(), upstream, code, config).patch_package(task, workspace)
+    assert not result
+    assert result.changes[0].strategy == "custom_patch"
+    assert record.strategy == "upstream_patch_backport"
     code.patch.assert_not_called()

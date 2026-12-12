@@ -2,21 +2,25 @@
 
 import json
 import logging
-from dataclasses import dataclass, field
+import unicodedata
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from bb_remediate.patching.patcher_config import PatcherConfig, get_strategy_priority
+from bb_remediate.patching import PatchResult, RemediationRecordChange
+from bb_remediate.patching.patcher_config import PatcherConfig, get_next_strategy
 from bb_remediate.patching.revision_strategy import (
+    LayerRevisionUpdateAction,
     RevisionCandidate,
     RevisionStrategy,
     StrategyEvaluation,
     StrategyOutcome,
 )
 from bb_remediate.tasks import (
-    LayerPackageVersion,
     LayerRemediationTask,
+    is_revision_record,
 )
+from bb_remediate.workflow_config import patch_strategy_names
 from bb_remediate.workspace import Workspace
 
 
@@ -35,6 +39,32 @@ class RevisionPlan:
     uncovered_requirements: frozenset[tuple[str, str]]
 
 
+@dataclass(frozen=True)
+class RevisionPatchResult(PatchResult):
+    """Include the plan and execution details for one revision patch.
+
+    Attributes:
+        plan: Selected actions and uncovered requirements, if planning ran.
+        outcomes: Results of executed actions.
+        unavailable_reasons: Reasons strategies were unavailable.
+    """
+
+    plan: RevisionPlan | None = None
+    outcomes: tuple[dict[str, Any], ...] = ()
+    unavailable_reasons: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass
+class _RevisionRunState:
+    """Hold mutable state for one patch invocation."""
+
+    plan: RevisionPlan | None = None
+    outcomes: list[dict[str, Any]] = field(default_factory=list)
+    unavailable_reasons: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    changes: list[RemediationRecordChange] = field(default_factory=list)
+    revision_stop: bool = False
+
+
 @dataclass
 class RevisionPatcher:
     """Orchestrate revision strategies for one upstream-layer task.
@@ -51,12 +81,6 @@ class RevisionPatcher:
     strategies: tuple[RevisionStrategy, ...]
     config: PatcherConfig = field(default_factory=PatcherConfig)
     logger: logging.Logger = field(init=False, repr=False)
-    last_plan: RevisionPlan | None = field(init=False, default=None)
-    last_outcomes: tuple[dict[str, Any], ...] = field(init=False, default=())
-    unavailable_reasons: dict[str, tuple[str, ...]] = field(
-        init=False,
-        default_factory=dict,
-    )
 
     def __post_init__(self) -> None:
         names = [strategy.name for strategy in self.strategies]
@@ -68,7 +92,7 @@ class RevisionPatcher:
         self,
         task: LayerRemediationTask,
         workspace: Workspace,
-    ) -> bool:
+    ) -> RevisionPatchResult:
         """Plan and apply the least-impact remediation for a layer task.
 
         Args:
@@ -76,68 +100,323 @@ class RevisionPatcher:
             workspace: Prepared workspace used to inspect and modify the task.
 
         Returns:
-            ``True`` when the selected plan and its required validations
-            succeed, otherwise ``False``.
+            Patch success, proposed record changes, and per-call plan details.
         """
+        state = _RevisionRunState()
+        succeeded = self._patch(task, workspace, state)
+        return RevisionPatchResult(
+            succeeded,
+            tuple(state.changes),
+            state.plan,
+            tuple(state.outcomes),
+            state.unavailable_reasons.copy(),
+        )
+
+    def _patch(
+        self, task: LayerRemediationTask, workspace: Workspace, state: _RevisionRunState
+    ) -> bool:
+        if not self._valid_task_records(task):
+            self.logger.error("Layer task %s has mismatched records", task.name)
+            return False
         if not _requirements(task):
-            return self._fail_empty_task(task, workspace)
+            return self._fail_empty_task(task, workspace, state)
 
-        candidates = self._evaluate_strategies(task, workspace)
+        candidates = self._evaluate_strategies(task, workspace, state)
+        if state.revision_stop:
+            self._persist(task, workspace, state, succeeded=False)
+            return False
         plan = self._plan(task, candidates)
-        self.last_plan = plan
-        self.last_outcomes = ()
+        state.plan = plan
+        if not self._plan_matches_approved_record(plan, task):
+            self.logger.error("Revision plan for %s does not match approval", task.name)
+            self._persist(task, workspace, state, succeeded=False)
+            return False
         if plan.uncovered_requirements:
-            return self._fail_incomplete_plan(task, workspace, plan)
+            return self._fail_incomplete_plan(task, workspace, plan, state)
 
-        return self._execute_and_persist(plan, task, workspace)
+        return self._execute_and_persist(plan, task, workspace, state)
+
+    @staticmethod
+    def _valid_task_records(task: LayerRemediationTask) -> bool:
+        seen: set[tuple[str, str]] = set()
+        versions: dict[str, str] = {}
+        for package in task.package_tasks:
+            if package.layer != task.name:
+                return False
+            if (
+                package.name in versions
+                and versions[package.name] != package.current_version
+            ):
+                return False
+            versions[package.name] = package.current_version
+            for key, record in package.records.items():
+                identity = (package.name, key)
+                if identity in seen:
+                    return False
+                if record.recipe != package.name or record.layer != package.layer:
+                    return False
+                if record.vulnerability_id != key:
+                    return False
+                seen.add(identity)
+        return True
+
+    @staticmethod
+    def _plan_matches_approved_record(
+        plan: RevisionPlan, task: LayerRemediationTask
+    ) -> bool:
+        layer_actions = [
+            candidate
+            for candidate in plan.actions
+            if isinstance(candidate.action, LayerRevisionUpdateAction)
+        ]
+        if not layer_actions:
+            return True
+        record = task.remediation_record
+        if record is None:
+            return False
+        approved_ids = set(record.affected_vulnerabilities)
+        approved_requirements = RevisionPatcher._approved_record_requirements(
+            task,
+            approved_ids,
+        )
+        if {finding for _, finding in approved_requirements} != approved_ids:
+            return False
+        return all(
+            RevisionPatcher._layer_action_matches_record(
+                candidate,
+                record,
+                approved_requirements,
+            )
+            for candidate in layer_actions
+        )
+
+    @staticmethod
+    def _approved_record_requirements(
+        task: LayerRemediationTask,
+        approved_ids: set[str],
+    ) -> set[tuple[str, str]]:
+        return {
+            (package.name, finding)
+            for package in task.package_tasks
+            for finding in package.get_revision_records()
+            if finding in approved_ids
+        }
+
+    @staticmethod
+    def _layer_action_matches_record(
+        candidate: RevisionCandidate,
+        record: Any,
+        approved_requirements: set[tuple[str, str]],
+    ) -> bool:
+        return (
+            isinstance(candidate.action, LayerRevisionUpdateAction)
+            and candidate.action.base_revision == record.current_revision
+            and candidate.action.target_revision == record.recommended_revision
+            and candidate.covered_requirements == approved_requirements
+        )
 
     def _fail_empty_task(
         self,
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
     ) -> bool:
         self.logger.error(
             "Layer task %s has no fixed-version requirements",
             task.name,
         )
-        self.last_plan = RevisionPlan((), (), frozenset())
-        self.last_outcomes = ()
-        self.unavailable_reasons = {}
-        self._persist(task, workspace, succeeded=False)
+        state.plan = RevisionPlan((), (), frozenset())
+        self._persist(task, workspace, state, succeeded=False)
         return False
 
     def _evaluate_strategies(
         self,
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
     ) -> tuple[RevisionCandidate, ...]:
         candidates: list[RevisionCandidate] = []
-        self.unavailable_reasons = {}
-        approved_strategies = {
-            strategy
-            for package in task.packages
-            for strategy in package.strategies.values()
-        }
+        changes: list[RemediationRecordChange] = []
+        approved_strategies = self._approved_strategy_names(task)
         for strategy_name in approved_strategies:
-            self._strategy_is_available(strategy_name, task.name)
+            self._strategy_is_available(strategy_name, task.name, state)
         for strategy in self.strategies:
             if strategy.name not in approved_strategies:
                 continue
-            if not self._strategy_is_available(strategy.name, task.name):
+            if not self._strategy_is_available(strategy.name, task.name, state):
                 continue
-            evaluation = strategy.evaluate(task, workspace)
-            if isinstance(evaluation, StrategyEvaluation):
-                candidates.extend(evaluation.candidates)
-                self.unavailable_reasons[strategy.name] = evaluation.unavailable_reasons
-            else:
-                candidates.extend(evaluation)
+            candidates.extend(
+                self._evaluate_strategy(strategy, task, workspace, changes, state)
+            )
 
-        self._log_unavailable_strategies(task.name)
+        if not state.revision_stop:
+            self._validate_record_changes(task, changes, state)
+        self._log_unavailable_strategies(task.name, state)
         return tuple(candidates)
 
-    def _strategy_is_available(self, strategy_name: str, layer: str) -> bool:
+    @staticmethod
+    def _approved_strategy_names(task: LayerRemediationTask) -> set[str]:
+        return {
+            record.strategy
+            for package in task.package_tasks
+            for record in package.get_revision_records().values()
+        }
+
+    def _evaluate_strategy(
+        self,
+        strategy: RevisionStrategy,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+        changes: list[RemediationRecordChange],
+        state: _RevisionRunState,
+    ) -> tuple[RevisionCandidate, ...]:
+        evaluation = strategy.evaluate(task, workspace)
+        if not isinstance(evaluation, StrategyEvaluation):
+            return tuple(evaluation)
+        state.unavailable_reasons[strategy.name] = evaluation.unavailable_reasons
+        if isinstance(evaluation.record_changes, (tuple, list)):
+            changes.extend(evaluation.record_changes)
+        else:
+            self.logger.error("Invalid record change collection")
+            state.revision_stop = True
+        return evaluation.candidates
+
+    def _validate_record_changes(
+        self,
+        task: LayerRemediationTask,
+        changes: list[RemediationRecordChange] | tuple[RemediationRecordChange, ...],
+        state: _RevisionRunState,
+    ) -> None:
+        if not isinstance(changes, (tuple, list)):
+            self.logger.error("Invalid record change collection")
+            state.revision_stop = True
+            return
+        proposals: dict[tuple[str, str], RemediationRecordChange] = {}
+        records = self._revision_records_by_requirement(task)
+        try:
+            for change in changes:
+                key, change = self._merge_record_change(
+                    change,
+                    task,
+                    records,
+                    proposals,
+                )
+                proposals[key] = change
+            proposals = self._changed_record_proposals(proposals, records)
+        except (TypeError, ValueError) as error:
+            self.logger.error("Cannot reassess records: %s", error)
+            state.revision_stop = True
+            return
+        if proposals:
+            state.changes.extend(proposals.values())
+            state.revision_stop = True
+
+    @staticmethod
+    def _revision_records_by_requirement(
+        task: LayerRemediationTask,
+    ) -> dict[tuple[str, str], Any]:
+        return {
+            (package.name, finding): record
+            for package in task.package_tasks
+            for finding, record in package.records.items()
+        }
+
+    def _merge_record_change(
+        self,
+        change: RemediationRecordChange,
+        task: LayerRemediationTask,
+        records: dict[tuple[str, str], Any],
+        proposals: dict[tuple[str, str], RemediationRecordChange],
+    ) -> tuple[tuple[str, str], RemediationRecordChange]:
+        if not isinstance(change, RemediationRecordChange):
+            raise TypeError("Invalid record change")
+        self._validate_record_change(change)
+        key = (change.recipe, change.vulnerability_id)
+        record = records.get(key)
+        if (
+            record is None
+            or not is_revision_record(record)
+            or change.layer != task.name
+            or change.path != record.source_path
+        ):
+            raise ValueError(f"Unknown, ambiguous, or mismatched record: {key}")
+        previous = proposals.get(key)
+        if previous is not None:
+            change = self._combine_record_changes(previous, change)
+        return key, change
+
+    @staticmethod
+    def _validate_record_change(change: RemediationRecordChange) -> None:
+        recipe = change.recipe
+        finding = change.vulnerability_id
+        version = change.first_fixed_version
+        valid_version = version is None or (
+            isinstance(version, str)
+            and version == version.strip()
+            and not any(unicodedata.category(char).startswith("C") for char in version)
+        )
+        valid_strategy = (
+            change.strategy is None or change.strategy in patch_strategy_names()
+        )
+        if (
+            not isinstance(recipe, str)
+            or not isinstance(finding, str)
+            or not isinstance(change.reason, str)
+            or not change.reason.strip()
+            or (version is None and change.strategy is None)
+            or not valid_version
+            or not valid_strategy
+        ):
+            raise ValueError("Invalid record change")
+
+    @staticmethod
+    def _combine_record_changes(
+        previous: RemediationRecordChange,
+        change: RemediationRecordChange,
+    ) -> RemediationRecordChange:
+        previous_version = previous.first_fixed_version
+        version = change.first_fixed_version
+        if (
+            previous_version is not None
+            and version is not None
+            and previous_version != version
+        ):
+            raise ValueError("Conflicting record changes")
+        if (
+            previous.strategy is not None
+            and change.strategy is not None
+            and previous.strategy != change.strategy
+        ):
+            raise ValueError("Conflicting record changes")
+        return replace(
+            previous,
+            first_fixed_version=(previous_version if version is None else version),
+            strategy=previous.strategy if change.strategy is None else change.strategy,
+            reason="\n".join(dict.fromkeys((previous.reason, change.reason))),
+        )
+
+    @staticmethod
+    def _changed_record_proposals(
+        proposals: dict[tuple[str, str], RemediationRecordChange],
+        records: dict[tuple[str, str], Any],
+    ) -> dict[tuple[str, str], RemediationRecordChange]:
+        return {
+            key: change
+            for key, change in proposals.items()
+            if (
+                change.first_fixed_version is not None
+                and change.first_fixed_version != records[key].first_fixed_version
+            )
+            or (
+                change.strategy is not None and change.strategy != records[key].strategy
+            )
+        }
+
+    def _strategy_is_available(
+        self, strategy_name: str, layer: str, state: _RevisionRunState
+    ) -> bool:
         if not self.config.is_enabled(strategy_name, layer):
-            self.unavailable_reasons[strategy_name] = (
+            state.unavailable_reasons[strategy_name] = (
                 f"{strategy_name} disabled for layer {layer}",
             )
             return False
@@ -145,14 +424,14 @@ class RevisionPatcher:
             strategy_name == "recipe_version_update_cherrypick"
             and not self.config.fork_url(layer)
         ):
-            self.unavailable_reasons[strategy_name] = (
+            state.unavailable_reasons[strategy_name] = (
                 f"fork URL missing for layer {layer}",
             )
             return False
         return True
 
-    def _log_unavailable_strategies(self, layer: str) -> None:
-        for strategy_name, reasons in sorted(self.unavailable_reasons.items()):
+    def _log_unavailable_strategies(self, layer: str, state: _RevisionRunState) -> None:
+        for strategy_name, reasons in sorted(state.unavailable_reasons.items()):
             for reason in reasons:
                 self.logger.info(
                     "Revision strategy %s unavailable for %s: %s",
@@ -166,6 +445,7 @@ class RevisionPatcher:
         task: LayerRemediationTask,
         workspace: Workspace,
         plan: RevisionPlan,
+        state: _RevisionRunState,
     ) -> bool:
         self.logger.error(
             "No complete revision plan for layer %s; uncovered requirements: %s",
@@ -176,9 +456,9 @@ class RevisionPatcher:
             task,
             plan.uncovered_requirements,
             "No viable candidate was found for the approved strategy",
-            workspace,
+            state,
         )
-        self._persist(task, workspace, succeeded=False)
+        self._persist(task, workspace, state, succeeded=False)
         return False
 
     def _propose_replacement_strategies(
@@ -186,125 +466,41 @@ class RevisionPatcher:
         task: LayerRemediationTask,
         uncovered_requirements: frozenset[tuple[str, str]],
         failure_reason: str,
-        workspace: Workspace,
+        state: _RevisionRunState,
     ) -> None:
         records_by_requirement = {
             (record.recipe, record.vulnerability_id): record
             for package_task in task.package_tasks
             for record in package_task.records.values()
         }
-        changed_requirements: set[tuple[str, str]] = set()
         for requirement in sorted(uncovered_requirements):
-            if requirement in changed_requirements:
-                continue
             record = records_by_requirement.get(requirement)
             if record is None:
+                self.logger.error("No record matches requirement %s", requirement)
                 continue
-            package = next(
-                (
-                    package
-                    for package in task.packages
-                    if package.recipe == record.recipe
-                    and record.vulnerability_id in package.first_fixed_versions
-                ),
-                None,
+            strategy = get_next_strategy(record.strategy, task.name, self.config)
+            if strategy is None:
+                self.logger.error("No replacement strategy for %s", requirement)
+                continue
+            unavailable_strategy = record.strategy
+            reason = self._unavailability_reason(
+                unavailable_strategy, failure_reason, state
             )
-            if package is None:
-                self.logger.warning(
-                    "No layer requirement matches %s/%s",
+            state.changes.append(
+                RemediationRecordChange(
+                    record.source_path,
                     record.recipe,
+                    record.layer,
                     record.vulnerability_id,
+                    f"{reason}; {strategy} requires human approval",
+                    strategy=strategy,
                 )
-                continue
-            fallback = self._next_feasible_strategy(
-                task,
-                requirement,
-                package,
-                workspace,
             )
-            if fallback is None:
-                continue
-            strategy, candidate = fallback
-            review_reason = self._unavailability_reason(
-                record.strategy,
-                failure_reason,
-            )
-            for recipe, vulnerability_id in candidate.covered_requirements:
-                fallback_record = records_by_requirement.get((recipe, vulnerability_id))
-                if fallback_record is None:
-                    continue
-                unavailable_strategy = fallback_record.strategy
-                reason = self._unavailability_reason(
-                    unavailable_strategy,
-                    failure_reason,
-                )
-                fallback_record.strategy = strategy
-                fallback_record.recommendation_rationale = _replacement_rationale(
-                    fallback_record.recommendation_rationale,
-                    unavailable_strategy,
-                    reason,
-                    f"{strategy} has a viable candidate requiring human approval",
-                )
-                changed_requirements.add((recipe, vulnerability_id))
-                package_task = next(
-                    package_task
-                    for package_task in task.package_tasks
-                    if package_task.name == recipe
-                    and vulnerability_id in package_task.records
-                )
-                package_task.strategy_review_needed = True
-                package_task.strategy_review_reason = reason
-            task.strategy_review_needed = True
-            task.strategy_review_reason = review_reason
 
-    def _next_feasible_strategy(
-        self,
-        task: LayerRemediationTask,
-        requirement: tuple[str, str],
-        package: LayerPackageVersion,
-        workspace: Workspace,
-    ) -> tuple[str, RevisionCandidate] | None:
-        priority = get_strategy_priority(has_fixed_version=True)
-        approved_strategy = package.strategies.get(requirement[1])
-        if approved_strategy is not None and approved_strategy in priority:
-            start_index = priority.index(approved_strategy) + 1
-        else:
-            start_index = 0
-
-        strategies_by_name = {strategy.name: strategy for strategy in self.strategies}
-        for strategy_name in priority[start_index:]:
-            strategy = strategies_by_name.get(strategy_name)
-            if strategy is None or not self._strategy_is_available(
-                strategy_name,
-                task.name,
-            ):
-                continue
-            fallback_task = _task_with_strategy(task, strategy_name)
-            evaluation = strategy.evaluate(fallback_task, workspace)
-            candidates = (
-                evaluation.candidates
-                if isinstance(evaluation, StrategyEvaluation)
-                else tuple(evaluation)
-            )
-            valid_candidates = self._valid_candidates(
-                fallback_task,
-                candidates,
-                {strategy_name},
-            )
-            candidate = next(
-                (
-                    candidate
-                    for candidate in valid_candidates
-                    if requirement in candidate.covered_requirements
-                ),
-                None,
-            )
-            if candidate is not None:
-                return strategy_name, candidate
-        return None
-
-    def _unavailability_reason(self, strategy: str, fallback: str) -> str:
-        reasons = self.unavailable_reasons.get(strategy)
+    def _unavailability_reason(
+        self, strategy: str, fallback: str, state: _RevisionRunState
+    ) -> str:
+        reasons = state.unavailable_reasons.get(strategy)
         if reasons:
             return "; ".join(reasons)
         return f"{fallback} for approved strategy {strategy}"
@@ -314,9 +510,26 @@ class RevisionPatcher:
         plan: RevisionPlan,
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
     ) -> bool:
-        succeeded = self._execute(plan, task, workspace)
-        persisted = self._persist(task, workspace, succeeded=succeeded)
+        succeeded = self._execute(plan, task, workspace, state)
+        if not succeeded and not state.revision_stop:
+            failed = next(
+                (
+                    candidate
+                    for candidate, outcome in zip(plan.actions, state.outcomes)
+                    if not outcome["success"]
+                ),
+                None,
+            )
+            if failed is not None:
+                self._propose_replacement_strategies(
+                    task,
+                    failed.covered_requirements,
+                    "Strategy execution failed",
+                    state,
+                )
+        persisted = self._persist(task, workspace, state, succeeded=succeeded)
         return succeeded and persisted
 
     def _plan(
@@ -404,6 +617,29 @@ class RevisionPatcher:
         layer = task.name
         if candidate.strategy not in configured_names:
             return f"Ignoring candidate from unconfigured strategy {candidate.strategy}"
+        unavailable_reason = self._candidate_availability_rejection(candidate, layer)
+        if unavailable_reason:
+            return unavailable_reason
+        if candidate.impact_rank < 0:
+            return (
+                "Ignoring candidate with negative impact rank from "
+                f"{candidate.strategy}"
+            )
+        coverage_reason = self._candidate_coverage_rejection(
+            candidate,
+            requirements,
+        )
+        if coverage_reason:
+            return coverage_reason
+        if not _candidate_strategy_is_approved(candidate, task):
+            return "Ignoring candidate from a strategy that is not approved"
+        return None
+
+    def _candidate_availability_rejection(
+        self,
+        candidate: RevisionCandidate,
+        layer: str,
+    ) -> str | None:
         if not self.config.is_enabled(candidate.strategy, layer):
             return f"Ignoring candidate from disabled strategy {candidate.strategy}"
         if (
@@ -411,21 +647,23 @@ class RevisionPatcher:
             and not self.config.fork_url(layer)
         ):
             return f"Ignoring cherry-pick candidate without a fork URL for {layer}"
-        if candidate.impact_rank < 0:
-            return (
-                "Ignoring candidate with negative impact rank from "
-                f"{candidate.strategy}"
-            )
-        if (
-            not candidate.covered_requirements
-            or not candidate.covered_requirements <= requirements
-        ):
+        return None
+
+    @staticmethod
+    def _candidate_coverage_rejection(
+        candidate: RevisionCandidate,
+        requirements: frozenset[tuple[str, str]],
+    ) -> str | None:
+        if not candidate.covered_requirements:
             return (
                 f"Ignoring candidate from {candidate.strategy} with invalid "
                 "requirement coverage"
             )
-        if not _candidate_strategy_is_approved(candidate, task):
-            return "Ignoring candidate from a strategy that is not approved"
+        if not candidate.covered_requirements <= requirements:
+            return (
+                f"Ignoring candidate from {candidate.strategy} with invalid "
+                "requirement coverage"
+            )
         return None
 
     def _select_candidates(
@@ -497,6 +735,7 @@ class RevisionPatcher:
         plan: RevisionPlan,
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
     ) -> bool:
         """Execute selected candidates through their owning strategies.
 
@@ -504,16 +743,17 @@ class RevisionPatcher:
             plan: Plan selected by ``_plan``.
             task: Requirements for the plan's upstream layer.
             workspace: Prepared workspace for strategy operations.
+            state: State for this patch invocation.
 
         Returns:
             ``True`` if every selected action succeeds; otherwise ``False``.
         """
         strategies = {strategy.name: strategy for strategy in self.strategies}
-        outcomes: list[dict[str, Any]] = []
         for candidate in plan.actions:
-            outcome = self._execute_candidate(candidate, strategies, task, workspace)
-            outcomes.append(outcome)
-            self.last_outcomes = tuple(outcomes)
+            outcome = self._execute_candidate(
+                candidate, strategies, task, workspace, state
+            )
+            state.outcomes.append(outcome)
             if not outcome["success"]:
                 return False
         return True
@@ -524,6 +764,7 @@ class RevisionPatcher:
         strategies: dict[str, RevisionStrategy],
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
     ) -> dict[str, Any]:
         strategy = strategies.get(candidate.strategy)
         if strategy is None:
@@ -531,6 +772,11 @@ class RevisionPatcher:
 
         result = strategy.execute(candidate, task, workspace)
         outcome = _execution_outcome(candidate, result)
+        if isinstance(result, StrategyOutcome):
+            self._validate_record_changes(task, result.record_changes, state)
+            if state.revision_stop:
+                outcome["success"] = False
+                outcome["reason"] = "Record reassessment required or invalid"
         if not outcome["success"]:
             self.logger.error(
                 "Revision strategy %s failed for layer %s",
@@ -556,13 +802,14 @@ class RevisionPatcher:
         self,
         task: LayerRemediationTask,
         workspace: Workspace,
+        state: _RevisionRunState,
         *,
         succeeded: bool,
     ) -> bool:
         """Persist the evaluated plan and execution outcomes for review."""
         path = workspace.state_dir / "revision-plan.json"
         try:
-            _write_json_atomically(path, self._plan_data(task, succeeded))
+            _write_json_atomically(path, self._plan_data(task, succeeded, state))
         except OSError as error:
             self.logger.error("Unable to persist revision plan at %s: %s", path, error)
             return False
@@ -572,8 +819,9 @@ class RevisionPatcher:
         self,
         task: LayerRemediationTask,
         succeeded: bool,
+        state: _RevisionRunState,
     ) -> dict[str, Any]:
-        plan = self.last_plan
+        plan = state.plan
         return {
             "layer": task.name,
             "feature_branch": task.feature_branch,
@@ -583,9 +831,9 @@ class RevisionPatcher:
             "uncovered_requirements": (
                 _requirements_data(plan.uncovered_requirements) if plan else []
             ),
-            "outcomes": list(self.last_outcomes),
+            "outcomes": list(state.outcomes),
             "unavailable_strategies": _unavailable_strategy_data(
-                self.unavailable_reasons
+                state.unavailable_reasons
             ),
             "succeeded": succeeded,
         }
@@ -593,33 +841,9 @@ class RevisionPatcher:
 
 def _requirements(task: LayerRemediationTask) -> frozenset[tuple[str, str]]:
     return frozenset(
-        (package.recipe, vulnerability_id)
-        for package in task.packages
-        for vulnerability_id in package.first_fixed_versions
-    )
-
-
-def _task_with_strategy(
-    task: LayerRemediationTask,
-    strategy: str,
-) -> LayerRemediationTask:
-    return LayerRemediationTask(
-        name=task.name,
-        packages=[
-            LayerPackageVersion(
-                recipe=package.recipe,
-                current_version=package.current_version,
-                first_fixed_versions=dict(package.first_fixed_versions),
-                strategies={
-                    vulnerability_id: strategy
-                    for vulnerability_id in package.first_fixed_versions
-                },
-            )
-            for package in task.packages
-        ],
-        remediation_record=task.remediation_record,
-        feature_branch=task.feature_branch,
-        package_tasks=task.package_tasks,
+        (package.name, vulnerability_id)
+        for package in task.package_tasks
+        for vulnerability_id in package.get_revision_records()
     )
 
 
@@ -637,30 +861,13 @@ def _candidate_strategy_is_approved(
     task: LayerRemediationTask,
 ) -> bool:
     approved_strategies = {
-        (package.recipe, vulnerability_id): strategy
-        for package in task.packages
-        for vulnerability_id, strategy in package.strategies.items()
+        (package.name, vulnerability_id): record.strategy
+        for package in task.package_tasks
+        for vulnerability_id, record in package.get_revision_records().items()
     }
     return all(
         approved_strategies.get(requirement) == candidate.strategy
         for requirement in candidate.covered_requirements
-    )
-
-
-def _replacement_rationale(
-    existing_rationale: str,
-    unavailable_strategy: str,
-    reason: str,
-    proposed_rationale: str,
-) -> str:
-    return "\n".join(
-        part
-        for part in (
-            existing_rationale.strip(),
-            f"Replacement proposal: {unavailable_strategy} is infeasible: {reason}",
-            f"Proposed strategy: {proposed_rationale}",
-        )
-        if part
     )
 
 

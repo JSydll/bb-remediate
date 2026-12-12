@@ -170,6 +170,64 @@ class GitClient:
             raise RuntimeError(f"Unable to resolve Git reference {reference}")
         return result.stdout.strip()
 
+    def discard_changes(self, workspace: Path) -> bool:
+        """Discard tracked changes and untracked files.
+
+        Ignored files and nested repositories are not removed. Cannot re-establish
+        a clean state from previously committed, yet irregular changes.
+
+        Args:
+            workspace: Dedicated workspace.
+
+        Returns:
+            ``True`` if the workspace was cleaned.
+        """
+        result = self._run(
+            workspace, "ls-files", "--others", "--exclude-standard", "-z"
+        )
+        if result.returncode != 0:
+            return False
+        paths = [path for path in result.stdout.split("\0") if path]
+        if any(path.endswith("/") for path in paths):
+            self.logger.error("Cannot discard nested repository in %s", workspace)
+            return False
+        if not self._succeeded(
+            workspace, ("restore", "--source=HEAD", "--staged", "--worktree", "--", ".")
+        ):
+            return False
+        for path in paths:
+            if not self._succeeded(
+                workspace, ("--literal-pathspecs", "clean", "-f", "--", path)
+            ):
+                return False
+        return self.is_clean(workspace)
+
+    def checkout_detached(self, workspace: Path, reference: str) -> bool:
+        """Check out a reference without attaching a branch.
+
+        Args:
+            workspace: Clean repository workspace.
+            reference: Commit or reference to check out.
+
+        Returns:
+            ``True`` if the checkout succeeded.
+        """
+        return self.is_clean(workspace) and self._succeeded(
+            workspace, ("switch", "--detach", reference)
+        )
+
+    def delete_abandoned_branch(self, workspace: Path, branch: str) -> bool:
+        """Delete a local branch even if it contains unmerged commits.
+
+        Args:
+            workspace: Repository containing the branch.
+            branch: Verified unpublished branch.
+
+        Returns:
+            ``True`` if the branch was deleted.
+        """
+        return self._succeeded(workspace, ("branch", "--delete", "--force", branch))
+
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create and check out a branch from a base reference.
 
@@ -426,6 +484,26 @@ class GitClient:
         args.extend(("origin", f"{branch}:refs/heads/{branch}"))
         return self._succeeded(workspace, tuple(args))
 
+    def push_new_branch(self, workspace: Path, branch: str) -> bool:
+        """Publish a branch only if it does not already exist remotely.
+
+        Args:
+            workspace: Repository containing the branch.
+            branch: Branch name to publish.
+
+        Returns:
+            ``True`` if the remote branch was created.
+        """
+        return self._succeeded(
+            workspace,
+            (
+                "push",
+                f"--force-with-lease=refs/heads/{branch}:",
+                "origin",
+                f"{branch}:refs/heads/{branch}",
+            ),
+        )
+
     def fetch_branch(self, workspace: Path, branch: str) -> bool:
         """Fetch one remote branch into its ``origin/<branch>`` tracking ref.
 
@@ -471,6 +549,39 @@ class GitClient:
         return [
             branch for branch in result.stdout.splitlines() if branch.startswith(prefix)
         ]
+
+    def list_remote_branches(self, workspace: Path, prefix: str) -> list[str]:
+        """List authoritative remote branches matching a prefix."""
+        result = self._run(
+            workspace, "ls-remote", "--heads", "origin", f"refs/heads/{prefix}*"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Unable to list remote branches with prefix {prefix}")
+        branches = []
+        for line in result.stdout.splitlines():
+            parts = line.split()
+            if len(parts) != 2 or not parts[1].startswith(f"refs/heads/{prefix}"):
+                raise RuntimeError(f"Invalid remote branch listing: {line}")
+            branches.append(parts[1].removeprefix("refs/heads/"))
+        return sorted(branches)
+
+    def list_changed_files(
+        self, workspace: Path, base: str, reference: str
+    ) -> list[Path]:
+        """List paths changed on a branch since its merge base with ``base``."""
+        result = self._run(
+            workspace, "diff", "--name-only", "-z", f"{base}...{reference}", "--"
+        )
+        if result.returncode != 0:
+            raise RuntimeError(f"Unable to compare {reference} with {base}")
+        return [Path(path) for path in result.stdout.split("\0") if path]
+
+    def get_merge_base(self, workspace: Path, first: str, second: str) -> str:
+        """Return the common ancestor of two Git references."""
+        result = self._run(workspace, "merge-base", first, second)
+        if result.returncode != 0:
+            raise RuntimeError(f"Unable to find merge base of {first} and {second}")
+        return result.stdout.strip()
 
     def list_files_at_ref(
         self,

@@ -1,14 +1,17 @@
 from pathlib import Path
 from threading import Barrier, Lock
+from unittest.mock import Mock
 
 import pytest
 import yaml
 
+from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
+from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -176,10 +179,137 @@ def test_persist_package_records_writes_yaml_in_external_branch_workspace(
     ]
     assert records[0]["assessment_status"] is None
     assert records[1]["assessment_status"] == "not_affected"
-    assert records[0]["source_path"] == (
-        "remediation-records/package-a-CVE-2024-1000.yaml"
-    )
+    assert "source_path" not in records[0]
     assert task.records["CVE-2024-1000"].source_path == paths[0]
+
+
+@pytest.mark.parametrize("absolute_directory", [False, True])
+def test_reassessment_updates_existing_record_preserving_other_fields(
+    tmp_path: Path, absolute_directory: bool
+) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    config = make_config(tmp_path, max_workers=1)
+    config.workspace_roots = [workspace]
+    if absolute_directory:
+        config.remediation_records_dir = workspace / "remediation-records"
+    engine = AssessmentEngine(None, config)
+    paths = engine.persist_package_records(task, workspace)
+    assert paths
+    old_path = paths[0]
+    new_path = old_path.with_suffix(".yml")
+    (workspace / old_path).rename(workspace / new_path)
+    payload = yaml.safe_load((workspace / new_path).read_text())
+    payload["source_path"] = str(old_path)
+    payload["summary"] = "Updated upstream"
+    (workspace / new_path).write_text(yaml.safe_dump(payload))
+    record = task.records["CVE-2024-1000"]
+    record.source_path = new_path
+    git = Mock(spec=GitClient)
+    git.read_file_at_ref.return_value = (workspace / new_path).read_text()
+    changes = (
+        RemediationRecordChange(
+            new_path,
+            task.name,
+            task.layer,
+            record.vulnerability_id,
+            "Updated evidence",
+            first_fixed_version="2.0+git${SRCPV}",
+        ),
+    )
+
+    assert engine.persist_updated_package_records(changes, "base", workspace, git) == [
+        new_path
+    ]
+    updated = yaml.safe_load((workspace / new_path).read_text())
+    assert updated["first_fixed_version"] == "2.0+git${SRCPV}"
+    assert updated["summary"] == "Updated upstream"
+    assert not (workspace / old_path).exists()
+
+
+@pytest.mark.parametrize(
+    "condition", ["missing", "stale", "summary", "mismatched", "symlink"]
+)
+def test_reassessment_rejects_changed_records(tmp_path: Path, condition: str) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    paths = engine.persist_package_records(task, workspace)
+    assert paths
+    path = workspace / paths[0]
+    git = Mock(spec=GitClient)
+    git.read_file_at_ref.return_value = path.read_text()
+    changes = (
+        RemediationRecordChange(
+            paths[0],
+            task.name,
+            task.layer,
+            "CVE-2024-1000",
+            "Updated evidence",
+            first_fixed_version="2",
+        ),
+    )
+    if condition == "missing":
+        path.unlink()
+    elif condition == "symlink":
+        other = workspace / "other.yaml"
+        path.rename(other)
+        path.symlink_to(other)
+    else:
+        payload = yaml.safe_load(path.read_text())
+        field = {
+            "stale": "first_fixed_version",
+            "summary": "summary",
+            "mismatched": "recipe",
+        }[condition]
+        payload[field] = "other"
+        path.write_text(yaml.safe_dump(payload))
+    assert (
+        engine.persist_updated_package_records(changes, "base", workspace, git) is None
+    )
+
+
+def test_strategy_reassessment_updates_only_approved_record(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = make_task("package-a")
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    paths = engine.persist_package_records(task, workspace)
+    assert paths
+    record = task.records["CVE-2024-1000"]
+    old_strategy = record.strategy
+    path = workspace / paths[0]
+    payload = yaml.safe_load(path.read_text())
+    payload["summary"] = "Reviewed separately"
+    payload["first_fixed_version"] = "manual-candidate"
+    path.write_text(yaml.safe_dump(payload))
+    git = Mock(spec=GitClient)
+    git.read_file_at_ref.return_value = path.read_text()
+    changes = (
+        RemediationRecordChange(
+            paths[0],
+            task.name,
+            task.layer,
+            record.vulnerability_id,
+            f"{old_strategy} failed",
+            strategy="custom_patch",
+        ),
+    )
+
+    assert (
+        engine.persist_updated_package_records(changes, "base", workspace, git) == paths
+    )
+    updated = yaml.safe_load(path.read_text())
+    assert updated["strategy"] == "custom_patch"
+    assert updated["summary"] == "Reviewed separately"
+    assert updated["first_fixed_version"] == "manual-candidate"
+    assert old_strategy in updated["recommendation_rationale"]
+
+    assert (
+        engine.persist_updated_package_records(changes, "base", workspace, git) is None
+    )
 
 
 def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
@@ -187,7 +317,6 @@ def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
     workspace.mkdir()
     task = LayerRemediationTask(
         name="meta-product",
-        packages=[],
         remediation_record=LayerRemediationRecord(
             layer="meta-product",
             current_revision="old",

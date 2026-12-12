@@ -9,8 +9,9 @@ revision patcher.
 import logging
 
 from bb_remediate.assessment.remediation_records import RemediationRecord
-from bb_remediate.patching import UpstreamPatcher
+from bb_remediate.patching import PatchResult, RemediationRecordChange, UpstreamPatcher
 from bb_remediate.patching.code_patcher import CodePatcher
+from bb_remediate.patching.patcher_config import get_next_strategy
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
@@ -44,7 +45,7 @@ class PatchEngine:
         self,
         task: PackageRemediationTask,
         workspace: Workspace,
-    ) -> bool:
+    ) -> PatchResult:
         """Patch and verify a package task.
 
         Args:
@@ -52,13 +53,14 @@ class PatchEngine:
             workspace: Prepared task workspace for the patch operation.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            Patch success or record changes requiring renewed review.
         """
         if not self._has_records(task):
-            return False
-        if not self._validate_package_strategies(task):
-            return False
-        return self._patch_configured_strategies(task, workspace)
+            return PatchResult(False)
+        validation = self._validate_package_strategies(task)
+        if not validation:
+            return validation
+        return self._execute_configured_patch_strategies(task, workspace)
 
     def _has_records(self, task: PackageRemediationTask) -> bool:
         if task.records:
@@ -66,7 +68,7 @@ class PatchEngine:
         self.logger.error("Package task %s has no remediation records", task.name)
         return False
 
-    def _validate_package_strategies(self, task: PackageRemediationTask) -> bool:
+    def _validate_package_strategies(self, task: PackageRemediationTask) -> PatchResult:
         unsupported = self._unsupported_strategies(task)
         if unsupported:
             self.logger.error(
@@ -74,7 +76,7 @@ class PatchEngine:
                 task.name,
                 ", ".join(sorted(unsupported)),
             )
-            return False
+            return PatchResult(False)
 
         disabled = self._disabled_strategies(task)
         if disabled:
@@ -83,8 +85,15 @@ class PatchEngine:
                 task.name,
                 ", ".join(sorted(disabled)),
             )
-            return False
-        return True
+            changes = tuple(
+                change
+                for strategy in sorted(disabled)
+                for change in self._propose_next_strategy(
+                    task, self._records_for_strategy(task, strategy), strategy
+                )
+            )
+            return PatchResult(False, changes)
+        return PatchResult(True)
 
     @staticmethod
     def _unsupported_strategies(task: PackageRemediationTask) -> set[str]:
@@ -104,31 +113,58 @@ class PatchEngine:
             if not self.config.patcher_config.is_enabled(record.strategy, task.layer)
         }
 
-    def _patch_configured_strategies(
+    def _execute_configured_patch_strategies(
         self,
         task: PackageRemediationTask,
         workspace: Workspace,
-    ) -> bool:
+    ) -> PatchResult:
         for strategy_name in ("upstream_patch_backport", "custom_patch"):
-            if not self._patch_strategy(task, workspace, strategy_name):
-                return False
-        return True
+            result = self._execute_patch_strategy(task, workspace, strategy_name)
+            if not result:
+                return result
+        return PatchResult(True)
 
-    def _patch_strategy(
+    def _execute_patch_strategy(
         self,
         task: PackageRemediationTask,
         workspace: Workspace,
         strategy_name: str,
-    ) -> bool:
+    ) -> PatchResult:
         records = self._records_for_strategy(task, strategy_name)
         if not records:
-            return True
+            return PatchResult(True)
         filtered_task = self._strategy_task(task, records)
         patcher = self._patcher_for(strategy_name)
         if patcher.patch(filtered_task, workspace):
-            return True
+            return PatchResult(True)
         self.logger.error("%s patching failed for %s", strategy_name, task.name)
-        return False
+        return PatchResult(
+            False, self._propose_next_strategy(task, records, strategy_name)
+        )
+
+    def _propose_next_strategy(
+        self,
+        task: PackageRemediationTask,
+        records: dict[str, RemediationRecord],
+        strategy_name: str,
+    ) -> tuple[RemediationRecordChange, ...]:
+        next_strategy = get_next_strategy(
+            strategy_name, task.layer, self.config.patcher_config
+        )
+        if next_strategy is None:
+            return ()
+        reason = f"{strategy_name} failed; {next_strategy} requires review."
+        return tuple(
+            RemediationRecordChange(
+                record.source_path,
+                record.recipe,
+                record.layer,
+                record.vulnerability_id,
+                reason,
+                strategy=next_strategy,
+            )
+            for record in records.values()
+        )
 
     @staticmethod
     def _records_for_strategy(
@@ -165,7 +201,7 @@ class PatchEngine:
         self,
         task: LayerRemediationTask,
         workspace: Workspace,
-    ) -> bool:
+    ) -> PatchResult:
         """Apply a layer and package version strategy.
 
         Args:
@@ -173,6 +209,6 @@ class PatchEngine:
             workspace: Prepared task workspace for the patch operation.
 
         Returns:
-            ``True`` on success, otherwise ``False``.
+            Patch success or record changes requiring renewed review.
         """
         return self.revision_patcher.patch(task, workspace)

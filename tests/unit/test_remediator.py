@@ -5,12 +5,15 @@ from pathlib import Path
 from unittest.mock import Mock, call
 
 import pytest
+import yaml
 
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
+from bb_remediate.patching import PatchResult, RemediationRecordChange
 from bb_remediate.patching.patch_scheduler import (
     OnPatchCompleted,
     OnPatchRequested,
@@ -20,7 +23,6 @@ from bb_remediate.patching.patch_scheduler import (
 )
 from bb_remediate.remediator import Remediator
 from bb_remediate.tasks import (
-    LayerPackageVersion,
     LayerRemediationTask,
     PackageRemediationTask,
 )
@@ -85,6 +87,7 @@ def make_record(
         strategy="custom_patch",
         severity=severity,
         assessment_status=assessment_status,
+        source_path=Path(f"remediation-records/{identifier}.yaml"),
     )
 
 
@@ -102,7 +105,6 @@ def make_task(recipe: str, severity: str) -> PackageRemediationTask:
 def make_layer_task() -> LayerRemediationTask:
     return LayerRemediationTask(
         name="meta-product",
-        packages=[],
         remediation_record=LayerRemediationRecord(
             layer="meta-product",
             current_revision="old",
@@ -110,6 +112,7 @@ def make_layer_task() -> LayerRemediationTask:
             rationale="Provides the required fixes",
             side_effects="No known side effects",
             affected_vulnerabilities=["CVE-package-a"],
+            source_path=Path("remediation-records/layer-meta-product.yaml"),
         ),
     )
 
@@ -125,6 +128,7 @@ def make_remediator(
     workspace_manager.integration_context = workspace
     workspace_manager.git = Mock(spec=GitClient)
     workspace_manager.get_workspace.return_value = workspace
+    workspace_manager.discard_unpublished_work.return_value = True
     workspace_manager.create_assessment_branch.return_value = (
         "bb-remediate/assessment/package-a"
     )
@@ -146,13 +150,18 @@ def make_remediator(
     workspace_manager.git.head_commit.return_value = "feature-head"
     workspace_manager.git.head_commit_at_ref.return_value = "feature-head"
     workspace_manager.git.fetch_branch.return_value = True
+    workspace_manager.git.list_remote_branches.return_value = []
+    workspace_manager.git.read_file_at_ref.return_value = "approved"
+    workspace_manager.get_reassessment_branch_name.side_effect = lambda task: (
+        f"bb-remediate/assessment/strategy/{task.name}"
+    )
     workspace_manager.get_patch_branch_name.side_effect = lambda task: (
         f"bb-remediate/patch/layer/{task.name}"
         if isinstance(task, LayerRemediationTask)
         else f"bb-remediate/patch/{task.name}"
     )
 
-    assessment_engine = Mock()
+    assessment_engine = Mock(spec=AssessmentEngine)
     assessment_engine.assess_packages.return_value = True
     assessment_engine.assess_layers.return_value = True
     assessment_engine.persist_package_records.return_value = [
@@ -168,6 +177,7 @@ def make_remediator(
     bitbake.build_image.return_value = True
     pr_backend = Mock()
     pr_backend.list_open.return_value = {}
+    pr_backend.list_all.return_value = {}
     pr_backend.create_pull_request.return_value = "assessment-pr"
     pr_backend.create_pull_request.return_value = "patch-pr"
     task_factory = Mock()
@@ -263,34 +273,64 @@ def test_infeasible_strategy_publishes_new_review_proposal(
     (
         remediator,
         workspace_manager,
-        _,
+        assessment_engine,
         patch_engine,
         _,
         pr_backend,
         _,
     ) = make_remediator(tmp_path, tasks=[task])
-    task.strategy_review_needed = True
-    task.strategy_review_reason = "Approved strategy is unavailable."
-    workspace_manager.create_strategy_review_branch.return_value = (
+    task.records_commit = "approved-commit"
+    workspace_manager.create_reassessment_branch.return_value = (
         "bb-remediate/assessment/strategy/package-a-12345678"
     )
-    patch_engine.patch_package.return_value = False
+    assessment_engine.persist_updated_package_records.return_value = [
+        Path("record.yaml")
+    ]
+    patch_engine.patch_package.return_value = PatchResult(
+        False,
+        (
+            RemediationRecordChange(
+                task.records["CVE-package-a"].source_path,
+                task.name,
+                task.layer,
+                "CVE-package-a",
+                "Approved strategy is unavailable.",
+                strategy="custom_patch",
+            ),
+        ),
+    )
 
     assert not remediator._patch_one(task, tmp_path)
 
-    workspace_manager.create_strategy_review_branch.assert_called_once_with(
+    assessment_engine.persist_updated_package_records.assert_called_once_with(
+        patch_engine.patch_package.return_value.changes,
+        "approved-commit",
+        tmp_path,
+        workspace_manager.git,
+    )
+    workspace_manager.create_reassessment_branch.assert_called_once_with(
         task,
         tmp_path,
     )
-    workspace_manager.publish_branch.assert_called_once_with(
-        task,
+    workspace_manager.publish_new_review_branch.assert_called_once_with(
         tmp_path,
         "bb-remediate/assessment/strategy/package-a-12345678",
     )
     args = pr_backend.create_pull_request.call_args.args
     assert args[1] == "bb-remediate/assessment/strategy/package-a-12345678"
-    assert args[3] == "Updated strategy proposal for package-a"
+    assert args[3] == "Updated assessment proposal for package-a"
     assert "Approved strategy is unavailable." in args[4]
+
+
+def test_dirty_workspace_is_not_patched_or_cleaned(tmp_path: Path) -> None:
+    task = make_task("package-a", "HIGH")
+    remediator, workspace_manager, _, patch_engine, _, _, _ = make_remediator(tmp_path)
+    workspace_manager.ensure_clean_state.return_value = False
+
+    assert not remediator._patch_one(task, tmp_path)
+
+    patch_engine.patch_package.assert_not_called()
+    workspace_manager.discard_unpublished_work.assert_not_called()
 
 
 def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
@@ -484,13 +524,7 @@ def test_patch_applies_layer_revisions_before_package_changes(
         task_factory,
     ) = make_remediator(tmp_path, tasks=[package_task])
     task_factory.create_layer_tasks.return_value = [layer_task]
-    layer_task.packages = [
-        LayerPackageVersion(
-            recipe="package-a",
-            current_version="1.0",
-            first_fixed_versions={},
-        )
-    ]
+    layer_task.package_tasks = [package_task]
     template_dir = tmp_path / "custom-templates"
     template_dir.mkdir()
     (template_dir / "remediator.package_patch.pr_msg").write_text(
@@ -634,7 +668,11 @@ def test_open_patch_request_blocks_other_pull_requests(
 ) -> None:
     task = make_task("package-a", "HIGH")
     remediator, _, _, _, _, backend, _ = make_remediator(tmp_path, tasks=[task])
-    backend.list_open.return_value = {"existing-pr": "bb-remediate/patch/other"}
+    backend.list_open.side_effect = lambda _root, prefix: (
+        {"existing-pr": "bb-remediate/patch/other"}
+        if prefix == "bb-remediate/patch/"
+        else {}
+    )
     assert remediator.patch()
     backend.create_pull_request.assert_not_called()
     order = json.loads(
@@ -651,6 +689,54 @@ def test_changed_remote_head_after_build_does_not_open_pull_request(
     manager.git.head_commit_at_ref.return_value = "other-head"
     assert not remediator.patch()
     backend.create_pull_request.assert_not_called()
+
+
+def test_stale_resumable_patch_is_not_rebased(tmp_path: Path) -> None:
+    task = make_task("package-a", "HIGH")
+    task.records_commit = "approved"
+    task.is_resumable = True
+    remediator, manager, _, _, _, _, _ = make_remediator(tmp_path, tasks=[task])
+    manager.git.read_file_at_ref.side_effect = lambda _root, ref, _path: (
+        "old" if ref == "origin/bb-remediate/patch/package-a" else "current"
+    )
+
+    assert not remediator._prepare_patch_task(task, tmp_path)
+    manager.rebase_patch_branch.assert_not_called()
+
+
+def test_open_assessment_blocks_only_affected_package(tmp_path: Path) -> None:
+    blocked = make_task("package-a", "HIGH")
+    other = make_task("package-b", "LOW")
+    remediator, manager, _, patcher, _, backend, _ = make_remediator(
+        tmp_path, tasks=[blocked, other]
+    )
+    branch = "bb-remediate/assessment/package-a"
+    backend.list_open.side_effect = lambda _root, prefix: (
+        {"pr": branch} if prefix == "bb-remediate/assessment/" else {}
+    )
+    path = Path("remediation-records/package-a.yaml")
+    manager.git.list_changed_files.return_value = [path]
+    payload = {
+        "vulnerability_id": "CVE-package-a",
+        "recipe": "package-a",
+        "layer": "meta-product",
+        "current_version": "1.0",
+        "first_fixed_version": "",
+        "summary": "finding",
+        "affected_sources": [],
+        "recommendation_rationale": "",
+        "threat_model_context": "",
+        "strategy": "custom_patch",
+        "severity": "HIGH",
+    }
+    manager.git.read_file_at_ref.side_effect = lambda _root, ref, _path: (
+        yaml.safe_dump(payload) if ref == f"origin/{branch}" else "approved"
+    )
+
+    assert remediator.patch()
+    assert [call.args[0].name for call in patcher.patch_package.call_args_list] == [
+        "package-b"
+    ]
 
 
 def test_run_stops_if_assessment_fails(tmp_path: Path) -> None:

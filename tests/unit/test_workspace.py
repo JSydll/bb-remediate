@@ -5,9 +5,26 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+import yaml
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
+from bb_remediate.assessment.assessment_engine import AssessmentEngine
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.patching import RemediationRecordChange
+from bb_remediate.patching.patch_engine import PatchEngine
+from bb_remediate.patching.revision_patcher import RevisionPatcher
+from bb_remediate.patching.revision_strategy import (
+    PackageUpgradeAction,
+    RevisionCandidate,
+    StrategyEvaluation,
+    StrategyOutcome,
+)
+from bb_remediate.remediator import Remediator
+from bb_remediate.tasks import (
+    LayerRemediationTask,
+    PackageRemediationTask,
+)
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 from bb_remediate.workspace_manager import WorkspaceManager
@@ -74,6 +91,305 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
     assert git.current_branch(repository) == "feature/test"
 
 
+def test_discard_changes_refuses_nested_repository(repository: Path) -> None:
+    nested = repository / "nested"
+    nested.mkdir()
+    run_git(nested, "init")
+    (nested / "data.txt").write_text("keep\n")
+    (repository / "tracked.txt").write_text("partial patch\n")
+
+    assert not GitClient().discard_changes(repository)
+    assert (nested / "data.txt").read_text() == "keep\n"
+    assert (repository / "tracked.txt").read_text() == "partial patch\n"
+
+
+@pytest.mark.parametrize("reason", ["published", "mismatched"])
+def test_discard_unpublished_work_rejects_unsafe_branch(
+    repository: Path, tmp_path: Path, reason: str
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    task = make_package_task()
+    task.feature_branch = manager.create_patch_branch(task, repository)
+    if reason == "published":
+        run_git(repository, "push", "origin", task.feature_branch)
+    else:
+        task.feature_branch = "bb-remediate/patch/other"
+    (repository / "tracked.txt").write_text("partial patch\n")
+
+    assert not manager.discard_unpublished_work(task, repository)
+    assert (repository / "tracked.txt").read_text() == "partial patch\n"
+    assert manager.git.current_branch(repository) == manager.get_patch_branch_name(task)
+
+
+@pytest.mark.parametrize("location", ["local", "remote"])
+def test_reassessment_does_not_replace_existing_branch(
+    repository: Path, tmp_path: Path, location: str
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    branch = "bb-remediate/assessment/strategy/package-a"
+    run_git(repository, "branch", branch)
+    if location == "remote":
+        run_git(repository, "push", "origin", branch)
+        run_git(repository, "branch", "-d", branch)
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+    with pytest.raises(RuntimeError, match="manual resolution"):
+        manager.create_reassessment_branch(make_package_task(), repository)
+    assert manager.git.current_branch(repository) == "main"
+    assert run_git(
+        repository, "rev-parse", branch if location == "local" else f"origin/{branch}"
+    ) == (run_git(repository, "rev-parse", "HEAD"))
+
+
+def test_local_only_assessment_branch_is_not_resumed(
+    repository: Path, tmp_path: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    branch = "bb-remediate/assessment/package-a"
+    run_git(repository, "branch", branch)
+    manager = WorkspaceManager(GitClient(), make_config(repository))
+
+    with pytest.raises(RuntimeError, match="manual resolution"):
+        manager.create_assessment_branch(make_package_task(), repository)
+    assert manager.git.current_branch(repository) == "main"
+
+
+def test_new_review_push_does_not_replace_racing_branch(
+    repository: Path, tmp_path: Path
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    run_git(repository, "push", "-u", "origin", "main")
+    git = GitClient()
+    assert git.create_branch(repository, "review", "main")
+    (repository / "tracked.txt").write_text("our review\n")
+    run_git(repository, "commit", "-am", "our review")
+    run_git(repository, "push", "origin", "main:refs/heads/review")
+    assert not git.push_new_branch(repository, "review")
+    assert run_git(repository, "ls-remote", "origin", "refs/heads/review").split()[
+        0
+    ] == (run_git(repository, "rev-parse", "main"))
+
+
+@pytest.mark.parametrize("pr_succeeds", [True, False])
+@pytest.mark.parametrize("review_kind", ["fixed_version", "strategy"])
+def test_dirty_patch_publishes_only_reassessment(
+    repository: Path,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    pr_succeeds: bool,
+    review_kind: str,
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    config = make_config(repository)
+    config.state_dir = tmp_path / "state"
+    config.remediation_records_dir = repository / "remediation-records"
+    manager = WorkspaceManager(GitClient(), config)
+    engine = AssessmentEngine(None, config)
+    record = RemediationRecord(
+        "CVE-1",
+        "curl",
+        "meta-product",
+        "1.0",
+        "1.1",
+        "original",
+        [],
+        "reason",
+        "context",
+        "package_upgrade",
+        "HIGH",
+        assessment_status="affected",
+    )
+    package = PackageRemediationTask("curl", "meta-product", "1.0", {"CVE-1": record})
+    (repository / ".gitignore").write_text("*.cache\n")
+    assert engine.persist_package_records(package, repository)
+    run_git(repository, "add", "remediation-records", ".gitignore")
+    run_git(repository, "commit", "-m", "approved record")
+    run_git(repository, "push", "-u", "origin", "main")
+    other = tmp_path / "other"
+    run_git(tmp_path, "clone", str(remote), str(other))
+    run_git(other, "config", "user.name", "Test User")
+    run_git(other, "config", "user.email", "test@example.com")
+    (other / "other.txt").write_text("unrelated upstream change\n")
+    run_git(other, "add", "other.txt")
+    run_git(other, "commit", "-m", "unrelated upstream change")
+    run_git(other, "push")
+    layer = LayerRemediationTask(
+        name="meta-product",
+        package_tasks=[package],
+    )
+    layer.records_commit = run_git(repository, "rev-parse", "main")
+    candidate = RevisionCandidate(
+        "package_upgrade",
+        PackageUpgradeAction("curl", "1.5"),
+        frozenset({("curl", "CVE-1")}),
+        1,
+        (),
+    )
+
+    class Strategy:
+        name = "package_upgrade"
+
+        def evaluate(self, task, workspace):
+            return StrategyEvaluation((candidate,))
+
+        def execute(self, candidate, task, workspace):
+            (workspace.root / "tracked.txt").write_text("committed patch\n")
+            run_git(workspace.root, "add", "tracked.txt")
+            run_git(workspace.root, "commit", "-m", "incomplete patch")
+            (workspace.root / "tracked.txt").write_text("partial patch\n")
+            (workspace.root / "untracked.txt").write_text("patch output\n")
+            (workspace.root / "patch[1].txt").write_text("patch output\n")
+            (workspace.root / "staged.txt").write_text("patch output\n")
+            run_git(workspace.root, "add", "staged.txt")
+            (workspace.root / "build.cache").write_text("preserve build cache\n")
+            if review_kind == "strategy":
+                return StrategyOutcome(False, reason="No solution")
+            return StrategyOutcome(
+                True,
+                record_changes=(
+                    RemediationRecordChange(
+                        record.source_path,
+                        "curl",
+                        "meta-product",
+                        "CVE-1",
+                        "First fixed version was discovered",
+                        first_fixed_version="1.2",
+                    ),
+                ),
+            )
+
+    patch_engine = Mock(spec=PatchEngine)
+    patch_engine.patch_layer.side_effect = RevisionPatcher((Strategy(),)).patch
+    backend = Mock(spec=PullRequestBackend)
+    backend.create_pull_request.return_value = pr_succeeds
+    remediator = Remediator(
+        config, manager, engine, patch_engine, Mock(), backend, Mock(), Mock()
+    )
+    workspace = manager.get_workspace(layer)
+    layer.feature_branch = manager.create_layer_patch_branch(layer, workspace)
+
+    assert not remediator._patch_one(layer, workspace)
+    assert (repository / "tracked.txt").read_text() == "base\n"
+    assert not (repository / "untracked.txt").exists()
+    assert not (repository / "patch[1].txt").exists()
+    assert not (repository / "staged.txt").exists()
+    assert (repository / "build.cache").read_text() == "preserve build cache\n"
+    assert layer.feature_branch not in manager.git.list_branches(
+        repository, layer.feature_branch
+    )
+    assert manager.git.is_clean(repository)
+    args = backend.create_pull_request.call_args.args
+    assert "Updated assessment proposal" in args[3]
+    assert (
+        "First fixed version" if review_kind == "fixed_version" else "failed"
+    ) in args[4]
+    updated = yaml.safe_load(
+        run_git(repository, "show", f"origin/{args[1]}:{record.source_path}")
+    )
+    assert updated["first_fixed_version"] == (
+        "1.2" if review_kind == "fixed_version" else "1.1"
+    )
+    assert updated["strategy"] == (
+        "package_upgrade"
+        if review_kind == "fixed_version"
+        else "upstream_patch_backport"
+    )
+    assert updated["summary"] == "original"
+    assert run_git(repository, "show", f"origin/{args[1]}:tracked.txt") == "base"
+    assert not manager.git.remote_branch_exists(repository, layer.feature_branch)
+    if not pr_succeeds:
+        assert "Unable to publish reassessment" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "state", ["orphan", "open", "closed", "stale", "unsafe", "merged"]
+)
+def test_remote_review_recovery_and_gating(
+    repository: Path, tmp_path: Path, state: str
+) -> None:
+    remote = tmp_path / "remote.git"
+    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    run_git(repository, "remote", "add", "origin", str(remote))
+    config = make_config(repository)
+    config.state_dir = tmp_path / "state"
+    manager = WorkspaceManager(GitClient(), config)
+    engine = AssessmentEngine(None, config)
+    record = RemediationRecord(
+        "CVE-1",
+        "curl",
+        "meta-product",
+        "1.0",
+        "1.1",
+        "summary",
+        [],
+        "reason",
+        "context",
+        "package_upgrade",
+        "HIGH",
+        assessment_status="affected",
+    )
+    package = PackageRemediationTask("curl", "meta-product", "1.0", {"CVE-1": record})
+    assert engine.persist_package_records(package, repository)
+    run_git(repository, "add", "remediation-records")
+    run_git(repository, "commit", "-m", "approved record")
+    run_git(repository, "push", "-u", "origin", "main")
+    branch = manager.get_reassessment_branch_name(package)
+    run_git(repository, "switch", "-c", branch)
+    assert record.source_path is not None
+    path = repository / record.source_path
+    payload = yaml.safe_load(path.read_text())
+    payload["strategy"] = "custom_patch"
+    payload["recommendation_rationale"] += "\nRequires review"
+    path.write_text(yaml.safe_dump(payload))
+    if state == "unsafe":
+        (repository / "tracked.txt").write_text("unrelated\n")
+    run_git(repository, "add", ".")
+    run_git(repository, "commit", "-m", "review")
+    run_git(repository, "push", "origin", branch)
+    run_git(repository, "switch", "main")
+    if state == "stale":
+        payload = yaml.safe_load(path.read_text())
+        payload["summary"] = "changed by reviewer"
+        path.write_text(yaml.safe_dump(payload))
+        run_git(repository, "commit", "-am", "change record")
+        run_git(repository, "push", "origin", "main")
+    elif state == "merged":
+        run_git(repository, "merge", "--no-ff", "--no-edit", branch)
+        run_git(repository, "push", "origin", "main")
+    assert manager.git.fetch_branch(repository, "main")
+    backend = Mock(spec=PullRequestBackend)
+    backend.list_open.return_value = {"pr": branch} if state == "open" else {}
+    backend.list_all.return_value = (
+        {"pr": (branch, state.upper())} if state in {"open", "closed", "merged"} else {}
+    )
+    backend.create_pull_request.return_value = "new-pr"
+    remediator = Remediator(
+        config, manager, engine, Mock(), Mock(), backend, Mock(), Mock()
+    )
+
+    blocked = remediator._get_blocked_package_tasks([package])
+
+    assert blocked == (set() if state == "merged" else {("meta-product", "curl")})
+    if state == "orphan":
+        backend.create_pull_request.assert_called_once()
+        assert backend.create_pull_request.call_args.args[1] == branch
+    else:
+        backend.create_pull_request.assert_not_called()
+
+
 def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
     git = GitClient()
     assert git.create_branch(repository, "feature/fix", "main")
@@ -127,6 +443,7 @@ def test_workspace_manager_assigns_and_creates_feature_branch(
     second = tmp_path / "worker"
     git = Mock()
     git.list_branches.return_value = []
+    git.remote_branch_exists.return_value = False
     git.create_branch.return_value = True
     manager = WorkspaceManager(git, make_config(first, second))
     task = make_package_task()
@@ -140,7 +457,7 @@ def test_workspace_manager_assigns_and_creates_feature_branch(
     git.create_branch.assert_called_once_with(
         second.resolve(),
         "bb-remediate/assessment/package-a",
-        "main",
+        "origin/main",
     )
 
 
@@ -175,7 +492,7 @@ def test_workspace_manager_maps_layer_patch_branch_to_task_workspace(
     git.remote_branch_exists.return_value = False
     git.create_branch.return_value = True
     manager = WorkspaceManager(git, make_config(integration, worker))
-    task = LayerRemediationTask(name="meta-product", packages=[])
+    task = LayerRemediationTask(name="meta-product")
 
     assert manager.create_layer_patch_branch(task) == (
         "bb-remediate/patch/layer/meta-product"
@@ -194,9 +511,10 @@ def test_workspace_manager_creates_layer_assessment_branch(
     worker = tmp_path / "worker"
     git = Mock()
     git.list_branches.return_value = []
+    git.remote_branch_exists.return_value = False
     git.create_branch.return_value = True
     manager = WorkspaceManager(git, make_config(integration, worker))
-    task = LayerRemediationTask(name="meta-product", packages=[])
+    task = LayerRemediationTask(name="meta-product")
 
     assert manager.create_layer_assessment_branch(task) == (
         "bb-remediate/assessment/layer/meta-product"
@@ -204,7 +522,7 @@ def test_workspace_manager_creates_layer_assessment_branch(
     git.create_branch.assert_called_once_with(
         worker,
         "bb-remediate/assessment/layer/meta-product",
-        "main",
+        "origin/main",
     )
 
 

@@ -1,10 +1,24 @@
 import json
 import logging
+from pathlib import Path
 
-from bb_remediate import PATCH_BRANCH_PREFIX, TEMPLATES_PATH
+from bb_remediate import (
+    ASSESSMENT_BRANCH_PREFIX,
+    ASSESSMENT_STRATEGY_BRANCH_PREFIX,
+    PATCH_BRANCH_PREFIX,
+    TEMPLATES_PATH,
+)
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
+from bb_remediate.assessment.remediation_records import (
+    REMEDIATION_RECORD_SUFFIXES,
+    layer_record_from_payload,
+    load_record_contents,
+    package_record_from_payload,
+    records_directory,
+)
+from bb_remediate.patching import PatchResult, RemediationRecordChange
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
     PatchSchedulerFactory,
@@ -55,6 +69,7 @@ class Remediator:
         self._patch_order: list[dict[str, str | int]] = []
         self._has_open_patch_pr = False
         self._open_patch_branches: set[str] = set()
+        self._tasks_with_approved_records: list[PackageRemediationTask] = []
 
         if not self.workspace_manager.cleanup_completed_branches():
             self.logger.error("Unable to clean completed workflow branches")
@@ -62,30 +77,21 @@ class Remediator:
     def _publish_package_assessment(
         self,
         task: PackageRemediationTask,
-        workspace: Workspace,
-        *,
-        strategy_review: bool = False,
+        workspace: Path | Workspace,
     ) -> bool:
         if not task.records:
             return True
 
-        branch = (
-            self.workspace_manager.create_strategy_review_branch(task, workspace)
-            if strategy_review
-            else self.workspace_manager.create_assessment_branch(task, workspace)
-        )
+        branch = self.workspace_manager.create_assessment_branch(task, workspace)
         root = workspace.root if isinstance(workspace, Workspace) else workspace
         paths = self.assessment_engine.persist_package_records(task, root)
         if paths is None:
+            self.logger.error("Unable to persist review records for %s", task.name)
             return False
-        verb = "Update" if strategy_review else "Add"
-        record_description = (
-            "strategy proposals" if strategy_review else "assessment records"
-        )
         if not self.workspace_manager.commit_paths(
             root,
             paths,
-            f"{verb} {record_description} for {task.name}",
+            f"Add assessment records for {task.name}",
         ):
             self.logger.error(
                 "Unable to commit assessment records for %s",
@@ -93,23 +99,16 @@ class Remediator:
             )
             return False
 
-        if not self.workspace_manager.publish_branch(task, workspace, branch):
+        published = self.workspace_manager.publish_branch(task, workspace, branch)
+        if not published:
+            self.logger.error("Unable to publish assessment branch for %s", task.name)
             return False
         vulnerability_ids = sorted(task.records)
-        title_prefix = (
-            "Updated strategy proposal" if strategy_review else "Assessment proposal"
-        )
-        title = f"{title_prefix} for {task.name}"
+        title = f"Assessment proposal for {task.name}"
         strategy_details = "\n".join(
             f"- {identifier}: {record.strategy}"
             for identifier, record in sorted(task.records.items())
         )
-        review_note = ""
-        if strategy_review and task.strategy_review_reason:
-            review_note = (
-                "A previously approved strategy was infeasible: "
-                f"{task.strategy_review_reason}\n\n"
-            )
         body = self._render_template(
             _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE,
             {
@@ -118,7 +117,7 @@ class Remediator:
                     f"- {identifier}" for identifier in vulnerability_ids
                 ),
                 "strategy_details": strategy_details,
-                "review_note": review_note,
+                "review_note": "",
             },
         )
         if not self.pr_backend.create_pull_request(
@@ -134,6 +133,49 @@ class Remediator:
             )
             return False
         return True
+
+    def _publish_package_reassessment(
+        self,
+        task: PackageRemediationTask,
+        changes: tuple[RemediationRecordChange, ...],
+        base_commit: str,
+        workspace: Path,
+    ) -> bool:
+        branch = self.workspace_manager.create_reassessment_branch(task, workspace)
+        paths = self.assessment_engine.persist_updated_package_records(
+            changes, base_commit, workspace, self.workspace_manager.git
+        )
+        if paths is None or not self.workspace_manager.commit_paths(
+            workspace, paths, f"Update assessment proposals for {task.name}"
+        ):
+            return False
+        if not self.workspace_manager.publish_new_review_branch(workspace, branch):
+            return False
+        body = self._render_template(
+            _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE,
+            {
+                "task_name": task.name,
+                "finding_ids": "\n".join(
+                    f"- {change.vulnerability_id}" for change in changes
+                ),
+                "strategy_details": "\n".join(
+                    f"- {change.vulnerability_id}: {change.strategy or task.records[change.vulnerability_id].strategy}"
+                    for change in changes
+                ),
+                "review_note": "Renewed assessment review is required: "
+                + "\n".join(change.reason for change in changes)
+                + "\n\n",
+            },
+        )
+        return bool(
+            self.pr_backend.create_pull_request(
+                workspace,
+                branch,
+                self.config.main_branch,
+                f"Updated assessment proposal for {task.name}",
+                body,
+            )
+        )
 
     def _publish_layer_assessment(
         self,
@@ -236,6 +278,8 @@ class Remediator:
             ),
         )
         task.feature_branch = task.accept(visitor)
+        if not self._patch_records_are_current(task, workspace):
+            return False
         if task.is_resumable and not self.workspace_manager.rebase_patch_branch(
             task, workspace
         ):
@@ -243,56 +287,118 @@ class Remediator:
             return False
         return True
 
+    def _patch_records_are_current(self, task: PatchTask, workspace: Workspace) -> bool:
+        root = workspace.root if isinstance(workspace, Workspace) else workspace
+        packages = (
+            [task]
+            if isinstance(task, PackageRemediationTask)
+            else [
+                package
+                for package in self._tasks_with_approved_records
+                if package.layer == task.name
+            ]
+        )
+        records = [
+            record for package in packages for record in package.records.values()
+        ]
+        if isinstance(task, LayerRemediationTask) and task.remediation_record:
+            records.append(task.remediation_record)
+        if not task.records_commit:
+            self.logger.error("Missing approved record commit for %s", task.name)
+            return False
+        references = [f"origin/{self.config.main_branch}"]
+        if task.is_resumable:
+            references.append(f"origin/{task.feature_branch}")
+        try:
+            for record in records:
+                path = record.source_path
+                if path is None or path.is_absolute() or ".." in path.parts:
+                    raise ValueError(f"Invalid record path: {path}")
+                approved = self.workspace_manager.git.read_file_at_ref(
+                    root, task.records_commit, path
+                )
+                for reference in references:
+                    if (
+                        self.workspace_manager.git.read_file_at_ref(
+                            root, reference, path
+                        )
+                        != approved
+                    ):
+                        raise ValueError(f"Record {path} changed on {reference}")
+        except (RuntimeError, ValueError) as error:
+            self.logger.error("Cannot patch %s: %s", task.name, error)
+            return False
+        return True
+
     def _patch_one(self, task: PatchTask, workspace: Workspace) -> bool:
-        succeeded = task.is_resumable or task.accept(
-            RemediationTaskVisitor(
-                on_package_task=lambda package_task: self.patch_engine.patch_package(
-                    package_task,
-                    workspace,
-                ),
-                on_layer_task=lambda layer_task: self.patch_engine.patch_layer(
-                    layer_task,
-                    workspace,
-                ),
+        if not task.is_resumable and not self.workspace_manager.ensure_clean_state(
+            [workspace]
+        ):
+            self.logger.error("Patch workspace is not clean for %s", task.name)
+            return False
+        result = (
+            PatchResult(True)
+            if task.is_resumable
+            else task.accept(
+                RemediationTaskVisitor(
+                    on_package_task=lambda package_task: (
+                        self.patch_engine.patch_package(
+                            package_task,
+                            workspace,
+                        )
+                    ),
+                    on_layer_task=lambda layer_task: self.patch_engine.patch_layer(
+                        layer_task,
+                        workspace,
+                    ),
+                )
             )
         )
-        if succeeded:
+        if result:
             if not self.workspace_manager.publish_branch(task, workspace):
                 return False
             root = workspace.root if isinstance(workspace, Workspace) else workspace
             task.feature_head = self.workspace_manager.git.head_commit(root)
             return bool(task.feature_head)
-        task.accept(
-            RemediationTaskVisitor(
-                on_package_task=lambda package_task: (
-                    self._publish_package_assessment(
-                        package_task,
-                        workspace,
-                        strategy_review=True,
-                    )
-                    if package_task.strategy_review_needed
-                    else None
-                ),
-                on_layer_task=lambda layer_task: self._publish_strategy_reviews(
-                    layer_task.package_tasks,
-                    workspace,
-                ),
+        if not result.changes:
+            return False
+        try:
+            packages = (
+                [task]
+                if isinstance(task, PackageRemediationTask)
+                else task.package_tasks
             )
-        )
-        return False
-
-    def _publish_strategy_reviews(
-        self,
-        package_tasks: list[PackageRemediationTask],
-        workspace: Workspace,
-    ) -> None:
-        for task in package_tasks:
-            if task.strategy_review_needed and not self._publish_package_assessment(
-                task,
-                workspace,
-                strategy_review=True,
+            package_keys = {(package.layer, package.name) for package in packages}
+            if any(
+                (change.layer, change.recipe) not in package_keys
+                for change in result.changes
             ):
-                return
+                self.logger.error(
+                    "Reassessment contains unknown package for %s", task.name
+                )
+                return False
+            if not self.workspace_manager.discard_unpublished_work(task, workspace):
+                self.logger.error("Unable to discard obsolete patch for %s", task.name)
+                return False
+            root = workspace.root if isinstance(workspace, Workspace) else workspace
+            for package in packages:
+                changes = tuple(
+                    change
+                    for change in result.changes
+                    if change.recipe == package.name and change.layer == package.layer
+                )
+                if changes and not self._publish_package_reassessment(
+                    package, changes, task.records_commit, root
+                ):
+                    self.logger.error(
+                        "Unable to publish reassessment for %s", package.name
+                    )
+                    break
+        except (OSError, RuntimeError) as error:
+            self.logger.error(
+                "Unable to publish reassessment for %s: %s", task.name, error
+            )
+        return False
 
     def _save_patch_order(self) -> bool:
         path = self.config.state_dir / _PATCH_ORDER_FILE
@@ -448,6 +554,29 @@ class Remediator:
         if self._has_open_patch_pr:
             self.logger.info("Patch branch %s is pending another patch PR", branch)
             return True
+        packages = (
+            [task]
+            if isinstance(task, PackageRemediationTask)
+            else [
+                package
+                for package in self._tasks_with_approved_records
+                if package.layer == task.name
+            ]
+        )
+        try:
+            if self._get_blocked_package_tasks(packages):
+                self.logger.warning("Cannot open patch PR while assessment is pending")
+                return False
+            task_root = (
+                workspace.root if isinstance(workspace, Workspace) else workspace
+            )
+            if not git.fetch_branch(task_root, self.config.main_branch):
+                return False
+            if not self._patch_records_are_current(task, workspace):
+                return False
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            self.logger.error("Unable to recheck patch approval: %s", error)
+            return False
 
         def package_description(task: PackageRemediationTask) -> tuple[str, str]:
             identifiers = sorted(task.records)
@@ -465,7 +594,7 @@ class Remediator:
 
         def layer_description(task: LayerRemediationTask) -> tuple[str, str]:
             title = f"Layer revision proposal for {task.name}"
-            packages = sorted(package.recipe for package in task.packages)
+            packages = sorted({package.name for package in task.package_tasks})
             body = self._render_template(
                 _LAYER_PATCH_PR_BODY_TEMPLATE,
                 {
@@ -525,6 +654,189 @@ class Remediator:
         )
         return scheduler.run(tasks)
 
+    def _recover_reassessment_branch(
+        self, branch: str, package: PackageRemediationTask, root: Path
+    ) -> bool:
+        git = self.workspace_manager.git
+        main = f"origin/{self.config.main_branch}"
+        reference = f"origin/{branch}"
+        base = git.get_merge_base(root, main, reference)
+        paths = git.list_changed_files(root, main, reference)
+        directory = records_directory(self.config, root)
+        if not paths:
+            raise ValueError(f"Empty reassessment branch {branch}")
+        identifiers = []
+        reasons = []
+        for path in paths:
+            if (
+                path.parent != directory
+                or path.suffix.lower() not in REMEDIATION_RECORD_SUFFIXES
+            ):
+                raise ValueError(f"Unexpected reassessment path: {path}")
+            old_text = git.read_file_at_ref(root, base, path)
+            if git.read_file_at_ref(root, main, path) != old_text:
+                raise ValueError(f"Record changed since reassessment: {path}")
+            old = package_record_from_payload(
+                load_record_contents(old_text, path), path
+            )
+            new = package_record_from_payload(
+                load_record_contents(git.read_file_at_ref(root, reference, path), path),
+                path,
+            )
+            if (
+                old.recipe != package.name
+                or old.layer != package.layer
+                or old.vulnerability_id not in package.records
+                or (
+                    old.strategy == new.strategy
+                    and old.first_fixed_version == new.first_fixed_version
+                )
+            ):
+                raise ValueError(f"Mismatched reassessment record: {path}")
+            old.first_fixed_version = new.first_fixed_version
+            old.strategy = new.strategy
+            old.recommendation_rationale = new.recommendation_rationale
+            if old != new:
+                raise ValueError(f"Unexpected reassessment changes: {path}")
+            identifiers.append(new.vulnerability_id)
+            reasons.append(new.recommendation_rationale)
+        body = self._render_template(
+            _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE,
+            {
+                "task_name": package.name,
+                "finding_ids": "\n".join(f"- {item}" for item in sorted(identifiers)),
+                "strategy_details": "See the record changes.",
+                "review_note": "Renewed assessment review is required:\n"
+                + "\n".join(reasons)
+                + "\n\n",
+            },
+        )
+        return bool(
+            self.pr_backend.create_pull_request(
+                root,
+                branch,
+                self.config.main_branch,
+                f"Updated assessment proposal for {package.name}",
+                body,
+            )
+        )
+
+    def _get_blocked_package_tasks(
+        self, packages: list[PackageRemediationTask]
+    ) -> set[tuple[str, str]]:
+        root = self.workspace_manager.integration_workspace
+        git = self.workspace_manager.git
+        requests = self.pr_backend.list_open(root, ASSESSMENT_BRANCH_PREFIX)
+        history = self.pr_backend.list_all(root, ASSESSMENT_STRATEGY_BRANCH_PREFIX)
+        if not isinstance(requests, dict) or not isinstance(history, dict):
+            raise TypeError("Invalid assessment pull-request list")
+        open_branches = set(requests.values())
+        if not all(
+            isinstance(branch, str) and branch.startswith(ASSESSMENT_BRANCH_PREFIX)
+            for branch in open_branches
+        ):
+            raise ValueError("Invalid assessment pull-request branch")
+        states: dict[str, str] = {}
+        for entry in history.values():
+            if (
+                not isinstance(entry, tuple)
+                or len(entry) != 2
+                or not isinstance(entry[0], str)
+                or not entry[0].startswith(ASSESSMENT_STRATEGY_BRANCH_PREFIX)
+                or entry[1] not in {"OPEN", "CLOSED", "MERGED"}
+            ):
+                raise ValueError("Invalid assessment pull-request history")
+            states.setdefault(entry[0], entry[1])
+        remote = set(git.list_remote_branches(root, ASSESSMENT_STRATEGY_BRANCH_PREFIX))
+        blocked: set[tuple[str, str]] = set()
+        by_branch = {
+            self.workspace_manager.get_reassessment_branch_name(package): package
+            for package in packages
+        }
+        if len(by_branch) != len(packages):
+            raise ValueError("Multiple packages map to the same reassessment branch")
+        for branch in sorted(remote | set(states) | (open_branches & set(by_branch))):
+            package = by_branch.get(branch)
+            if package is None:
+                continue
+            state = "OPEN" if branch in open_branches else states.get(branch)
+            if self._reassessment_is_pending(
+                branch, package, state, branch in remote, root
+            ):
+                blocked.add((package.layer, package.name))
+
+        for branch in sorted(open_branches - set(by_branch)):
+            blocked.update(
+                self._get_package_tasks_in_assessment(branch, packages, root)
+            )
+        return blocked & {(package.layer, package.name) for package in packages}
+
+    def _reassessment_is_pending(
+        self,
+        branch: str,
+        package: PackageRemediationTask,
+        state: str | None,
+        remote_exists: bool,
+        root: Path,
+    ) -> bool:
+        if not remote_exists:
+            return state == "OPEN"
+        git = self.workspace_manager.git
+        if not git.fetch_branch(root, branch):
+            raise RuntimeError(f"Cannot fetch assessment branch {branch}")
+        if state == "MERGED":
+            main = f"origin/{self.config.main_branch}"
+            ref = f"origin/{branch}"
+            paths = git.list_changed_files(root, main, ref)
+            if all(
+                git.read_file_at_ref(root, main, path)
+                == git.read_file_at_ref(root, ref, path)
+                for path in paths
+            ):
+                return False
+        if state is None:
+            try:
+                if not self._recover_reassessment_branch(branch, package, root):
+                    self.logger.error("Unable to recover reassessment %s", branch)
+            except (OSError, RuntimeError, ValueError) as error:
+                self.logger.error("Cannot recover reassessment %s: %s", branch, error)
+        return True
+
+    def _get_package_tasks_in_assessment(
+        self, branch: str, packages: list[PackageRemediationTask], root: Path
+    ) -> set[tuple[str, str]]:
+        git = self.workspace_manager.git
+        if not git.fetch_branch(root, branch):
+            raise RuntimeError(f"Cannot fetch assessment branch {branch}")
+        reference = f"origin/{branch}"
+        directory = records_directory(self.config, root)
+        blocked: set[tuple[str, str]] = set()
+        for path in git.list_changed_files(
+            root, f"origin/{self.config.main_branch}", reference
+        ):
+            if (
+                path.parent != directory
+                or path.suffix.lower() not in REMEDIATION_RECORD_SUFFIXES
+            ):
+                continue
+            payload = load_record_contents(
+                git.read_file_at_ref(root, reference, path), path
+            )
+            if isinstance(payload, dict) and "vulnerability_id" in payload:
+                record = package_record_from_payload(payload, path)
+                blocked.add((record.layer, record.recipe))
+            elif isinstance(payload, dict) and "affected_vulnerabilities" in payload:
+                record = layer_record_from_payload(payload, path)
+                blocked.update(
+                    (package.layer, package.name)
+                    for package in packages
+                    if package.layer == record.layer
+                    and set(package.records) & set(record.affected_vulnerabilities)
+                )
+            else:
+                raise ValueError(f"Unrecognized assessment record: {path}")
+        return blocked
+
     def patch(self) -> bool:
         """Patch approved pending records and run build gates.
 
@@ -539,20 +851,37 @@ class Remediator:
             self.logger.error("Unable to recreate the staging branch")
             return False
         assessed_package_tasks = self.task_factory.create_patch_tasks()
+        self._tasks_with_approved_records = assessed_package_tasks
+        records_commit = self.workspace_manager.git.head_commit(
+            self.workspace_manager.integration_workspace
+        )
+        try:
+            blocked = self._get_blocked_package_tasks(assessed_package_tasks)
+        except (OSError, RuntimeError, TypeError, ValueError) as error:
+            self.logger.error("Unable to inspect assessment reviews: %s", error)
+            return False
         layer_tasks = [
             task
             for task in self.task_factory.create_layer_tasks(assessed_package_tasks)
+            if not any(layer == task.name for layer, _ in blocked)
         ]
         package_tasks = [
             task
             for task in assessed_package_tasks
+            if (task.layer, task.name) not in blocked
             if any(
                 record.strategy in _PACKAGE_PATCH_STRATEGIES
                 for record in task.records.values()
             )
         ]
+        for layer, recipe in sorted(blocked):
+            self.logger.warning(
+                "Skipping %s/%s pending assessment review", layer, recipe
+            )
 
         ordered_tasks = get_ordered_patch_tasks(package_tasks, layer_tasks)
+        for task in ordered_tasks:
+            task.records_commit = records_commit
         excluded = {
             entry["branch"]
             for entry in self._patch_order

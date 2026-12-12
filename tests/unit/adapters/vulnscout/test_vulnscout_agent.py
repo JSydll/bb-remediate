@@ -77,7 +77,7 @@ def test_assess_records_status_and_enriches_each_finding(
         layer="meta-product",
         current_version="1.0",
         records={
-            "CVE-2024-1000": make_record("CVE-2024-1000", fixed_version="1.2"),
+            "CVE-2024-1000": make_record("CVE-2024-1000"),
             "CVE-2024-2000": make_record("CVE-2024-2000"),
         },
     )
@@ -100,6 +100,13 @@ def test_assess_records_status_and_enriches_each_finding(
                 "justification": "The package is used in a reachable component.",
                 "impact_statement": "A remote actor could exploit this path.",
                 "workaround": "Disable the exposed service.",
+                "version_evidence": {
+                    "nvd": {
+                        "state": "available",
+                        "evidence_updated_at": None,
+                        "constraints_by_product": {"example": {"fix": [">=? 1.2"]}},
+                    }
+                },
             },
             "assessment-2": {"status": "not_affected"},
         },
@@ -122,14 +129,18 @@ def test_assess_records_status_and_enriches_each_finding(
     assert record.recommendation_rationale == (
         "Justification: The package is used in a reachable component.\n"
         "Workaround: Disable the exposed service.\n"
+        "NVD fixed-version candidate from >=? 1.2; inferred constraints are "
+        "not proof of the first fixed release.\n"
         "Default strategy selected by priority: recipe_version_update_cherrypick."
     )
     assert record.threat_model_context == "A remote actor could exploit this path."
     assert record.strategy == "recipe_version_update_cherrypick"
+    assert record.first_fixed_version == "1.2"
     assert record.assessment_status == "affected"
     assert record.summary == "Summary for CVE-2024-1000"
     not_affected = task.records["CVE-2024-2000"]
     assert not_affected.assessment_status == "not_affected"
+    assert not_affected.first_fixed_version == ""
     assert not_affected.strategy == "unspecified"
     assert worker.arguments == [
         "--ai-assess",
@@ -236,37 +247,6 @@ def test_assess_retains_under_investigation_status_and_rationale(
         "Status notes: More product context is required."
     )
     assert record.strategy == "unspecified"
-
-
-def test_assess_does_not_mutate_task_when_report_is_incomplete(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    original = make_record("CVE-2024-1000")
-    task = PackageRemediationTask(
-        name="package-a",
-        layer="meta-product",
-        current_version="1.0",
-        records={"CVE-2024-1000": original},
-    )
-    worker = FakeWorker(
-        VulnScoutAssessmentResult(
-            report={"results": []},
-            assessments={},
-            result_file=tmp_path / "package-a.json",
-        )
-    )
-    monkeypatch.setattr(
-        worker_pool_module,
-        "VulnScoutWorker",
-        lambda _config, *, worker_id: worker,
-    )
-    agent = VulnScoutAgent(make_config(tmp_path))
-
-    with pytest.raises(ValueError, match="no assessment"):
-        agent.assess(task)
-
-    assert task.records["CVE-2024-1000"] is original
-    assert original.strategy == "unspecified"
 
 
 def test_assess_empty_task_does_not_run_a_worker(

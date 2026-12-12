@@ -162,6 +162,56 @@ class GitHubBackend:
         """
         return self._list_open_pull_requests(workspace, source_branch_prefix)
 
+    def list_all(
+        self, workspace: Path, source_branch_prefix: str
+    ) -> dict[str, tuple[str, str]]:
+        """Return matching PR URLs mapped to branch names and states."""
+        entries = self._execute_and_parse_json(
+            workspace,
+            "pr",
+            "list",
+            "--state",
+            "all",
+            "--limit",
+            "1000",
+            "--json",
+            "headRefName,url,state,number",
+        )
+        if not isinstance(entries, list):
+            raise TypeError("GitHub CLI returned an invalid pull-request list")
+        if len(entries) >= 1000:
+            raise RuntimeError(
+                "Too many pull requests to safely inspect review history"
+            )
+        matched: list[tuple[int, str, str, str]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise TypeError("GitHub CLI returned an invalid pull request")
+            branch, url, state, number = (
+                entry.get("headRefName"),
+                entry.get("url"),
+                entry.get("state"),
+                entry.get("number"),
+            )
+            if (
+                not isinstance(branch, str)
+                or not branch
+                or not isinstance(url, str)
+                or not url
+                or not isinstance(state, str)
+                or not state
+                or not isinstance(number, int)
+            ):
+                raise TypeError("GitHub CLI returned incomplete pull-request data")
+            if state not in {"OPEN", "CLOSED", "MERGED"}:
+                raise ValueError(f"Unknown pull-request state: {state}")
+            if branch.startswith(source_branch_prefix):
+                matched.append((number, url, branch, state))
+        return {
+            url: (branch, state)
+            for _, url, branch, state in sorted(matched, reverse=True)
+        }
+
     def is_merged(self, workspace: Path, pull_request: str) -> bool:
         """Return whether the identified pull request has been merged.
 

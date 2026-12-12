@@ -1,11 +1,39 @@
+"""Patch results and externally supplied patcher interfaces."""
+
 from __future__ import annotations
 
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from bb_remediate.workspace import Workspace
 
 if TYPE_CHECKING:
     from bb_remediate.tasks import PackageRemediationTask
+
+
+@dataclass(frozen=True)
+class RemediationRecordChange:
+    """Proposal for changes to one existing, approved remediation record."""
+
+    path: Path | None
+    recipe: str
+    layer: str
+    vulnerability_id: str
+    reason: str
+    first_fixed_version: str | None = None
+    strategy: str | None = None
+
+
+@dataclass(frozen=True)
+class PatchResult:
+    """Describe patch success or proposed record changes requiring review."""
+
+    succeeded: bool
+    changes: tuple[RemediationRecordChange, ...] = ()
+
+    def __bool__(self) -> bool:
+        return self.succeeded
 
 
 @runtime_checkable

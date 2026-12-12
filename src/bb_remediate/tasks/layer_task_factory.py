@@ -15,18 +15,8 @@ from bb_remediate.assessment.remediation_records import (
     load_record_payload,
     records_directory,
 )
-from bb_remediate.tasks import (
-    LayerPackageVersion,
-    LayerRemediationTask,
-    PackageRemediationTask,
-)
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
-
-_REVISION_STRATEGIES = {
-    "recipe_version_update_cherrypick",
-    "layer_revision_update",
-    "package_upgrade",
-}
 
 
 class LayerTaskFactory:
@@ -57,52 +47,41 @@ class LayerTaskFactory:
         Raises:
             ValueError: If one recipe has conflicting current versions.
         """
-        packages_by_layer: dict[str, dict[str, LayerPackageVersion]] = {}
         tasks_by_layer: dict[str, list[PackageRemediationTask]] = {}
+        versions: dict[tuple[str, str], str] = {}
+        findings: set[tuple[str, str, str]] = set()
         for task in package_tasks:
-            first_fixed_versions = {
-                record.vulnerability_id: record.first_fixed_version
-                for record in task.records.values()
-                if record.first_fixed_version
-                and record.assessment_status in (None, "affected")
-                and record.strategy in _REVISION_STRATEGIES
-            }
-            if not first_fixed_versions:
+            records = task.get_revision_records()
+            if not records:
                 continue
-
-            packages = packages_by_layer.setdefault(task.layer, {})
-            tasks_by_layer.setdefault(task.layer, []).append(task)
-            strategies = {
-                record.vulnerability_id: record.strategy
-                for record in task.records.values()
-                if record.vulnerability_id in first_fixed_versions
-            }
-            package = packages.get(task.name)
-            if package is None:
-                packages[task.name] = LayerPackageVersion(
-                    recipe=task.name,
-                    current_version=task.current_version,
-                    first_fixed_versions=first_fixed_versions,
-                    strategies=strategies,
+            key = (task.layer, task.name)
+            if key in versions and versions[key] != task.current_version:
+                raise ValueError(
+                    f"Conflicting package versions for layer {task.layer} "
+                    f"and recipe {task.name}"
                 )
-            else:
-                if package.current_version != task.current_version:
-                    raise ValueError(
-                        f"Conflicting package versions for layer {task.layer} "
-                        f"and recipe {task.name}"
-                    )
-                package.first_fixed_versions.update(first_fixed_versions)
-                package.strategies.update(strategies)
+            versions[key] = task.current_version
+            for finding, record in records.items():
+                identity = (task.layer, task.name, finding)
+                if (
+                    identity in findings
+                    or record.recipe != task.name
+                    or record.layer != task.layer
+                    or record.vulnerability_id != finding
+                ):
+                    raise ValueError(f"Ambiguous or mismatched record: {identity}")
+                findings.add(identity)
+            tasks_by_layer.setdefault(task.layer, []).append(task)
 
         records_dir = records_directory(self.config, self.workspace)
         layer_tasks = []
-        for layer, packages in sorted(packages_by_layer.items()):
+        for layer, packages in sorted(tasks_by_layer.items()):
             remediation_record = self._load_layer_record(layer, records_dir)
             if remediation_record is not None:
                 required_findings = {
                     vulnerability_id
-                    for package in packages.values()
-                    for vulnerability_id in package.first_fixed_versions
+                    for package in packages
+                    for vulnerability_id in package.get_revision_records()
                 }
                 if not required_findings.intersection(
                     remediation_record.affected_vulnerabilities
@@ -111,9 +90,8 @@ class LayerTaskFactory:
             layer_tasks.append(
                 LayerRemediationTask(
                     name=layer,
-                    packages=list(packages.values()),
                     remediation_record=remediation_record,
-                    package_tasks=tasks_by_layer[layer],
+                    package_tasks=packages,
                 )
             )
         return layer_tasks

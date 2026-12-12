@@ -24,7 +24,10 @@ product-owned recipes are a last resort.
 ## Fixed-version evidence
 VulnScout provides the initial evidence; missing or invalid evidence means
 "no known fix". Patcher reassessment updates the existing record for renewed
-review instead of creating a parallel proposal.
+review instead of creating a parallel proposal. Target-specific OSV fixed
+events take precedence over CVE-level NVD constraints; NVD uncertainty is
+retained for reviewers. A reviewer may change or supply a version during
+the initial review.
 
 ## VulnScout as container with a worker pool
 Pinned image, private cache and DB per worker; CVEs of one package run

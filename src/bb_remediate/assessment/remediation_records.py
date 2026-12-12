@@ -49,7 +49,7 @@ class RemediationRecord:
         threat_model_context: Product threat-model context.
         strategy: Proposed remediation strategy.
         severity: Assessed severity.
-        assessment_status: Marker for unmerged but processed records.
+        assessment_status: Assessment outcome for the finding.
         source_path: Optional record source path.
 
     The record captures an assessment's recommendation and the context needed
@@ -129,10 +129,8 @@ def persist_records(
 ) -> list[Path] | None:
     """Serialize and persist package or layer remediation records as YAML.
 
-    Each record is written as YAML with its workspace-relative source path
-    included in the serialized payload. The appropriate Yamale schema is
-    checked before writing. Successful writes also update the in-memory
-    record's ``source_path``.
+    The appropriate schema is checked before writing. Successful writes
+    update the in-memory record's workspace-relative ``source_path``.
 
     Args:
         config: Workflow configuration containing the record directory.
@@ -162,7 +160,7 @@ def persist_records(
             )
             return None
         payload = asdict(record)
-        payload["source_path"] = relative_path.as_posix()
+        payload.pop("source_path")
         try:
             schema_path = (
                 LAYER_RECORD_SCHEMA_PATH
@@ -245,8 +243,7 @@ def package_record_from_payload(
 
     Args:
         payload: Decoded YAML value expected to contain package record fields.
-        source_path: Path used in validation errors and as a fallback record
-            source path when the payload omits ``source_path``.
+        source_path: Actual record path, also used in validation errors.
 
     Returns:
         The validated package remediation record.
@@ -261,7 +258,7 @@ def package_record_from_payload(
         PACKAGE_RECORD_SCHEMA_PATH,
     )
     record_values = dict(data)
-    record_values["source_path"] = _source_path(data, source_path)
+    record_values["source_path"] = source_path
     return RemediationRecord(**record_values)
 
 
@@ -273,8 +270,7 @@ def layer_record_from_payload(
 
     Args:
         payload: Decoded YAML value expected to contain layer record fields.
-        source_path: Path used in validation errors and as a fallback record
-            source path when the payload omits ``source_path``.
+        source_path: Actual record path, also used in validation errors.
 
     Returns:
         The validated layer remediation record.
@@ -289,7 +285,7 @@ def layer_record_from_payload(
         LAYER_RECORD_SCHEMA_PATH,
     )
     record_values = dict(data)
-    record_values["source_path"] = _source_path(data, source_path)
+    record_values["source_path"] = source_path
     return LayerRemediationRecord(**record_values)
 
 
@@ -312,10 +308,3 @@ def _validate_record_payload(
 def _record_schema(schema_path: Traversable) -> Schema:
     schema_content = schema_path.read_text(encoding="utf-8")
     return yamale.make_schema(content=schema_content)
-
-
-def _source_path(data: Mapping[str, Any], fallback: Path) -> Path:
-    value = data.get("source_path")
-    if value is None:
-        return fallback
-    return Path(value)

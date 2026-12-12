@@ -6,13 +6,20 @@ into the task workspace for review and commit.
 
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from urllib.parse import quote
 
+from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment import AssessmentAgent
 from bb_remediate.assessment.remediation_records import (
+    RemediationRecord,
+    load_record_payload,
+    package_record_from_payload,
     persist_records,
+    records_directory,
 )
+from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -70,6 +77,113 @@ class AssessmentEngine:
             for record in task.records.values()
         ]
         return persist_records(self.config, workspace, records, self.logger)
+
+    def persist_updated_package_records(
+        self,
+        changes: tuple[RemediationRecordChange, ...],
+        base_commit: str,
+        workspace: Path,
+        git: GitClient,
+    ) -> list[Path] | None:
+        """Apply proposed edits only to records unchanged since their Git base.
+
+        Args:
+            changes: Record edits proposed by a patcher.
+            base_commit: Commit from which the approved records were loaded.
+            workspace: Clean review workspace based on remote main.
+            git: Git adapter used to read the approved record contents.
+
+        Returns:
+            Written paths, or ``None`` if validation or persistence fails.
+        """
+        try:
+            review_config = self._find_workspace_and_get_config()
+            directory = records_directory(review_config, workspace)
+            records = self._prepare_remediation_records(
+                changes, base_commit, workspace, directory, git
+            )
+        except (OSError, RuntimeError, ValueError) as error:
+            self.logger.error("Unable to persist reassessment: %s", error)
+            return None
+        return persist_records(review_config, workspace, records, self.logger)
+
+    def _find_workspace_and_get_config(self) -> WorkflowConfig:
+        directory: Path | None = self.config.remediation_records_dir
+        if directory.is_absolute():
+            directory = next(
+                (
+                    directory.resolve().relative_to(root.resolve())
+                    for root in self.config.workspace_roots
+                    if directory.resolve().is_relative_to(root.resolve())
+                ),
+                None,
+            )
+            if directory is None:
+                raise ValueError("Record directory is outside configured workspaces")
+        return replace(self.config, remediation_records_dir=directory)
+
+    def _prepare_remediation_records(
+        self,
+        changes: tuple[RemediationRecordChange, ...],
+        base_commit: str,
+        workspace: Path,
+        directory: Path,
+        git: GitClient,
+    ) -> list[tuple[RemediationRecord, str]]:
+        if not base_commit or not changes:
+            raise ValueError("Missing record base commit or proposed changes")
+        records = []
+        seen_paths: set[Path] = set()
+        for change in changes:
+            path = change.path
+            if (
+                path is None
+                or path.is_absolute()
+                or path.parent != directory
+                or (workspace / path).is_symlink()
+                or path in seen_paths
+            ):
+                raise ValueError(
+                    f"Invalid or duplicate record path for {change.vulnerability_id}"
+                )
+            seen_paths.add(path)
+            record = self._get_updated_remediation_record(
+                change, path, base_commit, workspace, git
+            )
+            records.append((record, path.name))
+        return records
+
+    @staticmethod
+    def _get_updated_remediation_record(
+        change: RemediationRecordChange,
+        path: Path,
+        base_commit: str,
+        workspace: Path,
+        git: GitClient,
+    ) -> RemediationRecord:
+        if git.read_file_at_ref(workspace, base_commit, path) != (
+            workspace / path
+        ).read_text(encoding="utf-8"):
+            raise ValueError(f"Record changed since assessment: {path}")
+        existing = package_record_from_payload(
+            load_record_payload(workspace / path), path
+        )
+        if (
+            existing.recipe != change.recipe
+            or existing.layer != change.layer
+            or existing.vulnerability_id != change.vulnerability_id
+        ):
+            raise ValueError(
+                f"Missing, stale, or mismatched record for {change.vulnerability_id}"
+            )
+        if change.first_fixed_version is not None:
+            existing.first_fixed_version = change.first_fixed_version
+        if change.strategy is not None:
+            existing.strategy = change.strategy
+        existing.recommendation_rationale = "\n".join(
+            filter(None, (existing.recommendation_rationale, change.reason))
+        )
+        return existing
 
     def persist_layer_record(
         self,
