@@ -1,14 +1,15 @@
 """Task models and orchestration for remediation workflows.
 
 ``RemediationTaskVisitor`` dispatches package and layer tasks to their
-respective handlers. ``PackageRemediationTask``, ``LayerPackageVersion``, and
-``LayerRemediationTask`` represent the package- or layer-scoped work derived
-from findings. ``RemediationTaskFactory`` provides a facade over the
-assessment, patch, and layer task factories.
+respective handlers. ``RemediationTask`` holds their shared state, while
+``PackageRemediationTask``, ``LayerPackageVersion``, and
+``LayerRemediationTask`` represent work derived from findings.
+``RemediationTaskFactory`` provides a facade over the task factories.
 """
 
 from __future__ import annotations
 
+from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -66,18 +67,35 @@ class RemediationTaskVisitor:
 
 
 @dataclass
-class PackageRemediationTask:
-    """Package-scoped assessment or patching work unit."""
+class RemediationTask(ABC):
+    """Shared state and visitor contract for remediation work."""
 
     name: str
+    feature_branch: str | None = field(default=None, kw_only=True)
+    feature_head: str = field(default="", kw_only=True)
+    is_resumable: bool = field(default=False, kw_only=True)
+    strategy_review_needed: bool = field(default=False, kw_only=True)
+    strategy_review_reason: str | None = field(default=None, kw_only=True)
+
+    @abstractmethod
+    def accept(self, visitor: RemediationTaskVisitor) -> Any:
+        """Dispatch this task to the appropriate visitor handler.
+
+        Args:
+            visitor: Visitor that handles the task.
+
+        Returns:
+            The value returned by the visitor's handler.
+        """
+
+
+@dataclass
+class PackageRemediationTask(RemediationTask):
+    """Package-scoped assessment or patching work unit."""
+
     layer: str
     current_version: str
     records: dict[str, RemediationRecord]
-    feature_branch: str | None = None
-    feature_head: str = field(default="", kw_only=True)
-    is_resumable: bool = field(default=False, kw_only=True)
-    strategy_review_needed: bool = False
-    strategy_review_reason: str | None = None
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this package task.
@@ -102,7 +120,7 @@ class LayerPackageVersion:
 
 
 @dataclass
-class LayerRemediationTask:
+class LayerRemediationTask(RemediationTask):
     """Work unit for findings addressed by a single upstream layer.
 
     A task must not combine recipes from multiple upstream layers. This
@@ -110,15 +128,9 @@ class LayerRemediationTask:
     task's layer as a whole.
     """
 
-    name: str
     packages: list[LayerPackageVersion]
     remediation_record: LayerRemediationRecord | None = None
-    feature_branch: str | None = None
-    feature_head: str = field(default="", kw_only=True)
-    is_resumable: bool = field(default=False, kw_only=True)
     package_tasks: list[PackageRemediationTask] = field(default_factory=list)
-    strategy_review_needed: bool = False
-    strategy_review_reason: str | None = None
 
     def accept(self, visitor: RemediationTaskVisitor) -> Any:
         """Accept a visitor and dispatch this layer task.

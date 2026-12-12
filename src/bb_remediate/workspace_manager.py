@@ -21,6 +21,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.tasks import (
     LayerRemediationTask,
     PackageRemediationTask,
+    RemediationTask,
     RemediationTaskVisitor,
 )
 from bb_remediate.workflow_config import WorkflowConfig
@@ -68,7 +69,7 @@ class WorkspaceManager:
 
     def get_workspace(
         self,
-        task: PackageRemediationTask | LayerRemediationTask,
+        task: RemediationTask,
     ) -> Workspace:
         """Return the prepared workspace context assigned to a task.
 
