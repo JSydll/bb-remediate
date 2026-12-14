@@ -41,7 +41,7 @@ CI runs the checks on every push and PR; docs deploy from `main`.
 - **New agent CLI:** implement the agent interface in `adapters/agents`, register it in `create_agent_cli`, extend the schema enum.
 - **New PR backend:** add it to `adapters/pullrequest_backend` and the schema enum.
 - **New patch strategy:** implement `RevisionStrategy` (evaluate, then execute), inject it in `cli._create_remediator`, add the name to the schema.
-- **Config key:** update `workflow_config.py`, `workflow.schema.yaml`, `examples/workflow.yaml` and [Usage](usage.md).
+- **Config key:** update `workflow_config.py`, `workflow_config.yaml`, `examples/workflow.yaml` and [Usage](usage.md).
 
 ## Contributing
 

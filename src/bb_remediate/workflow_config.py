@@ -108,7 +108,7 @@ def _config_path(value: str, config_dir: Path) -> Path:
 
 @cache
 def _config_schema() -> Schema:
-    schema_source = SCHEMAS_PATH.joinpath("workflow.schema.yaml").read_text(
+    schema_source = SCHEMAS_PATH.joinpath("workflow_config.yaml").read_text(
         encoding="utf-8"
     )
     return yamale.make_schema(content=schema_source)

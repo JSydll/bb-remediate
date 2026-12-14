@@ -56,7 +56,7 @@ mechanism: Git state decides what resumes, waits or is cleaned up.
 
 ## Configuration
 
-A YAML file validated against `schema/workflow.schema.yaml`. See
+A YAML file validated against `schema/workflow_config.yaml`. See
 [`examples/workflow.yaml`](https://github.com/JSydll/bb-remediate/blob/main/examples/workflow.yaml).
 
 | Key | Meaning | Default |
