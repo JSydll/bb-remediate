@@ -133,7 +133,7 @@ def test_config_class_and_schema_follow_example_key_order(
                 / "src"
                 / "bb_remediate"
                 / "schema"
-                / "workflow.schema.yaml"
+                / "workflow_config.yaml"
             ).read_text(encoding="utf-8")
         )
     )
