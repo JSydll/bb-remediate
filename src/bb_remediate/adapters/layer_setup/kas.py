@@ -13,7 +13,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup, LayerSetupNotFound
 
 
-class KasLayerSetup(LayerSetup):
+class KasConfig(LayerSetup):
     """Manage a kas declaration in an explicitly selected configuration file.
 
     Includes and overrides can change the effective source of a pin, so they

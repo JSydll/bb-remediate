@@ -7,7 +7,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup
 
 
-class SubmoduleLayerSetup(LayerSetup):
+class SubmoduleConfig(LayerSetup):
     """Manage a Git submodule pin in its immediate superproject."""
 
     def __init__(self, git: GitClient) -> None:

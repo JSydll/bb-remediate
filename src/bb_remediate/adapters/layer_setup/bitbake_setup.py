@@ -18,7 +18,7 @@ def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-class BitbakeSetup(LayerSetup):
+class BitbakeSetupConfig(LayerSetup):
     """Manage a source in an explicitly selected bitbake-setup JSON file.
 
     The selected file must be the authoritative configuration, not a generated
