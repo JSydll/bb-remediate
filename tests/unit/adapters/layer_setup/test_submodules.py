@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.submodules import SubmoduleLayerSetup
+from bb_remediate.adapters.layer_setup.submodules import SubmoduleConfig
 
 
 def git(path: Path, *args: str) -> str:
@@ -57,7 +57,7 @@ def test_submodule_pin_stages_gitlink_and_commits(
 ) -> None:
     product, repo, first, second = submodule
     client = GitClient()
-    setup = SubmoduleLayerSetup(client)
+    setup = SubmoduleConfig(client)
     assert setup.validate_base(product, repo) == first
     git(repo, "checkout", "-q", "--detach", second)
     paths = setup.pin(product, repo, base_revision=first, target_revision=second)
@@ -69,7 +69,7 @@ def test_submodule_pin_rejects_drift_and_unrelated_changes(
     submodule: tuple[Path, Path, str, str],
 ) -> None:
     product, repo, first, second = submodule
-    setup = SubmoduleLayerSetup(GitClient())
+    setup = SubmoduleConfig(GitClient())
     git(repo, "checkout", "-q", "--detach", second)
     with pytest.raises(RuntimeError, match="clean|declaration"):
         setup.validate_base(product, repo)
@@ -88,7 +88,7 @@ def test_submodule_pin_rejects_dirty_checkout(
     git(repo, "checkout", "-q", "--detach", second)
     (repo / "recipe").write_text("dirty", encoding="utf-8")
     with pytest.raises(RuntimeError, match="not clean"):
-        SubmoduleLayerSetup(GitClient()).pin(
+        SubmoduleConfig(GitClient()).pin(
             product, repo, base_revision=first, target_revision=second
         )
 
@@ -100,7 +100,7 @@ def test_submodule_pin_rejects_previously_staged_gitlink(
     git(repo, "checkout", "-q", "--detach", second)
     git(product, "add", "layers/meta")
     with pytest.raises(RuntimeError, match="already staged"):
-        SubmoduleLayerSetup(GitClient()).pin(
+        SubmoduleConfig(GitClient()).pin(
             product, repo, base_revision=first, target_revision=second
         )
 
@@ -110,7 +110,7 @@ def test_submodule_pin_rejects_symbolic_target(
 ) -> None:
     product, repo, first, _ = submodule
     with pytest.raises(RuntimeError, match="full Git object ID"):
-        SubmoduleLayerSetup(GitClient()).pin(
+        SubmoduleConfig(GitClient()).pin(
             product, repo, base_revision=first, target_revision="HEAD"
         )
 
@@ -121,4 +121,4 @@ def test_submodule_requires_gitmodules_definition(
     product, repo, _, _ = submodule
     (product / ".gitmodules").unlink()
     with pytest.raises(RuntimeError, match="No unique submodule definition"):
-        SubmoduleLayerSetup(GitClient()).get_declared_revision(product, repo)
+        SubmoduleConfig(GitClient()).get_declared_revision(product, repo)

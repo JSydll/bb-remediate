@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.kas import KasLayerSetup
+from bb_remediate.adapters.layer_setup.kas import KasConfig
 
 
 def git(path: Path, *args: str) -> str:
@@ -52,7 +52,7 @@ def test_kas_pin_updates_only_commit_and_can_be_committed(
 ) -> None:
     product, layer, config, first, second = kas_setup
     client = GitClient()
-    setup = KasLayerSetup(client, config, layer.parent)
+    setup = KasConfig(client, config, layer.parent)
     assert setup.validate_base(product, layer) == first
     git(layer, "checkout", "-q", "--detach", second)
     assert setup.pin(product, layer, base_revision=first, target_revision=second) == [
@@ -82,7 +82,7 @@ def test_kas_rejects_includes_and_overrides(
     else:
         config.write_text(original + "overrides:\n  repos: {}\n")
     with pytest.raises(RuntimeError, match="includes and overrides"):
-        KasLayerSetup(GitClient(), config, layer.parent).get_declared_revision(
+        KasConfig(GitClient(), config, layer.parent).get_declared_revision(
             product, layer
         )
 
@@ -96,7 +96,7 @@ def test_kas_rejects_branch_constraint(
     )
     config.write_text(text, encoding="utf-8")
     with pytest.raises(RuntimeError, match="constrained"):
-        KasLayerSetup(GitClient(), config, layer.parent).get_declared_revision(
+        KasConfig(GitClient(), config, layer.parent).get_declared_revision(
             product, layer
         )
 
@@ -105,7 +105,7 @@ def test_kas_pin_rejects_unrelated_product_changes(
     kas_setup: tuple[Path, Path, Path, str, str],
 ) -> None:
     product, layer, config, first, second = kas_setup
-    setup = KasLayerSetup(GitClient(), config, layer.parent)
+    setup = KasConfig(GitClient(), config, layer.parent)
     git(layer, "checkout", "-q", "--detach", second)
     (product / "unrelated").write_text("change", encoding="utf-8")
     before = config.read_text(encoding="utf-8")

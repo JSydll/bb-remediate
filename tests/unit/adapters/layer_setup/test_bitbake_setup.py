@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from bb_remediate.adapters.git_client import GitClient
-from bb_remediate.adapters.layer_setup.bitbake_setup import BitbakeSetup
+from bb_remediate.adapters.layer_setup.bitbake_setup import BitbakeSetupConfig
 
 
 def git(path: Path, *args: str) -> str:
@@ -57,7 +57,7 @@ def test_bitbake_setup_pins_source(
 ) -> None:
     product, layer, config, first, second = setup_files
     client = GitClient()
-    setup = BitbakeSetup(client, config, layer.parent)
+    setup = BitbakeSetupConfig(client, config, layer.parent)
     assert setup.validate_base(product, layer) == first
     git(layer, "checkout", "-q", "--detach", second)
     paths = setup.pin(product, layer, base_revision=first, target_revision=second)
@@ -85,7 +85,7 @@ def test_bitbake_setup_resolves_embedded_source_overrides(
     )
     git(product, "add", config.name)
     git(product, "commit", "-qm", "override source")
-    setup = BitbakeSetup(GitClient(), config, layer.parent)
+    setup = BitbakeSetupConfig(GitClient(), config, layer.parent)
     assert setup.validate_base(product, layer) == first
     git(layer, "checkout", "-q", "--detach", second)
     setup.pin(product, layer, base_revision=first, target_revision=second)
@@ -105,6 +105,6 @@ def test_bitbake_setup_rejects_branch_constraint(
     data["sources"]["meta-example"]["git-remote"]["branch"] = "stable"
     config.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(RuntimeError, match="branch-constrained"):
-        BitbakeSetup(GitClient(), config, layer.parent).get_declared_revision(
+        BitbakeSetupConfig(GitClient(), config, layer.parent).get_declared_revision(
             product, layer
         )
