@@ -4,7 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
+from bb_remediate.adapters.pullrequest_backend import (
+    PullRequestBackendType,
+    create_pullrequest_backend,
+)
 from bb_remediate.adapters.pullrequest_backend.github import GitHubBackend
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -29,6 +32,7 @@ def test_factory_creates_github_backend() -> None:
         product_variant="test-variant",
     )
 
+    assert config.pullrequest_backend is PullRequestBackendType.GITHUB
     assert isinstance(create_pullrequest_backend(config), GitHubBackend)
 
 

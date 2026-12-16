@@ -2,7 +2,6 @@
 
 import re
 from dataclasses import dataclass
-from typing import Literal
 
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
@@ -11,6 +10,7 @@ from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
     LayerSetupManager,
 )
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyEvaluation,
@@ -47,9 +47,9 @@ class LayerRevisionUpdateStrategy:
         self.bitbake = bitbake
 
     @property
-    def name(self) -> Literal["layer_revision_update"]:
+    def name(self) -> PatcherStrategy:
         """Return the layer revision update strategy identifier."""
-        return "layer_revision_update"
+        return PatcherStrategy.LAYER_REVISION_UPDATE
 
     def evaluate(
         self,

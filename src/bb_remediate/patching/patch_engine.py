@@ -11,7 +11,7 @@ import logging
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching import PatchResult, RemediationRecordChange, UpstreamPatcher
 from bb_remediate.patching.code_patcher import CodePatcher
-from bb_remediate.patching.patcher_config import get_next_strategy
+from bb_remediate.patching.patcher_config import PatcherStrategy, get_next_strategy
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
@@ -96,7 +96,9 @@ class PatchEngine:
         return PatchResult(True)
 
     @staticmethod
-    def _unsupported_strategies(task: PackageRemediationTask) -> set[str]:
+    def _unsupported_strategies(
+        task: PackageRemediationTask,
+    ) -> set[PatcherStrategy]:
         supported = set(patch_strategy_names())
         return {
             record.strategy
@@ -105,7 +107,10 @@ class PatchEngine:
         }
 
     def _disabled_strategies(self, task: PackageRemediationTask) -> set[str]:
-        package_strategies = {"upstream_patch_backport", "custom_patch"}
+        package_strategies = {
+            PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
+            PatcherStrategy.CUSTOM_PATCH,
+        }
         return {
             record.strategy
             for record in task.records.values()
@@ -118,7 +123,10 @@ class PatchEngine:
         task: PackageRemediationTask,
         workspace: Workspace,
     ) -> PatchResult:
-        for strategy_name in ("upstream_patch_backport", "custom_patch"):
+        for strategy_name in (
+            PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
+            PatcherStrategy.CUSTOM_PATCH,
+        ):
             result = self._execute_patch_strategy(task, workspace, strategy_name)
             if not result:
                 return result
@@ -128,7 +136,7 @@ class PatchEngine:
         self,
         task: PackageRemediationTask,
         workspace: Workspace,
-        strategy_name: str,
+        strategy_name: PatcherStrategy,
     ) -> PatchResult:
         records = self._records_for_strategy(task, strategy_name)
         if not records:
@@ -146,7 +154,7 @@ class PatchEngine:
         self,
         task: PackageRemediationTask,
         records: dict[str, RemediationRecord],
-        strategy_name: str,
+        strategy_name: PatcherStrategy,
     ) -> tuple[RemediationRecordChange, ...]:
         next_strategy = get_next_strategy(
             strategy_name, task.layer, self.config.patcher_config
@@ -169,7 +177,7 @@ class PatchEngine:
     @staticmethod
     def _records_for_strategy(
         task: PackageRemediationTask,
-        strategy_name: str,
+        strategy_name: PatcherStrategy,
     ) -> dict[str, RemediationRecord]:
         return {
             key: record
@@ -190,10 +198,12 @@ class PatchEngine:
             feature_branch=task.feature_branch,
         )
 
-    def _patcher_for(self, strategy_name: str) -> UpstreamPatcher | CodePatcher:
+    def _patcher_for(
+        self, strategy_name: PatcherStrategy
+    ) -> UpstreamPatcher | CodePatcher:
         return (
             self.upstream_patcher
-            if strategy_name == "upstream_patch_backport"
+            if strategy_name == PatcherStrategy.UPSTREAM_PATCH_BACKPORT
             else self.code_patcher
         )
 

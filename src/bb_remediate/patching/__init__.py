@@ -11,6 +11,8 @@ from bb_remediate.workspace import Workspace
 if TYPE_CHECKING:
     from bb_remediate.tasks import PackageRemediationTask
 
+from bb_remediate.patching.patcher_config import PatcherStrategy
+
 
 @dataclass(frozen=True)
 class RemediationRecordChange:
@@ -22,7 +24,15 @@ class RemediationRecordChange:
     vulnerability_id: str
     reason: str
     first_fixed_version: str | None = None
-    strategy: str | None = None
+    strategy: PatcherStrategy | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize a proposed replacement strategy."""
+        if self.strategy is not None:
+            try:
+                object.__setattr__(self, "strategy", PatcherStrategy(self.strategy))
+            except ValueError:
+                pass
 
 
 @dataclass(frozen=True)

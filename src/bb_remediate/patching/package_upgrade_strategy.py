@@ -2,8 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyEvaluation,
@@ -41,9 +41,9 @@ class PackageUpgradeStrategy:
         self.build_sbom_path = build_sbom_path
 
     @property
-    def name(self) -> Literal["package_upgrade"]:
+    def name(self) -> PatcherStrategy:
         """Return the package upgrade strategy identifier."""
-        return "package_upgrade"
+        return PatcherStrategy.PACKAGE_UPGRADE
 
     def evaluate(
         self,

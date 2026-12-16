@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from bb_remediate.adapters.agents import create_agent_cli
+from bb_remediate.adapters.agents import AgentCLIType, create_agent_cli
 from bb_remediate.adapters.agents.aider import AiderCLI
 from bb_remediate.adapters.agents.codex import CodexCLI
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
@@ -273,7 +273,7 @@ def test_workflow_config_defaults_to_codex_agent_cli(tmp_path: Path) -> None:
         agent_config=AgentConfig(provider="openai", model="gpt-example"),
     )
 
-    assert config.agent_cli == "codex"
+    assert config.agent_cli is AgentCLIType.CODEX
     assert isinstance(create_agent_cli(config), CodexCLI)
 
 
@@ -294,6 +294,7 @@ def test_workflow_config_can_select_aider_agent_cli(tmp_path: Path) -> None:
         agent_cli="aider",
     )
 
+    assert config.agent_cli is AgentCLIType.AIDER
     assert isinstance(create_agent_cli(config), AiderCLI)
 
 

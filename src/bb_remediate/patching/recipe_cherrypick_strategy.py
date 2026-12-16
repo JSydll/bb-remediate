@@ -4,14 +4,13 @@ import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import find_advertised_ref
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.patching.layer_fork import LayerForkManager
-from bb_remediate.patching.patcher_config import PatcherConfig
+from bb_remediate.patching.patcher_config import PatcherConfig, PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyEvaluation,
@@ -60,9 +59,9 @@ class RecipeCherryPickStrategy:
         self.forks = LayerForkManager(git, resolver, config)
 
     @property
-    def name(self) -> Literal["recipe_version_update_cherrypick"]:
+    def name(self) -> PatcherStrategy:
         """Return the recipe cherry-pick strategy identifier."""
-        return "recipe_version_update_cherrypick"
+        return PatcherStrategy.RECIPE_CHERRY_PICK
 
     def evaluate(
         self,

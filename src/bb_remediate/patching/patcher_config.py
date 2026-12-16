@@ -15,11 +15,25 @@ class LayerSetupType(str, Enum):
     BITBAKE_SETUP = "bitbake-setup"
 
 
+class PatcherStrategy(str, Enum):
+    """Supported remediation patch strategies."""
+
+    RECIPE_CHERRY_PICK = "recipe_version_update_cherrypick"
+    LAYER_REVISION_UPDATE = "layer_revision_update"
+    PACKAGE_UPGRADE = "package_upgrade"
+    UPSTREAM_PATCH_BACKPORT = "upstream_patch_backport"
+    CUSTOM_PATCH = "custom_patch"
+
+    def __str__(self) -> str:
+        """Return the configuration value."""
+        return self.value
+
+
 @dataclass(frozen=True)
 class UpstreamLayerPatcherConfig:
     """Layer-specific strategy availability and destination write access."""
 
-    enabled: frozenset[str] | None = None
+    enabled: frozenset[PatcherStrategy] | None = None
     writable: bool = False
 
 
@@ -36,11 +50,31 @@ class LayerSetupConfig:
 class PatcherConfig:
     """Workflow-wide patcher availability and per-upstream-layer overrides."""
 
-    strategies: frozenset[str] | None = None
+    strategies: frozenset[PatcherStrategy] | None = None
     upstream_layers: dict[str, UpstreamLayerPatcherConfig] = field(default_factory=dict)
     layer_setup: LayerSetupConfig = field(default_factory=LayerSetupConfig)
 
-    def is_enabled(self, strategy: str, layer: str | None = None) -> bool:
+    def __post_init__(self) -> None:
+        """Normalize strategy names to enum values."""
+        if self.strategies is not None:
+            object.__setattr__(
+                self,
+                "strategies",
+                frozenset(PatcherStrategy(strategy) for strategy in self.strategies),
+            )
+        for settings in self.upstream_layers.values():
+            if settings.enabled is not None:
+                object.__setattr__(
+                    settings,
+                    "enabled",
+                    frozenset(
+                        PatcherStrategy(strategy) for strategy in settings.enabled
+                    ),
+                )
+
+    def is_enabled(
+        self, strategy: PatcherStrategy | str, layer: str | None = None
+    ) -> bool:
         """Return whether a strategy is enabled globally and for ``layer``.
 
         Args:
@@ -50,6 +84,7 @@ class PatcherConfig:
         Returns:
             Whether the strategy is enabled by global and layer settings.
         """
+        strategy = PatcherStrategy(strategy)
         globally_enabled = self.strategies is None or strategy in self.strategies
         layer_config = self.upstream_layers.get(layer) if layer is not None else None
         if layer_config is None or layer_config.enabled is None:
@@ -69,7 +104,7 @@ class PatcherConfig:
         return layer_config.writable if layer_config is not None else False
 
 
-def get_strategy_priority(*, has_fixed_version: bool) -> tuple[str, ...]:
+def get_strategy_priority(*, has_fixed_version: bool) -> tuple[PatcherStrategy, ...]:
     """Return remediation strategies in order of preference.
 
     Args:
@@ -78,14 +113,15 @@ def get_strategy_priority(*, has_fixed_version: bool) -> tuple[str, ...]:
     Returns:
         Strategy names ordered from highest to lowest priority.
     """
-    return (
-        (
-            "recipe_version_update_cherrypick",
-            "layer_revision_update",
-            "package_upgrade",
+    if has_fixed_version:
+        return (
+            PatcherStrategy.RECIPE_CHERRY_PICK,
+            PatcherStrategy.LAYER_REVISION_UPDATE,
+            PatcherStrategy.PACKAGE_UPGRADE,
         )
-        if has_fixed_version
-        else ("upstream_patch_backport", "custom_patch")
+    return (
+        PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
+        PatcherStrategy.CUSTOM_PATCH,
     )
 
 
@@ -94,8 +130,8 @@ def get_default_strategy(
     has_fixed_version: bool,
     layer: str,
     config: PatcherConfig,
-    known_strategies: tuple[str, ...],
-) -> str | None:
+    known_strategies: tuple[PatcherStrategy, ...],
+) -> PatcherStrategy | None:
     """Choose the first enabled strategy in remediation-priority order.
 
     Args:
@@ -110,7 +146,7 @@ def get_default_strategy(
     for strategy in get_strategy_priority(has_fixed_version=has_fixed_version):
         if strategy not in known_strategies or not config.is_enabled(strategy, layer):
             continue
-        if strategy == "recipe_version_update_cherrypick" and not config.is_writable(
+        if strategy == PatcherStrategy.RECIPE_CHERRY_PICK and not config.is_writable(
             layer
         ):
             continue
@@ -118,7 +154,11 @@ def get_default_strategy(
     return None
 
 
-def get_next_strategy(strategy: str, layer: str, config: PatcherConfig) -> str | None:
+def get_next_strategy(
+    strategy: PatcherStrategy | str,
+    layer: str,
+    config: PatcherConfig,
+) -> PatcherStrategy | None:
     """Return the next enabled strategy after the failed strategy.
 
     Args:
@@ -129,6 +169,7 @@ def get_next_strategy(strategy: str, layer: str, config: PatcherConfig) -> str |
     Returns:
         The next eligible strategy, or ``None`` if there is none.
     """
+    strategy = PatcherStrategy(strategy)
     priority = get_strategy_priority(has_fixed_version=True) + get_strategy_priority(
         has_fixed_version=False
     )
@@ -153,7 +194,9 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
     """
     configured_strategies = value.get("strategies")
     strategy_settings = (
-        frozenset(configured_strategies) if configured_strategies is not None else None
+        frozenset(PatcherStrategy(name) for name in configured_strategies)
+        if configured_strategies is not None
+        else None
     )
 
     setup = value.get("layer_setup", {})
@@ -179,7 +222,9 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
     for layer, settings in value.get("upstream_layers", {}).items():
         configured_enabled = settings.get("enabled")
         enabled = (
-            frozenset(configured_enabled) if configured_enabled is not None else None
+            frozenset(PatcherStrategy(name) for name in configured_enabled)
+            if configured_enabled is not None
+            else None
         )
         upstream_layers[layer] = UpstreamLayerPatcherConfig(
             enabled=enabled,

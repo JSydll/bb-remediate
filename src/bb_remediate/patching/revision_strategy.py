@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol, TypeAlias
 
 from bb_remediate.patching import RemediationRecordChange
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
@@ -35,7 +36,7 @@ class RevisionCandidate:
         evidence: Evidence supporting candidate selection.
     """
 
-    strategy: str
+    strategy: PatcherStrategy
     action: RevisionAction
     covered_requirements: frozenset[tuple[str, str]]
     impact_rank: int

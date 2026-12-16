@@ -12,7 +12,10 @@ from packaging.version import InvalidVersion, Version
 
 from bb_remediate.adapters.vulnscout.worker import VulnScoutAssessmentResult
 from bb_remediate.assessment.remediation_records import RemediationRecord
-from bb_remediate.patching.patcher_config import get_default_strategy
+from bb_remediate.patching.patcher_config import (
+    PatcherStrategy,
+    get_default_strategy,
+)
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
 
@@ -25,7 +28,7 @@ class _RecordUpdate:
     rationale: str
     impact: str | None
     status: str
-    strategy: str | None
+    strategy: PatcherStrategy | None
     fixed_version: str
 
 
