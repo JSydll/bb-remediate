@@ -11,7 +11,11 @@ from bb_remediate.patching import PatchResult, RemediationRecordChange
 from bb_remediate.patching.layer_revision_update_strategy import (
     LayerRevisionUpdateAction,
 )
-from bb_remediate.patching.patcher_config import PatcherConfig, get_next_strategy
+from bb_remediate.patching.patcher_config import (
+    PatcherConfig,
+    PatcherStrategy,
+    get_next_strategy,
+)
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     RevisionStrategy,
@@ -423,7 +427,7 @@ class RevisionPatcher:
             )
             return False
         if (
-            strategy_name == "recipe_version_update_cherrypick"
+            strategy_name == PatcherStrategy.RECIPE_CHERRY_PICK
             and not self.config.is_writable(layer)
         ):
             state.unavailable_reasons[strategy_name] = (
@@ -645,7 +649,7 @@ class RevisionPatcher:
         if not self.config.is_enabled(candidate.strategy, layer):
             return f"Ignoring candidate from disabled strategy {candidate.strategy}"
         if (
-            candidate.strategy == "recipe_version_update_cherrypick"
+            candidate.strategy == PatcherStrategy.RECIPE_CHERRY_PICK
             and not self.config.is_writable(layer)
         ):
             return f"Ignoring cherry-pick candidate for non-writable layer {layer}"

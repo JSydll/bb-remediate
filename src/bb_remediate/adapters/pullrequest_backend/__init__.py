@@ -1,7 +1,21 @@
-from pathlib import Path
-from typing import Protocol, runtime_checkable
+from __future__ import annotations
 
-from bb_remediate.workflow_config import WorkflowConfig
+from enum import Enum
+from pathlib import Path
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
+
+
+class PullRequestBackendType(str, Enum):
+    """Supported pull-request backend implementations."""
+
+    GITHUB = "github"
+
+    def __str__(self) -> str:
+        """Return the configuration value."""
+        return self.value
 
 
 @runtime_checkable
@@ -79,7 +93,7 @@ def create_pullrequest_backend(config: WorkflowConfig) -> PullRequestBackend:
     """
     from bb_remediate.adapters.pullrequest_backend.github import GitHubBackend
 
-    if config.pullrequest_backend == "github":
+    if config.pullrequest_backend == PullRequestBackendType.GITHUB:
         return GitHubBackend()
     raise ValueError(
         f"Unsupported pullrequest backend {config.pullrequest_backend!r}; choose 'github'"

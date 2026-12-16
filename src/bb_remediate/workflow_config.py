@@ -11,7 +11,13 @@ from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
 from bb_remediate import SCHEMAS_PATH
-from bb_remediate.patching.patcher_config import PatcherConfig, parse_patcher_config
+from bb_remediate.adapters.agents import AgentCLIType
+from bb_remediate.adapters.pullrequest_backend import PullRequestBackendType
+from bb_remediate.patching.patcher_config import (
+    PatcherConfig,
+    PatcherStrategy,
+    parse_patcher_config,
+)
 
 
 @dataclass(frozen=True)
@@ -89,14 +95,16 @@ class WorkflowConfig:
     templates_dir: Path | None = None
     max_workers: int = 1
     agent_config: AgentConfig = field(default_factory=AgentConfig)
-    agent_cli: str = "codex"
-    pullrequest_backend: str = "github"
+    agent_cli: AgentCLIType = AgentCLIType.CODEX
+    pullrequest_backend: PullRequestBackendType = PullRequestBackendType.GITHUB
     patcher_config: PatcherConfig = field(default_factory=PatcherConfig)
     patching: PatcherConfig = field(default_factory=PatcherConfig, init=False)
 
     def __post_init__(self) -> None:
         """Keep the YAML-named field aligned with the patcher config."""
         self.patching = self.patcher_config
+        self.agent_cli = AgentCLIType(self.agent_cli)
+        self.pullrequest_backend = PullRequestBackendType(self.pullrequest_backend)
 
 
 def _config_path(value: str, config_dir: Path) -> Path:
@@ -115,10 +123,9 @@ def _config_schema() -> Schema:
 
 
 @cache
-def patch_strategy_names() -> tuple[str, ...]:
-    """Return the strategy identifiers declared by the workflow schema."""
-    strategy_list = _config_schema().includes["patcher_strategies"]._schema
-    return tuple(strategy_list.validators[0].enums)
+def patch_strategy_names() -> tuple[PatcherStrategy, ...]:
+    """Return the supported remediation strategy identifiers."""
+    return tuple(PatcherStrategy)
 
 
 def load_workflow_config(path: Path) -> WorkflowConfig:
@@ -176,6 +183,8 @@ def load_workflow_config(path: Path) -> WorkflowConfig:
         ]
     if "agent_config" in config_values:
         config_values["agent_config"] = AgentConfig(**config_values["agent_config"])
+    if "agent_cli" in config_values:
+        config_values["agent_cli"] = AgentCLIType(config_values["agent_cli"])
     if "patching" in config_values:
         config_values["patcher_config"] = parse_patcher_config(
             config_values.pop("patching")

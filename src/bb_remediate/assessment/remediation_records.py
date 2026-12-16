@@ -23,6 +23,7 @@ from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
 from bb_remediate import SCHEMAS_PATH
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.workflow_config import WorkflowConfig
 
 REMEDIATION_RECORD_SUFFIXES = frozenset({".yaml", ".yml"})
@@ -69,13 +70,20 @@ class RemediationRecord:
     affected_sources: list[str]
     recommendation_rationale: str
     threat_model_context: str
-    strategy: str
+    strategy: PatcherStrategy | str
     severity: str
     source_path: Path | None = None
     assessment_status: str | None = None
     cherry_pick_commit: str | None = None
     cherry_pick_paths: list[str] | None = None
     cherry_pick_target_version: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize the remediation strategy to its enum value."""
+        try:
+            self.strategy = PatcherStrategy(self.strategy)
+        except ValueError:
+            pass
 
 
 @dataclass
@@ -179,6 +187,12 @@ def persist_records(
         seen_paths.add(relative_path)
         payload = asdict(record)
         payload.pop("source_path")
+        if isinstance(record, RemediationRecord):
+            payload["strategy"] = (
+                record.strategy.value
+                if isinstance(record.strategy, PatcherStrategy)
+                else record.strategy
+            )
         try:
             schema_path = (
                 LAYER_RECORD_SCHEMA_PATH

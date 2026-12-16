@@ -2,12 +2,27 @@
 
 from __future__ import annotations
 
+from enum import Enum
 from pathlib import Path
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from bb_remediate.adapters.agents.result import AgentCLIResult
-from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
+
+
+class AgentCLIType(str, Enum):
+    """Supported coding-agent command-line interfaces."""
+
+    CODEX = "codex"
+    AIDER = "aider"
+    UNSUPPORTED = "unsupported"
+
+    def __str__(self) -> str:
+        """Return the configuration value."""
+        return self.value
 
 
 def resolve_working_directory(
@@ -116,9 +131,9 @@ def create_agent_cli(config: WorkflowConfig) -> AgentCLI:
     from bb_remediate.adapters.agents.aider import AiderCLI
     from bb_remediate.adapters.agents.codex import CodexCLI
 
-    if config.agent_cli == "codex":
+    if config.agent_cli == AgentCLIType.CODEX:
         return CodexCLI(config.agent_config)
-    if config.agent_cli == "aider":
+    if config.agent_cli == AgentCLIType.AIDER:
         return AiderCLI(config.agent_config)
     raise ValueError(
         f"Unsupported agent CLI {config.agent_cli!r}; choose 'codex' or 'aider'"

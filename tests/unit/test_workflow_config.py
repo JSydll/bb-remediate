@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 
+from bb_remediate.adapters.agents import AgentCLIType
 from bb_remediate.workflow_config import (
     AgentConfig,
     WorkflowConfig,
@@ -61,7 +62,7 @@ def test_example_config_loads(repository_root: Path) -> None:
 
     assert config.image_name == "product-image"
     assert config.max_workers == 2
-    assert config.agent_cli == "codex"
+    assert config.agent_cli is AgentCLIType.CODEX
 
 
 def test_workspace_paths_remain_relative_for_multiple_workspaces(

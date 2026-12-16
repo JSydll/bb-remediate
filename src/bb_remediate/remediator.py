@@ -24,6 +24,7 @@ from bb_remediate.patching.patch_scheduler import (
     PatchSchedulerFactory,
     PatchTask,
 )
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks import (
     LayerRemediationTask,
     PackageRemediationTask,
@@ -40,7 +41,10 @@ _PACKAGE_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.package_assessment.pr_msg"
 _LAYER_ASSESSMENT_PR_BODY_TEMPLATE = "remediator.layer_assessment.pr_msg"
 _PACKAGE_PATCH_PR_BODY_TEMPLATE = "remediator.package_patch.pr_msg"
 _LAYER_PATCH_PR_BODY_TEMPLATE = "remediator.layer_patch.pr_msg"
-_PACKAGE_PATCH_STRATEGIES = {"upstream_patch_backport", "custom_patch"}
+_PACKAGE_PATCH_STRATEGIES = {
+    PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
+    PatcherStrategy.CUSTOM_PATCH,
+}
 
 
 class Remediator:

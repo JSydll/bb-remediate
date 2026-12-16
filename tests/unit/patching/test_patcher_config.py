@@ -7,6 +7,7 @@ import yaml
 from bb_remediate.patching.patcher_config import (
     LayerSetupType,
     PatcherConfig,
+    PatcherStrategy,
     UpstreamLayerPatcherConfig,
     get_default_strategy,
     parse_patcher_config,
@@ -38,7 +39,7 @@ patching:
 
     config = load_workflow_config(config_path).patcher_config
 
-    assert config.strategies == frozenset({"recipe_version_update_cherrypick"})
+    assert config.strategies == frozenset({PatcherStrategy.RECIPE_CHERRY_PICK})
     assert config.is_enabled("recipe_version_update_cherrypick")
     assert not config.is_enabled("package_upgrade")
     assert config.is_enabled("layer_revision_update", "meta-oe")
