@@ -11,8 +11,8 @@ from pathlib import Path
 
 from bb_remediate import TEMPLATES_PATH
 from bb_remediate.adapters.agents import AgentCLI
-from bb_remediate.adapters.bitbake import Bitbake
-from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.devtool import Devtool
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.tasks import PackageRemediationTask
@@ -37,7 +37,7 @@ class CodePatcher:
 
     def __init__(
         self,
-        devtool: BitbakeDevtool,
+        devtool: Devtool,
         agent: AgentCLI,
         config: WorkflowConfig,
         *,

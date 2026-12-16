@@ -5,7 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.patching.layer_revision_update_strategy import (

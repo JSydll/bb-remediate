@@ -20,7 +20,7 @@ from fakes import (
 
 from bb_remediate import cli
 from bb_remediate.adapters.agents import AgentCLI
-from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
+from bb_remediate.adapters.bitbake.devtool import Devtool
 
 TEST_DATA = Path(__file__).parent / "test_data"
 LAYER = "core"
@@ -101,12 +101,12 @@ def create_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workf
         assessor=FakeAssessmentAgent(),
         code_patcher=FakeCodePatcher(git),
         agent_cli=create_autospec(AgentCLI, instance=True),
-        devtool=create_autospec(BitbakeDevtool, instance=True),
+        devtool=create_autospec(Devtool, instance=True),
     )
     upstream_patcher = FakeUpstreamPatcher()
     monkeypatch.setattr(cli, "GitClient", lambda: env.git)
     monkeypatch.setattr(cli, "Bitbake", lambda: env.bitbake)
-    monkeypatch.setattr(cli, "BitbakeDevtool", lambda: env.devtool)
+    monkeypatch.setattr(cli, "Devtool", lambda: env.devtool)
     monkeypatch.setattr(cli, "create_agent_cli", lambda config: env.agent_cli)
     monkeypatch.setattr(cli, "create_pullrequest_backend", lambda c: env.pull_requests)
     monkeypatch.setattr(cli, "VulnScoutAgent", lambda config: env.assessor)

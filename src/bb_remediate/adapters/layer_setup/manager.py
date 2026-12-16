@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
-from bb_remediate.adapters.bitbake_layers import BitbakeLayers, LayerInfo
+from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import (
     LayerSetup,

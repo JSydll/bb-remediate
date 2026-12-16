@@ -9,9 +9,9 @@ from pathlib import Path
 
 from bb_remediate._version import __version__
 from bb_remediate.adapters.agents import create_agent_cli
-from bb_remediate.adapters.bitbake import Bitbake
-from bb_remediate.adapters.bitbake_devtool import BitbakeDevtool
-from bb_remediate.adapters.bitbake_layers import BitbakeLayers
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers
+from bb_remediate.adapters.bitbake.devtool import Devtool
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
-    devtool = BitbakeDevtool()
+    devtool = Devtool()
     git = GitClient()
     layer_manager = LayerSetupManager(
         git, BitbakeLayers(), config.patcher_config.layer_setup
