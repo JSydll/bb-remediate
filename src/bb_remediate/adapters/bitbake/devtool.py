@@ -9,7 +9,7 @@ from pathlib import Path
 from bb_remediate.workspace import Workspace
 
 
-class BitbakeDevtool:
+class Devtool:
     """Build recipes and manage their source changes with devtool.
 
     Each operation delegates to the workspace environment and leaves result

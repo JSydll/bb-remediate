@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import find_advertised_ref
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager

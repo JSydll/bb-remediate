@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.workspace import Workspace
 
 

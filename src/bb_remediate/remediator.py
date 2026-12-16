@@ -8,7 +8,7 @@ from bb_remediate import (
     PATCH_BRANCH_PREFIX,
     TEMPLATES_PATH,
 )
-from bb_remediate.adapters.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
