@@ -17,7 +17,7 @@ from bb_remediate.patching.patcher_config import (
     PatcherConfig,
     UpstreamLayerPatcherConfig,
 )
-from bb_remediate.patching.revision_strategy import RecipeCherryPickStrategy
+from bb_remediate.patching.recipe_cherrypick_strategy import RecipeCherryPickStrategy
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workspace import Workspace
 

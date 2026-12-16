@@ -21,14 +21,14 @@ from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
 )
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.patching.code_patcher import CodePatcher
+from bb_remediate.patching.layer_revision_update_strategy import (
+    LayerRevisionUpdateStrategy,
+)
+from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeStrategy
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchSchedulerFactory
+from bb_remediate.patching.recipe_cherrypick_strategy import RecipeCherryPickStrategy
 from bb_remediate.patching.revision_patcher import RevisionPatcher
-from bb_remediate.patching.revision_strategy import (
-    LayerRevisionUpdateStrategy,
-    PackageUpgradeStrategy,
-    RecipeCherryPickStrategy,
-)
 from bb_remediate.remediator import Remediator
 from bb_remediate.tasks import RemediationTaskFactory
 from bb_remediate.workflow_config import WorkflowConfig, load_workflow_config
