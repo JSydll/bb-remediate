@@ -8,9 +8,11 @@ from pathlib import Path
 from typing import Any
 
 from bb_remediate.patching import PatchResult, RemediationRecordChange
+from bb_remediate.patching.layer_revision_update_strategy import (
+    LayerRevisionUpdateAction,
+)
 from bb_remediate.patching.patcher_config import PatcherConfig, get_next_strategy
 from bb_remediate.patching.revision_strategy import (
-    LayerRevisionUpdateAction,
     RevisionCandidate,
     RevisionStrategy,
     StrategyEvaluation,

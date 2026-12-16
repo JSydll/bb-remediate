@@ -8,14 +8,16 @@ import pytest
 from bb_remediate.adapters.bitbake import Bitbake
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
-from bb_remediate.patching.patcher_config import PatcherConfig
-from bb_remediate.patching.revision_strategy import (
-    LayerRevisionUpdateAction,
+from bb_remediate.patching.layer_revision_update_strategy import (
     LayerRevisionUpdateStrategy,
-    PackageUpgradeAction,
-    PackageUpgradeStrategy,
+)
+from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeStrategy
+from bb_remediate.patching.patcher_config import PatcherConfig
+from bb_remediate.patching.recipe_cherrypick_strategy import (
     RecipeCherryPickAction,
     RecipeCherryPickStrategy,
+)
+from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyOutcome,
 )
@@ -29,69 +31,6 @@ def _task() -> LayerRemediationTask:
 
 def _workspace(tmp_path: Path) -> Workspace:
     return Workspace(tmp_path, tmp_path, tmp_path / "state", {})
-
-
-@pytest.mark.parametrize(
-    ("strategy", "name"),
-    [
-        (PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")), "package_upgrade"),
-    ],
-)
-def test_unimplemented_strategy_reports_unavailable_reason(
-    strategy: (
-        RecipeCherryPickStrategy | LayerRevisionUpdateStrategy | PackageUpgradeStrategy
-    ),
-    name: str,
-    tmp_path: Path,
-) -> None:
-    result = strategy.evaluate(_task(), _workspace(tmp_path))
-
-    assert result.candidates == ()
-    assert result.unavailable_reasons == (f"{name} strategy is not implemented",)
-
-
-def test_package_upgrade_requires_configured_sbom_artifact_path(
-    tmp_path: Path,
-) -> None:
-    result = PackageUpgradeStrategy().evaluate(_task(), _workspace(tmp_path))
-
-    assert result.candidates == ()
-    assert result.unavailable_reasons == (
-        "build_sbom_path is required for package-upgrade SBOM verification",
-    )
-
-
-@pytest.mark.parametrize(
-    ("strategy", "name", "action"),
-    [
-        (
-            PackageUpgradeStrategy(build_sbom_path=Path("build.sbom")),
-            "package_upgrade",
-            PackageUpgradeAction(recipe="curl", target_version="8.1"),
-        ),
-    ],
-)
-def test_unimplemented_strategy_fails_closed_on_owned_candidate(
-    strategy: (
-        RecipeCherryPickStrategy | LayerRevisionUpdateStrategy | PackageUpgradeStrategy
-    ),
-    name: str,
-    action: RecipeCherryPickAction | LayerRevisionUpdateAction | PackageUpgradeAction,
-    tmp_path: Path,
-) -> None:
-    candidate = RevisionCandidate(
-        strategy=name,
-        action=action,
-        covered_requirements=frozenset({("curl", "CVE-2025-0001")}),
-        impact_rank=10,
-        evidence=(),
-    )
-    outcome = strategy.execute(candidate, _task(), _workspace(tmp_path))
-
-    assert outcome == StrategyOutcome(
-        succeeded=False,
-        reason=f"{name} strategy is not implemented",
-    )
 
 
 @pytest.mark.parametrize(

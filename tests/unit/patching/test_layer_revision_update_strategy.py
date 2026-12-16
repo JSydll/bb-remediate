@@ -14,8 +14,10 @@ from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
+from bb_remediate.patching.layer_revision_update_strategy import (
+    LayerRevisionUpdateStrategy,
+)
 from bb_remediate.patching.patcher_config import LayerSetupConfig
-from bb_remediate.patching.revision_strategy import LayerRevisionUpdateStrategy
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workspace import Workspace
 

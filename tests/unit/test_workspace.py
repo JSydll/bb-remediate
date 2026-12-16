@@ -14,11 +14,11 @@ from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching import RemediationRecordChange
+from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeAction
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchScheduler
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.patching.revision_strategy import (
-    PackageUpgradeAction,
     RevisionCandidate,
     StrategyEvaluation,
     StrategyOutcome,
