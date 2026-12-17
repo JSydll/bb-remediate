@@ -62,12 +62,13 @@ def test_patch_publishes_branch_and_pull_request(
     branch = task.feature_branch
     assert branch is not None
 
+    head = workflow.git.remote_head(branch)
     events = workflow.git.events
     order = [
         events.index(("synchronize_branch", DEFAULT_STAGING_BRANCH, "origin/main")),
         events.index(("create_branch", branch, "origin/main")),
         events.index(("push_branch", branch)),
-        events.index(("merge_branch", branch)),
+        events.index(("merge_branch", head)),
     ]
     assert order == sorted(order)
     assert workflow.git.pushed(workflow.workspace) == {branch}
@@ -85,7 +86,7 @@ def test_patch_publishes_branch_and_pull_request(
             "task": RECIPE,
             "branch": branch,
             "status": "open",
-            "feature_head": branch,
+            "feature_head": head,
             "pull_request": "PR-1",
         }
     ]
@@ -117,8 +118,9 @@ def test_patch_stops_when_staging_build_fails(
     branch = task.feature_branch
     assert workflow.pull_requests.created == []
     assert len(workflow.bitbake.builds) == 1
+    head = workflow.git.remote_head(branch)
     assert workflow.git.pushed(workflow.workspace) == {branch}
-    assert ("merge_branch", branch) in workflow.git.events
+    assert ("merge_branch", head) in workflow.git.events
     patch_order = json.loads(
         (workflow.state_dir / patch_order_filename).read_text(encoding="utf-8")
     )
@@ -128,6 +130,6 @@ def test_patch_stops_when_staging_build_fails(
             "task": RECIPE,
             "branch": branch,
             "status": "pending",
-            "feature_head": branch,
+            "feature_head": head,
         }
     ]
