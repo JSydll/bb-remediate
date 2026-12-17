@@ -59,9 +59,7 @@ def test_assess_skips_findings_already_recorded_on_main(
 ) -> None:
     """Only findings without a merged or proposed record are assessed."""
     _two_recipes(workflow)
-    workflow.seed_record(
-        recipe="alpha", vulnerability="CVE-2025-1001", version="1.0"
-    )
+    workflow.seed_record(recipe="alpha", vulnerability="CVE-2025-1001", version="1.0")
 
     assert workflow.run("assess") == 0
 
