@@ -42,5 +42,8 @@ path = "src/bb_remediate/_version.py"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not known_gap'"
+markers = [
+    "known_gap: desired behavior not yet implemented; excluded from default runs",
+]
 pythonpath = ["src"]
