@@ -713,3 +713,56 @@ def test_ambiguous_downstream_review_history_is_not_resumed(
     assert "Ambiguous downstream pull-request history" in caplog.text
     assert backend.get_pull_request(case.workflow.workspace, "PR-2") == product_before
     assert backend.get_pull_request(case.layer, "PR-1") == layer_review
+
+
+def test_changed_downstream_branch_does_not_update_product(
+    revision_case: RevisionCase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Reject a downstream proposal changed after the product draft opened."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    layer_review = backend.get_pull_request(case.layer, "PR-1")
+    product_before = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    _git(case.source, "checkout", "-q", layer_review.source_branch)
+    (case.source / "demo.bb").write_text("unreviewed change\n", encoding="utf-8")
+    _git(case.source, "commit", "-qam", "Concurrent layer edit")
+    changed_head = _git(case.source, "rev-parse", "HEAD")
+
+    assert case.workflow.run("patch") == 1
+
+    assert _git(case.source, "rev-parse", layer_review.source_branch) == changed_head
+    assert backend.get_pull_request(case.workflow.workspace, "PR-2") == product_before
+    assert product_before.draft
+    assert "Downstream proposal differs from approved commit" in caplog.text
+
+
+def test_changed_layer_setup_is_not_published_or_overwritten(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Concurrent setup changes stop publication without losing local edits."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    gitmodules = case.workflow.workspace / ".gitmodules"
+    original = gitmodules.read_text(encoding="utf-8")
+    changed = original.replace(
+        str(case.source), str(case.source.parent / "other-layer")
+    )
+    assert changed != original
+
+    def build_recipe(workspace: Workspace, recipe: str) -> bool:
+        gitmodules.write_text(changed, encoding="utf-8")
+        return True
+
+    case.bitbake.build.side_effect = build_recipe
+
+    assert case.workflow.run("patch") == 1
+
+    assert gitmodules.read_text(encoding="utf-8") == changed
+    assert _git(case.source, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert backend.reviews == {}
+    case.bitbake.verify_recipe_versions.assert_called_once()
+    case.bitbake.build.assert_called_once()
