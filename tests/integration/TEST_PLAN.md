@@ -123,4 +123,4 @@ draft and ready transitions.
 | G3 | Reassessment changes fixed-version evidence | Preserve the updated evidence in the existing record and require renewed human review. | done |
 | G4 | Published or stale patch during reassessment | Do not discard published work or overwrite changed records; require manual resolution. | done |
 | G5 | Exhausted or disabled strategies | Report that manual resolution is needed rather than silently applying a disabled or unapproved strategy. | open |
-| G6 | Package upgrade is unavailable | Surface its current unimplemented status; do not report an upgrade or verified SBOM. | open |
+| G6 | Package upgrade is unavailable | Surface its current unimplemented status; do not report an upgrade or verified SBOM. | done |
