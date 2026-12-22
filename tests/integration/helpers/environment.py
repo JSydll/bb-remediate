@@ -11,20 +11,18 @@ from unittest.mock import Mock, create_autospec
 
 import pytest
 import yaml
-from fake_git import FakeGit
-from fakes import (
-    FakeAssessmentAgent,
-    FakeBitbake,
-    FakeCodePatcher,
-    FakePullRequestBackend,
-    FakeUpstreamPatcher,
-)
 
 from bb_remediate import cli
 from bb_remediate.adapters.agents import AgentCLI
 from bb_remediate.adapters.bitbake.devtool import Devtool
+from helpers.fake_assessment_agent import FakeAssessmentAgent
+from helpers.fake_bitbake import FakeBitbake
+from helpers.fake_code_patcher import FakeCodePatcher
+from helpers.fake_git import FakeGit
+from helpers.fake_pull_request_backend import FakePullRequestBackend
+from helpers.fake_upstream_patcher import FakeUpstreamPatcher
 
-TEST_DATA = Path(__file__).parent / "test_data"
+TEST_DATA = Path(__file__).parent.parent / "test_data"
 LAYER = "core"
 RECIPE = "demo"
 VERSION = "1.2"

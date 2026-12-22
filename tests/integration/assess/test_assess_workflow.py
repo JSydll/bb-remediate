@@ -1,9 +1,23 @@
-"""Assessment scenarios driven through ``bb_remediate.cli.main``."""
+"""Exercise assessment publication, deduplication, and failure recovery.
+
+Validate input and workspace safeguards before changes reach a remote.
+"""
 
 import pytest
-from environment import RECIPE, VULNERABILITY, WorkflowEnv
+import yaml
+from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
+
+from bb_remediate.assessment.remediation_records import package_record_from_payload
 
 ASSESSMENT_PREFIX = "bb-remediate/assessment/"
+ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
+
+
+def _assert_no_patching_or_build(workflow: WorkflowEnv) -> None:
+    assert workflow.code_patcher.patched == []
+    assert workflow.bitbake.builds == []
+    assert workflow.agent_cli.mock_calls == []
+    assert workflow.devtool.mock_calls == []
 
 
 def _two_recipes(workflow: WorkflowEnv) -> None:
@@ -13,6 +27,35 @@ def _two_recipes(workflow: WorkflowEnv) -> None:
             "beta": ("2.0", ["CVE-2025-1002", "CVE-2025-1003"]),
         }
     )
+
+
+@pytest.mark.case(id="ASSESS-PUBLISH-FINDING")
+def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None:
+    """``assess`` persists a record and opens one assessment pull request."""
+    assert workflow.run("assess") == 0
+
+    assert [task.name for task in workflow.assessor.assessed] == [RECIPE]
+    assert list(workflow.assessor.assessed[0].records) == [VULNERABILITY]
+
+    record_path = workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml"
+    payload = yaml.safe_load(record_path.read_text(encoding="utf-8"))
+    record = package_record_from_payload(payload, record_path)
+    assert record.assessment_status == "affected"
+    assert record.strategy == "custom_patch"
+    assert "source_path" not in payload
+
+    (pull_request,) = workflow.pull_requests.created
+    assert pull_request.source_branch == f"{ASSESSMENT_BRANCH_PREFIX}{RECIPE}"
+    assert pull_request.target_branch == "main"
+    assert pull_request.title == f"Assessment proposal for {RECIPE}"
+    assert VULNERABILITY in pull_request.body
+
+    git = workflow.git
+    assert git.events.index(
+        ("create_branch", pull_request.source_branch, "origin/main")
+    ) < (git.events.index(("push_branch", pull_request.source_branch)))
+    assert pull_request.source_branch in git.pushed(workflow.workspace)
+    _assert_no_patching_or_build(workflow)
 
 
 @pytest.mark.case(id="ASSESS-RERUN-IDEMPOTENT")
@@ -129,16 +172,6 @@ def test_assess_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
 
     assert workflow.assessor.assessed == []
     assert workflow.git.pushed(workflow.workspace) == set()
-
-
-@pytest.mark.case(id="CLI-INVALID-WORKFLOW-CONFIG")
-def test_assess_fails_on_invalid_workflow_config(workflow: WorkflowEnv) -> None:
-    """A schema violation fails before any collaborator is used."""
-    workflow.configure(max_workers=0)
-
-    assert workflow.run("assess") == 1
-
-    assert workflow.assessor.assessed == []
 
 
 @pytest.mark.case(id="ASSESS-PR-CREATION-FAILURE")

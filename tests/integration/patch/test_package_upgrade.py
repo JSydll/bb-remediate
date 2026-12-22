@@ -1,11 +1,11 @@
-"""Unavailable product-owned package upgrades through the patch workflow."""
+"""Propose review for unavailable package upgrades without claiming a verified fix."""
 
 from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from environment import RECIPE, WorkflowEnv
+from helpers.environment import RECIPE, WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager

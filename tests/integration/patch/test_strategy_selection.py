@@ -1,11 +1,11 @@
-"""VulnScout evidence and strategy selection through the assessment workflow."""
+"""Select enabled no-fix strategies when VulnScout fixed-version evidence is unusable."""
 
 from typing import Any
 from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from environment import RECIPE, VULNERABILITY, WorkflowEnv
+from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.vulnscout import worker_pool

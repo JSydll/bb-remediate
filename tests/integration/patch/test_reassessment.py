@@ -1,14 +1,17 @@
-"""Reassessment proposals produced by revision patching."""
+"""Propose strategy and fixed-version changes for renewed review.
+
+Allow unrelated work to proceed while protecting published work and changed records.
+"""
 
 from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from environment import RECIPE, VULNERABILITY, WorkflowEnv
+from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
-from bb_remediate.patching import PatchResult, RemediationRecordChange
+from bb_remediate.patching import PatchResult, RemediationRecordChange, UpstreamPatcher
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
@@ -39,6 +42,80 @@ def _fixed_version_change(task: LayerRemediationTask) -> PatchResult:
             ),
         ),
     )
+
+
+@pytest.mark.case(id="STRATEGY-REVIEW-ALTERNATIVE")
+def test_failed_upstream_patch_requires_review_of_updated_strategy(
+    workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Propose the next strategy without applying it before review."""
+    record_path = workflow.seed_record(strategy="upstream_patch_backport")
+    upstream = create_autospec(UpstreamPatcher, instance=True)
+    upstream.patch.return_value = False
+    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config: upstream)
+
+    assert workflow.run("patch") == 1
+
+    branch = f"bb-remediate/assessment/strategy/{RECIPE}"
+    assert workflow.pull_requests.branches() == [branch]
+    original = yaml.safe_load(workflow.git.remote_tree("main")[record_path])
+    proposed_tree = workflow.git.remote_tree(branch)
+    proposed = yaml.safe_load(proposed_tree[record_path])
+    assert original["strategy"] == "upstream_patch_backport"
+    assert proposed["strategy"] == "custom_patch"
+    assert proposed["vulnerability_id"] == original["vulnerability_id"]
+    assert proposed["summary"] == original["summary"]
+    assert set(proposed_tree) == {record_path}
+    assert workflow.code_patcher.patched == []
+    assert f"bb-remediate/patch/{RECIPE}" not in workflow.git.pushed(workflow.workspace)
+
+    assert workflow.run("patch") == 0
+    assert workflow.code_patcher.patched == []
+    assert upstream.patch.call_count == 1
+
+    workflow.merge_pull_request("PR-1")
+    assert workflow.run("patch") == 0
+    assert [task.name for task, _ in workflow.code_patcher.patched] == [RECIPE]
+    assert workflow.pull_requests.branches() == [f"bb-remediate/patch/{RECIPE}"]
+
+
+@pytest.mark.case(id="STRATEGY-REVIEW-ALTERNATIVE")
+def test_unrelated_package_proceeds_while_strategy_review_is_pending(
+    workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pending reassessment blocks its own package, not unrelated packages."""
+    workflow.write_sbom(
+        {
+            "alpha": ("1.0", ["CVE-2025-1001"]),
+            "beta": ("1.0", ["CVE-2025-1002"]),
+        }
+    )
+    workflow.seed_record(
+        recipe="alpha",
+        vulnerability="CVE-2025-1001",
+        version="1.0",
+        severity="HIGH",
+        strategy="upstream_patch_backport",
+    )
+    workflow.seed_record(
+        recipe="beta",
+        vulnerability="CVE-2025-1002",
+        version="1.0",
+        severity="MEDIUM",
+    )
+    upstream = create_autospec(UpstreamPatcher, instance=True)
+    upstream.patch.return_value = False
+    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config: upstream)
+    assert workflow.run("patch") == 1
+
+    assert workflow.run("patch") == 0
+
+    assert upstream.patch.call_count == 1
+    assert [task.name for task, _ in workflow.code_patcher.patched] == ["beta"]
+    assert set(workflow.pull_requests.branches()) == {
+        "bb-remediate/assessment/strategy/alpha",
+        "bb-remediate/patch/beta",
+    }
 
 
 @pytest.mark.case(id="STRATEGY-REVIEW-FIXED-VERSION-CHANGE")

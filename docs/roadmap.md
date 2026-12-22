@@ -2,7 +2,7 @@
 
 Open work, in rough priority:
 
-- Retry pull-request creation for pushed assessment branches that never got a PR (strict xfail in `tests/integration/test_assess_workflow.py`)
+- Retry pull-request creation for pushed assessment branches that never got a PR (known gap in `tests/integration/assess/test_assess_workflow.py`)
 - Clean up the workspace after a failed code patch (it stays dirty and blocks later runs)
 - Integration testing with a real project
 - Revision patcher: strategy selection (e.g. skipping layer/recipe upgrades); check whether `PatcherBase` is still needed

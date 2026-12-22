@@ -1,7 +1,7 @@
-"""Patch ordering, the one-open-pull-request rule and resuming across runs."""
+"""Order patch PRs by priority and advance safely after review or reruns."""
 
 import pytest
-from environment import WorkflowEnv
+from helpers.environment import WorkflowEnv
 
 PATCH_PREFIX = "bb-remediate/patch/"
 ALPHA, BETA, GAMMA = "alpha", "beta", "gamma"

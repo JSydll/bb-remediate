@@ -1,7 +1,7 @@
-"""The combined ``run`` command and multi-workspace scheduling."""
+"""Run assessment and patching together while respecting record approval."""
 
 import pytest
-from environment import RECIPE, WorkflowEnv
+from helpers.environment import RECIPE, WorkflowEnv
 
 
 @pytest.mark.case(id="CLI-RUN-ASSESS-ONLY")
