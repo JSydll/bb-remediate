@@ -77,7 +77,7 @@ normally until the gap is fixed. Remove the marker when the behavior works.
 | D2 | Assessment PR merged | Patching resumes. | done |
 | D3 | `run` without approvals | Assess only; nothing unreviewed is patched. | done |
 | D4 | `run` with approved record | Patch PR opens. | done |
-| D5 | Code patcher fails and proposes a new strategy | Reassessment PR on the strategy branch updates the existing record. | open |
+| D5 | Code patcher fails and proposes a new strategy | Reassessment PR on the strategy branch updates the existing record. The current strategy order has no successor to `custom_patch`. | open |
 | D6 | Layer revision tasks | Layers are patched before packages, using a revision-patcher fake. | done |
 | D7 | Multiple workspace roots | Tasks are spread over workspaces; integration stays serial. | done |
 
@@ -122,5 +122,5 @@ draft and ready transitions.
 | G2 | Failed strategy proposes an alternative | Update the existing record in a new assessment PR; do not execute the alternative before approval, while unrelated work continues. | done |
 | G3 | Reassessment changes fixed-version evidence | Preserve the updated evidence in the existing record and require renewed human review. | done |
 | G4 | Published or stale patch during reassessment | Do not discard published work or overwrite changed records; require manual resolution. | done |
-| G5 | Exhausted or disabled strategies | Report that manual resolution is needed rather than silently applying a disabled or unapproved strategy. | open |
+| G5 | Exhausted or disabled strategies | Do not apply a disabled or unapproved strategy; an exhausted custom patch must also report that manual resolution is needed. | gap |
 | G6 | Package upgrade is unavailable | Surface its current unimplemented status; do not report an upgrade or verified SBOM. | done |
