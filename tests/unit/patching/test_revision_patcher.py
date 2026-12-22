@@ -19,6 +19,7 @@ from bb_remediate.patching.layer_revision_update_strategy import (
 from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeAction
 from bb_remediate.patching.patcher_config import (
     PatcherConfig,
+    PatcherStrategy,
     UpstreamLayerPatcherConfig,
 )
 from bb_remediate.patching.recipe_cherrypick_strategy import RecipeCherryPickAction
@@ -40,7 +41,7 @@ class FakeStrategy:
         *,
         result: bool = True,
     ) -> None:
-        self.name = name
+        self.name = PatcherStrategy(name)
         self.candidates = candidates
         self.result = result
         self.executed: list[RevisionCandidate] = []
@@ -124,7 +125,7 @@ def _cherry_pick(
     impact_rank: int = 1,
 ) -> RevisionCandidate:
     return RevisionCandidate(
-        strategy="recipe_version_update_cherrypick",
+        strategy=PatcherStrategy.RECIPE_CHERRY_PICK,
         action=RecipeCherryPickAction(
             recipe=recipe,
             upstream_commit=f"commit-{recipe}",
@@ -138,7 +139,7 @@ def _cherry_pick(
 
 def _layer_update(impact_rank: int = 5) -> RevisionCandidate:
     return RevisionCandidate(
-        strategy="layer_revision_update",
+        strategy=PatcherStrategy.LAYER_REVISION_UPDATE,
         action=LayerRevisionUpdateAction(
             base_revision="base",
             target_revision="fixed",
@@ -157,7 +158,7 @@ def _layer_update(impact_rank: int = 5) -> RevisionCandidate:
 
 def _upgrade(recipe: str, vulnerability_id: str) -> RevisionCandidate:
     return RevisionCandidate(
-        strategy="package_upgrade",
+        strategy=PatcherStrategy.PACKAGE_UPGRADE,
         action=PackageUpgradeAction(recipe=recipe, target_version="1.0"),
         covered_requirements=frozenset({(recipe, vulnerability_id)}),
         impact_rank=10,
@@ -263,7 +264,6 @@ def test_planning_uses_only_applicable_fixed_version_records(tmp_path: Path) -> 
             False,
         ),
         ((replace(_change("curl", "CVE-2025-0001", "9"), layer="other"),), False),
-        ((replace(_change("curl", "CVE-2025-0001", "9"), strategy="unknown"),), False),
         (("invalid",), False),
         (
             (
@@ -331,7 +331,7 @@ def test_record_change_proposals_merge_and_require_review(tmp_path: Path) -> Non
     strategy_change = replace(
         _change("curl", "CVE-2025-0001", "8.1"),
         first_fixed_version=None,
-        strategy="package_upgrade",
+        strategy=PatcherStrategy.PACKAGE_UPGRADE,
     )
     strategy = ReportingStrategy(
         (), (_change("curl", "CVE-2025-0001", "9"), strategy_change)
@@ -383,7 +383,7 @@ def test_fallback_is_not_evaluated_before_review(
     task = _task()
     approved = FakeStrategy("recipe_version_update_cherrypick", ())
     fallback = ReportingStrategy((), (_change("curl", "CVE-2025-0001", "9"),))
-    fallback.name = "package_upgrade"
+    fallback.name = PatcherStrategy.PACKAGE_UPGRADE
     result = _patcher(approved, fallback).patch(task, _workspace(tmp_path))
     assert not result
     assert fallback.evaluated == 0
@@ -400,7 +400,7 @@ def test_conflicting_strategies_do_not_apply_partial_revisions(tmp_path: Path) -
     task.package_tasks[1].records["CVE-2025-0002"].strategy = "package_upgrade"
     first = ReportingStrategy((), (_change("curl", "CVE-2025-0001", "9"),))
     second = ReportingStrategy((), (_change("curl", "CVE-2025-0001", "10"),))
-    second.name = "package_upgrade"
+    second.name = PatcherStrategy.PACKAGE_UPGRADE
     result = _patcher(first, second).patch(task, _workspace(tmp_path))
     assert not result
     assert task.package_tasks[0].records["CVE-2025-0001"].first_fixed_version == "8.1"
@@ -539,7 +539,7 @@ def test_plan_does_not_select_overlapping_candidate_coverage(tmp_path: Path) -> 
         ),
     )
     layer_candidate = RevisionCandidate(
-        strategy="layer_revision_update",
+        strategy=PatcherStrategy.LAYER_REVISION_UPDATE,
         action=LayerRevisionUpdateAction(
             base_revision="base",
             target_revision="fixed",
@@ -550,7 +550,7 @@ def test_plan_does_not_select_overlapping_candidate_coverage(tmp_path: Path) -> 
         evidence=("Layer assessment",),
     )
     overlapping_cherry_pick = RevisionCandidate(
-        strategy="recipe_version_update_cherrypick",
+        strategy=PatcherStrategy.RECIPE_CHERRY_PICK,
         action=RecipeCherryPickAction(
             recipe="libssh",
             upstream_commit="commit-libssh",
@@ -643,7 +643,7 @@ def test_candidate_persistence_omits_remote_url(tmp_path: Path) -> None:
 
 def test_invalid_candidate_coverage_is_not_used_for_plan(tmp_path: Path) -> None:
     invalid = RevisionCandidate(
-        strategy="package_upgrade",
+        strategy=PatcherStrategy.PACKAGE_UPGRADE,
         action=PackageUpgradeAction(recipe="not-a-requirement", target_version="2.0"),
         covered_requirements=frozenset({("other", "CVE-2025-0003")}),
         impact_rank=0,
@@ -671,10 +671,13 @@ def test_disabled_strategies_are_not_evaluated_or_executed(tmp_path: Path) -> No
     )
     workspace = _workspace(tmp_path)
 
-    assert not patcher.patch(_task(), workspace)
+    result = patcher.patch(_task(), workspace)
+    assert not result
 
     assert strategy.evaluated == 0
     assert strategy.executed == []
+    assert list(result.unavailable_reasons) == [PatcherStrategy.RECIPE_CHERRY_PICK]
+    assert next(iter(result.unavailable_reasons)) is PatcherStrategy.RECIPE_CHERRY_PICK
     saved = json.loads(
         (workspace.state_dir / "revision-plan.json").read_text(encoding="utf-8")
     )
@@ -696,7 +699,7 @@ def test_incomplete_approved_strategy_proposes_next_feasible_strategy_for_review
         affected_sources=[],
         recommendation_rationale="Approved recipe update.",
         threat_model_context="",
-        strategy="recipe_version_update_cherrypick",
+        strategy=PatcherStrategy.RECIPE_CHERRY_PICK,
         severity="HIGH",
     )
     package_task = PackageRemediationTask(
@@ -717,7 +720,7 @@ def test_incomplete_approved_strategy_proposes_next_feasible_strategy_for_review
     )
     patcher = RevisionPatcher(
         (unavailable, package_upgrade),
-        PatcherConfig(strategies=frozenset({"package_upgrade"})),
+        PatcherConfig(strategies=frozenset({PatcherStrategy.PACKAGE_UPGRADE})),
     )
 
     result = patcher.patch(task, _workspace(tmp_path))

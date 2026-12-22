@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workspace import Workspace
 
@@ -307,7 +308,11 @@ class FakeBitbake:
 class FakeAssessmentAgent:
     """Deterministic ``AssessmentAgent`` marking every finding as affected."""
 
-    def __init__(self, strategy: str = "custom_patch", severity: str = "HIGH") -> None:
+    def __init__(
+        self,
+        strategy: PatcherStrategy = PatcherStrategy.CUSTOM_PATCH,
+        severity: str = "HIGH",
+    ) -> None:
         """Create an agent proposing ``strategy`` with ``severity``."""
         self.strategy = strategy
         self.severity = severity

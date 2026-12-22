@@ -105,6 +105,78 @@ def test_create_opens_pull_request_with_explicit_fields(
     assert calls[1][1]["cwd"] == tmp_path
 
 
+def test_create_draft_and_read_merged_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[list[str]] = []
+
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(args)
+        if "list" in args:
+            return _result("[]")
+        if "create" in args:
+            return _result("https://example/pr/1\n")
+        return _result(
+            json.dumps(
+                {
+                    "state": "MERGED",
+                    "headRefName": "fix",
+                    "baseRefName": "stable",
+                    "isDraft": False,
+                    "mergeCommit": {"oid": "a" * 40},
+                    "headRefOid": "b" * 40,
+                }
+            )
+        )
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run", run
+    )
+    backend = GitHubBackend()
+    assert (
+        backend.create_pull_request(
+            tmp_path, "fix", "stable", "Fix", "Details", draft=True
+        )
+        == "https://example/pr/1"
+    )
+    assert "--draft" in calls[1]
+    review = backend.get_pull_request(tmp_path, "https://example/pr/1")
+    assert (review.state, review.source_branch, review.target_branch) == (
+        "MERGED",
+        "fix",
+        "stable",
+    )
+    assert review.merged_revision == "a" * 40
+
+
+def test_existing_non_draft_request_is_not_accepted_as_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(args: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        if "list" in args:
+            return _result(json.dumps([{"url": "https://example/pr/1"}]))
+        return _result(
+            json.dumps(
+                {
+                    "state": "OPEN",
+                    "headRefName": "fix",
+                    "baseRefName": "stable",
+                    "isDraft": False,
+                    "mergeCommit": None,
+                    "headRefOid": "b" * 40,
+                }
+            )
+        )
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.pullrequest_backend.github.subprocess.run", run
+    )
+    with pytest.raises(RuntimeError, match="not a draft"):
+        GitHubBackend().create_pull_request(
+            tmp_path, "fix", "stable", "Fix", "Details", draft=True
+        )
+
+
 def test_list_open_filters_source_branch_prefix(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

@@ -16,6 +16,7 @@ from bb_remediate.assessment.remediation_records import (
     persist_records,
 )
 from bb_remediate.patching import RemediationRecordChange
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -59,7 +60,7 @@ def make_record(
         affected_sources=[],
         recommendation_rationale="Assessment rationale",
         threat_model_context="Threat context",
-        strategy="unspecified",
+        strategy=None,
         severity="HIGH",
         assessment_status=assessment_status,
     )
@@ -279,6 +280,7 @@ def test_strategy_reassessment_updates_only_approved_record(tmp_path: Path) -> N
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     task = make_task("package-a")
+    task.records["CVE-2024-1000"].strategy = PatcherStrategy.UPSTREAM_PATCH_BACKPORT
     engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
     paths = engine.persist_package_records(task, workspace)
     assert paths

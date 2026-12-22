@@ -1,5 +1,6 @@
 from pathlib import Path
 from textwrap import indent
+from typing import Any
 
 import pytest
 import yaml
@@ -32,6 +33,7 @@ patching:
   upstream_layers:
     meta-oe:
       writable: true
+      target_branch: stable
       enabled: [layer_revision_update]
 """,
         encoding="utf-8",
@@ -40,12 +42,13 @@ patching:
     config = load_workflow_config(config_path).patcher_config
 
     assert config.strategies == frozenset({PatcherStrategy.RECIPE_CHERRY_PICK})
-    assert config.is_enabled("recipe_version_update_cherrypick")
-    assert not config.is_enabled("package_upgrade")
-    assert config.is_enabled("layer_revision_update", "meta-oe")
-    assert not config.is_enabled("recipe_version_update_cherrypick", "meta-oe")
-    assert config.is_enabled("recipe_version_update_cherrypick", "meta-networking")
+    assert config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK)
+    assert not config.is_enabled(PatcherStrategy.PACKAGE_UPGRADE)
+    assert config.is_enabled(PatcherStrategy.LAYER_REVISION_UPDATE, "meta-oe")
+    assert not config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK, "meta-oe")
+    assert config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK, "meta-networking")
     assert config.is_writable("meta-oe")
+    assert config.upstream_layers["meta-oe"].target_branch == "stable"
     assert not config.is_writable("meta-networking")
 
 
@@ -54,11 +57,17 @@ def test_patching_config_defaults_all_strategies_enabled() -> None:
 
     assert config.strategies is None
     assert config.layer_setup.type is LayerSetupType.AUTO
-    assert config.is_enabled("recipe_version_update_cherrypick")
-    assert config.is_enabled("layer_revision_update")
-    assert config.is_enabled("package_upgrade")
+    assert config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK)
+    assert config.is_enabled(PatcherStrategy.LAYER_REVISION_UPDATE)
+    assert config.is_enabled(PatcherStrategy.PACKAGE_UPGRADE)
     assert config.upstream_layers == {}
     assert not UpstreamLayerPatcherConfig().writable
+
+
+def test_layer_config_rejects_invalid_strategy_on_construction() -> None:
+    invalid: Any = frozenset({"typo"})
+    with pytest.raises(ValueError, match="typo"):
+        UpstreamLayerPatcherConfig(enabled=invalid)
 
 
 def test_patching_config_parses_explicit_layer_setup() -> None:
@@ -98,8 +107,8 @@ def test_patching_config_rejects_incomplete_layer_setup(setup: dict[str, str]) -
 def test_empty_strategy_list_disables_all_strategies() -> None:
     config = PatcherConfig(strategies=frozenset())
 
-    assert not config.is_enabled("recipe_version_update_cherrypick")
-    assert not config.is_enabled("layer_revision_update")
+    assert not config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK)
+    assert not config.is_enabled(PatcherStrategy.LAYER_REVISION_UPDATE)
 
 
 @pytest.mark.parametrize(
@@ -109,51 +118,57 @@ def test_empty_strategy_list_disables_all_strategies() -> None:
             True,
             PatcherConfig(
                 strategies=frozenset(
-                    {"recipe_version_update_cherrypick", "layer_revision_update"}
+                    {
+                        PatcherStrategy.RECIPE_CHERRY_PICK,
+                        PatcherStrategy.LAYER_REVISION_UPDATE,
+                    }
                 ),
                 upstream_layers={
                     "meta-oe": UpstreamLayerPatcherConfig(
-                        enabled=frozenset({"layer_revision_update"}),
+                        enabled=frozenset({PatcherStrategy.LAYER_REVISION_UPDATE}),
                     )
                 },
             ),
-            "layer_revision_update",
+            PatcherStrategy.LAYER_REVISION_UPDATE,
         ),
         (
             True,
             PatcherConfig(
                 strategies=frozenset(
-                    {"recipe_version_update_cherrypick", "package_upgrade"}
+                    {
+                        PatcherStrategy.RECIPE_CHERRY_PICK,
+                        PatcherStrategy.PACKAGE_UPGRADE,
+                    }
                 )
             ),
-            "package_upgrade",
+            PatcherStrategy.PACKAGE_UPGRADE,
         ),
         (
             False,
-            PatcherConfig(strategies=frozenset({"custom_patch"})),
-            "custom_patch",
+            PatcherConfig(strategies=frozenset({PatcherStrategy.CUSTOM_PATCH})),
+            PatcherStrategy.CUSTOM_PATCH,
         ),
     ],
 )
 def test_default_strategy_uses_priority_after_applying_layer_disables(
     has_fixed_version: bool,
     config: PatcherConfig,
-    expected: str,
+    expected: PatcherStrategy,
 ) -> None:
     strategy = get_default_strategy(
         has_fixed_version=has_fixed_version,
         layer="meta-oe",
         config=config,
         known_strategies=(
-            "recipe_version_update_cherrypick",
-            "layer_revision_update",
-            "package_upgrade",
-            "upstream_patch_backport",
-            "custom_patch",
+            PatcherStrategy.RECIPE_CHERRY_PICK,
+            PatcherStrategy.LAYER_REVISION_UPDATE,
+            PatcherStrategy.PACKAGE_UPGRADE,
+            PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
+            PatcherStrategy.CUSTOM_PATCH,
         ),
     )
 
-    assert strategy == expected
+    assert strategy is expected
 
 
 def test_default_strategy_skips_cherry_pick_without_writable_destination() -> None:
@@ -162,13 +177,13 @@ def test_default_strategy_skips_cherry_pick_without_writable_destination() -> No
         layer="meta-oe",
         config=PatcherConfig(),
         known_strategies=(
-            "recipe_version_update_cherrypick",
-            "layer_revision_update",
-            "package_upgrade",
+            PatcherStrategy.RECIPE_CHERRY_PICK,
+            PatcherStrategy.LAYER_REVISION_UPDATE,
+            PatcherStrategy.PACKAGE_UPGRADE,
         ),
     )
 
-    assert strategy == "layer_revision_update"
+    assert strategy is PatcherStrategy.LAYER_REVISION_UPDATE
 
 
 def test_default_strategy_prefers_cherry_pick_for_writable_destination() -> None:
@@ -181,11 +196,11 @@ def test_default_strategy_prefers_cherry_pick_for_writable_destination() -> None
             layer="meta-oe",
             config=config,
             known_strategies=(
-                "recipe_version_update_cherrypick",
-                "layer_revision_update",
+                PatcherStrategy.RECIPE_CHERRY_PICK,
+                PatcherStrategy.LAYER_REVISION_UPDATE,
             ),
         )
-        == "recipe_version_update_cherrypick"
+        is PatcherStrategy.RECIPE_CHERRY_PICK
     )
     assert (
         get_default_strategy(
@@ -193,11 +208,11 @@ def test_default_strategy_prefers_cherry_pick_for_writable_destination() -> None
             layer="meta-other",
             config=config,
             known_strategies=(
-                "recipe_version_update_cherrypick",
-                "layer_revision_update",
+                PatcherStrategy.RECIPE_CHERRY_PICK,
+                PatcherStrategy.LAYER_REVISION_UPDATE,
             ),
         )
-        == "layer_revision_update"
+        is PatcherStrategy.LAYER_REVISION_UPDATE
     )
 
 

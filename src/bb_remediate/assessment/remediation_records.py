@@ -49,7 +49,7 @@ class RemediationRecord:
         affected_sources: Affected source references.
         recommendation_rationale: Reason for the proposal.
         threat_model_context: Product threat-model context.
-        strategy: Proposed remediation strategy.
+        strategy: Proposed remediation strategy, or None before one is selected.
         severity: Assessed severity.
         assessment_status: Assessment outcome for the finding.
         source_path: Optional record source path.
@@ -70,7 +70,7 @@ class RemediationRecord:
     affected_sources: list[str]
     recommendation_rationale: str
     threat_model_context: str
-    strategy: PatcherStrategy | str
+    strategy: PatcherStrategy | None
     severity: str
     source_path: Path | None = None
     assessment_status: str | None = None
@@ -78,12 +78,11 @@ class RemediationRecord:
     cherry_pick_paths: list[str] | None = None
     cherry_pick_target_version: str | None = None
 
-    def __post_init__(self) -> None:
-        """Normalize the remediation strategy to its enum value."""
-        try:
-            self.strategy = PatcherStrategy(self.strategy)
-        except ValueError:
-            pass
+    def __setattr__(self, name: str, value: object) -> None:
+        """Keep assigned strategies normalized and reject unknown values."""
+        if name == "strategy" and value is not None:
+            value = PatcherStrategy(value)
+        super().__setattr__(name, value)
 
 
 @dataclass
@@ -188,11 +187,7 @@ def persist_records(
         payload = asdict(record)
         payload.pop("source_path")
         if isinstance(record, RemediationRecord):
-            payload["strategy"] = (
-                record.strategy.value
-                if isinstance(record.strategy, PatcherStrategy)
-                else record.strategy
-            )
+            payload["strategy"] = record.strategy.value if record.strategy else ""
         try:
             schema_path = (
                 LAYER_RECORD_SCHEMA_PATH
@@ -318,6 +313,9 @@ def package_record_from_payload(
         PACKAGE_RECORD_SCHEMA_PATH,
     )
     record_values = dict(data)
+    record_values["strategy"] = (
+        PatcherStrategy(data["strategy"]) if data["strategy"] else None
+    )
     record_values["source_path"] = source_path
     return RemediationRecord(**record_values)
 

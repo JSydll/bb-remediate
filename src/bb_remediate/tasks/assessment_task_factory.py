@@ -101,7 +101,7 @@ class AssessmentTaskFactory:
                 affected_sources=finding.affected_sources,
                 recommendation_rationale="",
                 threat_model_context="",
-                strategy="",
+                strategy=None,
                 severity="",
             )
 

@@ -35,6 +35,16 @@ class UpstreamLayerPatcherConfig:
 
     enabled: frozenset[PatcherStrategy] | None = None
     writable: bool = False
+    target_branch: str | None = None
+
+    def __post_init__(self) -> None:
+        """Normalize and validate per-layer strategy identifiers."""
+        if self.enabled is not None:
+            object.__setattr__(
+                self,
+                "enabled",
+                frozenset(PatcherStrategy(strategy) for strategy in self.enabled),
+            )
 
 
 @dataclass(frozen=True)
@@ -62,19 +72,8 @@ class PatcherConfig:
                 "strategies",
                 frozenset(PatcherStrategy(strategy) for strategy in self.strategies),
             )
-        for settings in self.upstream_layers.values():
-            if settings.enabled is not None:
-                object.__setattr__(
-                    settings,
-                    "enabled",
-                    frozenset(
-                        PatcherStrategy(strategy) for strategy in settings.enabled
-                    ),
-                )
 
-    def is_enabled(
-        self, strategy: PatcherStrategy | str, layer: str | None = None
-    ) -> bool:
+    def is_enabled(self, strategy: PatcherStrategy, layer: str | None = None) -> bool:
         """Return whether a strategy is enabled globally and for ``layer``.
 
         Args:
@@ -102,6 +101,27 @@ class PatcherConfig:
         """
         layer_config = self.upstream_layers.get(layer)
         return layer_config.writable if layer_config is not None else False
+
+    def get_unavailability_reason(
+        self, strategy: PatcherStrategy, layer: str
+    ) -> str | None:
+        """Explain why configuration prevents a strategy from running.
+
+        Args:
+            strategy: Strategy name to check.
+            layer: Upstream layer being remediated.
+
+        Returns:
+            A configuration reason, or ``None`` if the strategy is available.
+        """
+        strategy = PatcherStrategy(strategy)
+        if not self.is_enabled(strategy, layer):
+            return f"{strategy} disabled for layer {layer}"
+        if strategy == PatcherStrategy.RECIPE_CHERRY_PICK and not self.is_writable(
+            layer
+        ):
+            return f"layer {layer} is not configured as writable"
+        return None
 
 
 def get_strategy_priority(*, has_fixed_version: bool) -> tuple[PatcherStrategy, ...]:
@@ -144,10 +164,9 @@ def get_default_strategy(
         First eligible strategy name, or ``None`` if none is available.
     """
     for strategy in get_strategy_priority(has_fixed_version=has_fixed_version):
-        if strategy not in known_strategies or not config.is_enabled(strategy, layer):
-            continue
-        if strategy == PatcherStrategy.RECIPE_CHERRY_PICK and not config.is_writable(
-            layer
+        if (
+            strategy not in known_strategies
+            or config.get_unavailability_reason(strategy, layer) is not None
         ):
             continue
         return strategy
@@ -155,7 +174,7 @@ def get_default_strategy(
 
 
 def get_next_strategy(
-    strategy: PatcherStrategy | str,
+    strategy: PatcherStrategy,
     layer: str,
     config: PatcherConfig,
 ) -> PatcherStrategy | None:
@@ -229,6 +248,7 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
         upstream_layers[layer] = UpstreamLayerPatcherConfig(
             enabled=enabled,
             writable=settings.get("writable", False),
+            target_branch=settings.get("target_branch"),
         )
     return PatcherConfig(
         strategies=strategy_settings,

@@ -43,7 +43,7 @@ def make_record(vulnerability_id: str, *, fixed_version: str = "") -> Remediatio
         affected_sources=[],
         recommendation_rationale="Initial rationale",
         threat_model_context="Initial threat context",
-        strategy="unspecified",
+        strategy=None,
         severity="HIGH",
     )
 
@@ -137,7 +137,7 @@ def test_assess_records_status_and_enriches_each_finding(
     not_affected = task.records["CVE-2024-2000"]
     assert not_affected.assessment_status == "not_affected"
     assert not_affected.first_fixed_version == ""
-    assert not_affected.strategy == "unspecified"
+    assert not_affected.strategy is None
     assert worker.arguments == [
         "--ai-assess",
         "--cve",
@@ -242,7 +242,7 @@ def test_assess_retains_under_investigation_status_and_rationale(
     assert record.recommendation_rationale == (
         "Status notes: More product context is required."
     )
-    assert record.strategy == "unspecified"
+    assert record.strategy is None
 
 
 def test_assess_empty_task_does_not_run_a_worker(

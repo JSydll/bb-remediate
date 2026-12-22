@@ -8,12 +8,18 @@ import pytest
 import yaml
 
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.pullrequest_backend import PullRequest
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
 )
-from bb_remediate.patching import PatchResult, RemediationRecordChange
+from bb_remediate.patching import (
+    PatchPrecondition,
+    PatchResult,
+    RemediationRecordChange,
+)
+from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
     OnPatchCompleted,
     OnPatchRequested,
@@ -27,6 +33,7 @@ from bb_remediate.tasks import (
     PackageRemediationTask,
 )
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
 from bb_remediate.workspace_manager import WorkspaceManager
 
 
@@ -170,9 +177,10 @@ def make_remediator(
     assessment_engine.persist_layer_record.return_value = [
         Path("remediation-records/layer-meta-product.yaml")
     ]
-    patch_engine = Mock()
-    patch_engine.patch_package.return_value = True
-    patch_engine.patch_layer.return_value = True
+    patch_engine = Mock(spec=PatchEngine)
+    patch_engine.can_continue.return_value = False
+    patch_engine.patch_package.return_value = PatchResult(True)
+    patch_engine.patch_layer.return_value = PatchResult(True)
     bitbake = Mock()
     bitbake.build_image.return_value = True
     pr_backend = Mock()
@@ -457,10 +465,10 @@ def test_patch_prioritizes_tasks_and_integrates_each_before_next(
         events.append(f"branch:{task.name}") or f"bb-remediate/patch/{task.name}"
     )
 
-    def patch_package(task: PackageRemediationTask, _workspace: Path) -> bool:
+    def patch_package(task: PackageRemediationTask, _workspace: Path) -> PatchResult:
         assert task.feature_branch == f"bb-remediate/patch/{task.name}"
         events.append(f"patch:{task.name}")
-        return True
+        return PatchResult(True)
 
     patch_engine.patch_package.side_effect = patch_package
     workspace_manager.collect_on_staging.side_effect = (
@@ -543,15 +551,15 @@ def test_patch_applies_layer_revisions_before_package_changes(
         events.append("branch-package") or "bb-remediate/patch/package-a"
     )
 
-    def patch_layer(task: LayerRemediationTask, _workspace: Path) -> bool:
+    def patch_layer(task: LayerRemediationTask, _workspace: Path) -> PatchResult:
         assert task.feature_branch == "bb-remediate/patch/layer/meta-product"
         events.append("patch-layer")
-        return True
+        return PatchResult(True)
 
-    def patch_package(task: PackageRemediationTask, _workspace: Path) -> bool:
+    def patch_package(task: PackageRemediationTask, _workspace: Path) -> PatchResult:
         assert task.feature_branch == "bb-remediate/patch/package-a"
         events.append("patch-package")
-        return True
+        return PatchResult(True)
 
     patch_engine.patch_layer.side_effect = patch_layer
     patch_engine.patch_package.side_effect = patch_package
@@ -608,7 +616,7 @@ def test_staging_build_failure_keeps_integrated_branch_order(
         tmp_path, tasks=[task]
     )
     task_factory.create_patch_tasks.return_value = [task]
-    patch_engine.patch_package.return_value = True
+    patch_engine.patch_package.return_value = PatchResult(True)
     bitbake.build_image.return_value = False
 
     assert not remediator.patch()
@@ -689,6 +697,235 @@ def test_changed_remote_head_after_build_does_not_open_pull_request(
     manager.git.head_commit_at_ref.return_value = "other-head"
     assert not remediator.patch()
     backend.create_pull_request.assert_not_called()
+
+
+def test_layer_product_pr_is_draft_until_review_is_ready(tmp_path: Path) -> None:
+    remediator, _, _, patcher, _, backend, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.feature_head = "feature-head"
+    task.records_commit = "approved"
+    task.patch_precondition = PatchPrecondition("layer-pr", False)
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+
+    assert remediator._integrate_and_publish(task, workspace)
+    assert backend.create_pull_request.call_args.kwargs == {"draft": True}
+    assert "layer-pr" in backend.create_pull_request.call_args.args[4]
+    backend.mark_ready.assert_not_called()
+    patcher.on_published.assert_not_called()
+
+
+def test_layer_product_pr_becomes_ready_only_after_staging_passes(
+    tmp_path: Path,
+) -> None:
+    remediator, _, _, patcher, bitbake, backend, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.feature_head = "feature-head"
+    task.records_commit = "approved"
+    task.patch_precondition = PatchPrecondition("layer-pr", True)
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    remediator._has_open_patch_pr = True
+    remediator._open_patch_branches = {task.feature_branch}
+    remediator._open_patch_requests = {task.feature_branch: "product-pr"}
+    remediator._patch_order = [
+        {
+            "sequence": 1,
+            "task": task.name,
+            "branch": task.feature_branch,
+            "status": "open",
+            "pull_request": "product-pr",
+        }
+    ]
+    backend.get_pull_request.return_value = PullRequest(
+        "OPEN",
+        task.feature_branch,
+        remediator.config.main_branch,
+        True,
+        source_revision="feature-head",
+    )
+    bitbake.build_image.return_value = False
+    assert not remediator._integrate_and_publish(task, workspace)
+    backend.mark_ready.assert_not_called()
+    patcher.on_published.assert_not_called()
+    bitbake.build_image.return_value = True
+    assert remediator._integrate_and_publish(task, workspace)
+    backend.mark_ready.assert_called_once_with(tmp_path, "product-pr")
+    patcher.on_published.assert_called_once_with(task, workspace)
+
+
+def test_product_pr_opened_ready_when_layer_was_already_merged(
+    tmp_path: Path,
+) -> None:
+    remediator, _, _, patcher, _, backend, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.feature_head = "feature-head"
+    task.records_commit = "approved"
+    task.patch_precondition = PatchPrecondition("layer-pr", True)
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    backend.get_pull_request.return_value = PullRequest(
+        "OPEN",
+        task.feature_branch,
+        remediator.config.main_branch,
+        False,
+        source_revision=task.feature_head,
+    )
+
+    assert remediator._integrate_and_publish(task, workspace)
+    assert backend.create_pull_request.call_args.kwargs == {"draft": False}
+    patcher.on_published.assert_called_once_with(task, workspace)
+
+
+def test_downstream_branch_retained_while_product_pr_waits_its_turn(
+    tmp_path: Path,
+) -> None:
+    remediator, _, _, patcher, _, backend, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.feature_head = "feature-head"
+    task.patch_precondition = PatchPrecondition("layer-pr", True)
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    remediator._has_open_patch_pr = True
+    remediator._open_patch_branches = {"bb-remediate/patch/other"}
+
+    assert remediator._integrate_and_publish(task, workspace)
+    backend.create_pull_request.assert_not_called()
+    patcher.on_published.assert_not_called()
+
+
+def test_published_product_branch_is_checked_out_before_downstream_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remediator, manager, _, patcher, _, _, _ = make_remediator(tmp_path)
+    record = make_record("CVE-1", assessment_status="affected")
+    record.strategy = "recipe_version_update_cherrypick"
+    task = LayerRemediationTask(
+        name="meta-product",
+        package_tasks=[
+            PackageRemediationTask(
+                "package-a", "meta-product", "1.0", {"CVE-1": record}
+            )
+        ],
+    )
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    manager.get_patch_branch_name.return_value = "bb-remediate/patch/layer/meta-product"
+    manager.git.remote_branch_exists.return_value = True
+    patcher.can_continue.return_value = True
+    monkeypatch.setattr(remediator, "_patch_records_are_current", lambda *_: True)
+
+    assert remediator._prepare_patch_task(task, workspace)
+    patcher.has_pending_work.assert_not_called()
+    manager.create_layer_patch_branch.assert_called_once_with(task, workspace)
+
+
+def test_local_only_branch_recovery_requires_published_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    remediator, manager, _, patcher, _, _, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    patcher.can_continue.return_value = True
+    patcher.has_pending_work.return_value = True
+    manager.git.remote_branch_exists.return_value = False
+    manager.git.head_commit_at_ref.return_value = "main-head"
+    monkeypatch.setattr(remediator, "_patch_records_are_current", lambda *_: True)
+
+    assert remediator._prepare_patch_task(task, workspace)
+    patcher.has_pending_work.assert_called_once_with(task, workspace)
+    manager.create_layer_patch_branch.assert_called_once_with(
+        task, workspace, recovery_heads=("main-head",)
+    )
+
+
+def test_changed_product_pr_cannot_publish_downstream_update(tmp_path: Path) -> None:
+    remediator, manager, _, patcher, _, backend, _ = make_remediator(tmp_path)
+    record = make_record("CVE-1", assessment_status="affected")
+    record.strategy = "recipe_version_update_cherrypick"
+    record.first_fixed_version = "2.0"
+    task = LayerRemediationTask(
+        name="meta-product",
+        package_tasks=[
+            PackageRemediationTask(
+                "package-a", "meta-product", "1.0", {"CVE-1": record}
+            )
+        ],
+    )
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.is_resumable = True
+    patcher.can_continue.return_value = True
+    manager.git.head_commit.return_value = "changed-head"
+    remediator._open_patch_requests[task.feature_branch] = "product-pr"
+    backend.get_pull_request.return_value = PullRequest(
+        "OPEN",
+        task.feature_branch,
+        remediator.config.main_branch,
+        True,
+        source_revision="different-head",
+    )
+
+    assert not remediator._patch_one(task, workspace)
+    patcher.patch_layer.assert_not_called()
+    manager.publish_branch.assert_not_called()
+
+
+def test_pending_dependency_cannot_update_non_draft_product_pr(tmp_path: Path) -> None:
+    remediator, manager, _, patcher, _, backend, _ = make_remediator(tmp_path)
+    task = make_layer_task()
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.is_resumable = True
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    patcher.can_continue.return_value = True
+    patcher.patch_layer.return_value = PatchResult(
+        True, precondition=PatchPrecondition("layer-pr", False), continued=True
+    )
+    remediator._open_patch_requests[task.feature_branch] = "product-pr"
+    backend.get_pull_request.return_value = PullRequest(
+        "OPEN",
+        task.feature_branch,
+        remediator.config.main_branch,
+        False,
+        source_revision="feature-head",
+    )
+
+    assert not remediator._patch_one(task, workspace)
+    manager.publish_branch.assert_not_called()
+
+
+@pytest.mark.parametrize("published", [False, True])
+def test_downstream_resume_publishes_product_with_remote_guard(
+    tmp_path: Path, published: bool
+) -> None:
+    remediator, manager, _, patcher, _, _, _ = make_remediator(tmp_path)
+    record = make_record("CVE-1", assessment_status="affected")
+    record.strategy = "recipe_version_update_cherrypick"
+    record.first_fixed_version = "2.0"
+    task = LayerRemediationTask(
+        name="meta-product",
+        package_tasks=[
+            PackageRemediationTask(
+                "package-a", "meta-product", "1.0", {"CVE-1": record}
+            )
+        ],
+    )
+    task.feature_branch = "bb-remediate/patch/layer/meta-product"
+    task.is_resumable = published
+    workspace = Workspace(tmp_path, tmp_path, tmp_path.parent / "state", {})
+    patcher.can_continue.return_value = True
+    patcher.patch_layer.return_value = PatchResult(
+        True, precondition=PatchPrecondition("layer-pr", True), continued=True
+    )
+    manager.git.head_commit.side_effect = ["before", "after"]
+
+    assert remediator._patch_one(task, workspace)
+    manager.publish_branch.assert_called_once_with(
+        task,
+        workspace,
+        expected_remote_head="before" if published else None,
+        only_if_absent=not published,
+    )
 
 
 def test_stale_resumable_patch_is_not_rebased(tmp_path: Path) -> None:

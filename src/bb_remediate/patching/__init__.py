@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
@@ -29,18 +29,37 @@ class RemediationRecordChange:
     def __post_init__(self) -> None:
         """Normalize a proposed replacement strategy."""
         if self.strategy is not None:
-            try:
-                object.__setattr__(self, "strategy", PatcherStrategy(self.strategy))
-            except ValueError:
-                pass
+            object.__setattr__(self, "strategy", PatcherStrategy(self.strategy))
+
+
+@dataclass(frozen=True)
+class PatchPrecondition:
+    """Represents a dependency to another patch possibly still pending review, required to be merged before the current one.
+
+    Attributes:
+        pull_request: Identifier or URL for the required predecessor.
+        ready: Whether the dependency is merged and the patch is validated.
+    """
+
+    pull_request: str
+    ready: bool
 
 
 @dataclass(frozen=True)
 class PatchResult:
-    """Describe patch success or proposed record changes requiring review."""
+    """Describe patch success or proposed record changes requiring review.
+
+    Attributes:
+        succeeded: Whether the patch is ready for staging.
+        changes: Assessment changes requiring renewed review.
+        precondition: Precondition that gates product PR readiness, if any.
+        continued: Whether existing published work was resumed.
+    """
 
     succeeded: bool
     changes: tuple[RemediationRecordChange, ...] = ()
+    precondition: PatchPrecondition | None = field(default=None, kw_only=True)
+    continued: bool = field(default=False, kw_only=True)
 
     def __bool__(self) -> bool:
         return self.succeeded

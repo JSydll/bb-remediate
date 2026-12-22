@@ -17,6 +17,7 @@ from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeAction
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import PatchScheduler
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
@@ -93,6 +94,40 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
     assert not git.is_clean(repository)
     assert not git.checkout_branch(repository, "main")
     assert git.current_branch(repository) == "feature/test"
+
+
+def test_origin_url_and_matching_handle_missing_and_multiple_urls(
+    repository: Path, tmp_path: Path
+) -> None:
+    client = GitClient()
+    url = str(tmp_path / "source")
+    with pytest.raises(RuntimeError, match="Expected one origin URL"):
+        client.get_origin_url(repository)
+    assert not client.origin_matches(repository, url)
+
+    run_git(repository, "remote", "add", "origin", url)
+    assert client.get_origin_url(repository) == url
+    assert client.origin_matches(repository, url)
+
+    run_git(repository, "remote", "set-url", "--push", "origin", str(tmp_path / "push"))
+    assert client.origin_matches(repository, url, fetch_only=True)
+    assert not client.origin_matches(repository, url)
+    run_git(repository, "remote", "set-url", "--push", "origin", url)
+    run_git(
+        repository,
+        "remote",
+        "set-url",
+        "--push",
+        "--add",
+        "origin",
+        str(tmp_path / "push"),
+    )
+    assert not client.origin_matches(repository, url)
+
+    run_git(repository, "config", "--add", "remote.origin.url", str(tmp_path / "other"))
+    with pytest.raises(RuntimeError, match="Expected one origin URL"):
+        client.get_origin_url(repository)
+    assert not client.origin_matches(repository, url, fetch_only=True)
 
 
 def test_head_commit_at_ref_accepts_references_and_rejects_invalid_values(
@@ -227,7 +262,7 @@ def test_dirty_patch_publishes_only_reassessment(
         [],
         "reason",
         "context",
-        "package_upgrade",
+        PatcherStrategy.PACKAGE_UPGRADE,
         "HIGH",
         assessment_status="affected",
     )
@@ -251,7 +286,7 @@ def test_dirty_patch_publishes_only_reassessment(
     )
     layer.records_commit = run_git(repository, "rev-parse", "main")
     candidate = RevisionCandidate(
-        "package_upgrade",
+        PatcherStrategy.PACKAGE_UPGRADE,
         PackageUpgradeAction("curl", "1.5"),
         frozenset({("curl", "CVE-1")}),
         1,
@@ -259,7 +294,7 @@ def test_dirty_patch_publishes_only_reassessment(
     )
 
     class Strategy:
-        name = "package_upgrade"
+        name = PatcherStrategy.PACKAGE_UPGRADE
 
         def evaluate(self, task, workspace):
             return StrategyEvaluation((candidate,))

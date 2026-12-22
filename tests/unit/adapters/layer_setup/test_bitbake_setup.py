@@ -82,7 +82,9 @@ def test_bitbake_setup_resolves_embedded_source_overrides(
 ) -> None:
     product, layer, config, first, second = setup_files
     source = json.loads(config.read_text(encoding="utf-8"))
-    override = {"git-remote": {"uri": "https://example.com/fork.git", "rev": first}}
+    override = {
+        "git-remote": {"uri": "https://example.com/downstream.git", "rev": first}
+    }
     config.write_text(
         json.dumps(
             {

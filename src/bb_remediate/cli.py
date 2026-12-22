@@ -51,8 +51,9 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         VulnScoutAgent(config),
         config,
     )
+    pullrequest_backend = create_pullrequest_backend(config)
     recipe_version_update_cherrypick = RecipeCherryPickStrategy(
-        git, layer_manager, bitbake, config.patcher_config
+        git, layer_manager, bitbake, config.patcher_config, pullrequest_backend
     )
     layer_revision_update = LayerRevisionUpdateStrategy(git, layer_manager, bitbake)
     package_upgrade = PackageUpgradeStrategy(
@@ -76,7 +77,6 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     )
 
     patch_scheduler_factory = PatchSchedulerFactory()
-    pullrequest_backend = create_pullrequest_backend(config)
     task_factory = RemediationTaskFactory(
         config,
         workspace_manager,

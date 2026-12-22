@@ -6,6 +6,7 @@ from bb_remediate.patching.package_upgrade_strategy import (
     PackageUpgradeAction,
     PackageUpgradeStrategy,
 )
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
     StrategyOutcome,
@@ -49,7 +50,7 @@ def test_unimplemented_strategy_fails_closed_on_owned_candidate(
 ) -> None:
     strategy = PackageUpgradeStrategy(build_sbom_path=Path("build.sbom"))
     candidate = RevisionCandidate(
-        strategy="package_upgrade",
+        strategy=PatcherStrategy.PACKAGE_UPGRADE,
         action=PackageUpgradeAction(recipe="curl", target_version="8.1"),
         covered_requirements=frozenset({("curl", "CVE-2025-0001")}),
         impact_rank=10,

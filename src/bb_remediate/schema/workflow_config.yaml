@@ -31,6 +31,7 @@ patching:
 upstream_layer:
   enabled: include('patcher_strategies', required=False)
   writable: bool(required=False)
+  target_branch: str(required=False)
 layer_setup:
   type: enum('auto', 'submodules', 'kas', 'bitbake-setup', required=False)
   path: str(required=False)

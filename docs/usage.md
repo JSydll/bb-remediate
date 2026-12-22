@@ -79,7 +79,7 @@ A YAML file validated against `schema/workflow_config.yaml`. See
 | `pullrequest_backend` | PR adapter | `github` |
 | `templates_dir` | Override PR/commit/prompt templates | bundled |
 | `patching.strategies` | Enabled strategies | all |
-| `patching.upstream_layers.<layer>` | Per-layer `enabled` override and `writable` flag | – |
+| `patching.upstream_layers.<layer>` | Per-layer `enabled`, `writable`, and review `target_branch` settings | – |
 | `patching.layer_setup.type` | Layer setup selection: `auto`, `submodules`, `kas` or `bitbake-setup` | `auto` |
 | `patching.layer_setup.path` | Setup configuration file for `kas` or `bitbake-setup` | – |
 | `patching.layer_setup.work_dir` | Base directory for source repository paths | See [layer setup](#layer-setup) |
@@ -143,11 +143,26 @@ Initial selection is deterministic and honors the enabled list:
 - Known fix: `recipe_version_update_cherrypick` → `layer_revision_update` → `package_upgrade`
 - No known fix: `upstream_patch_backport` → `custom_patch`
 
-`recipe_version_update_cherrypick` requires `writable: true` for a layer whose
-existing setup points to a writable destination.
+`recipe_version_update_cherrypick` requires `writable: true` and an explicit
+`target_branch` for a layer whose existing setup points to a writable destination.
 Its approved package record must specify `cherry_pick_commit` (a full commit ID advertised as a branch or tag tip), `cherry_pick_target_version`, and the exact repository-relative `cherry_pick_paths` changed by that commit.
-Paths must be within the recipe's directory. The tool verifies the version and build before publishing the
-branch and updating the product pin.
+Paths must be within the recipe's directory. The tool verifies the version and
+build before publishing the layer branch and opening its PR. The ordered product
+PR is opened as a draft while the downstream PR is open. After the downstream
+PR merges, the tool repins to its
+reported merge commit, validates the recipe and image, and marks the product PR
+ready. A draft can be made ready manually; repository policies and reviewers
+must prevent premature merging.
+Downstream proposals are rediscovered from deterministic remote branches and PR
+history, without a local review store. All workspaces must use the same product
+origin URL. **Keep the downstream source branch after merging**, including by
+disabling automatic branch deletion: a fresh workspace may need its commit to
+update the product pin. After the updated product PR is published and validated,
+the tool deletes the downstream branch if it can verify safe recovery; otherwise
+it retains the branch and reports an error. If the branch was deleted earlier
+and its commit is unavailable, manual resolution may be required. Ambiguous or
+changed proposals also require manual resolution. Only one selected revision
+action per layer task is supported.
 Reviewers can always change the fixed version (including adding one found manually) and strategy before approving.
 If an approved strategy fails, the next enabled strategy is proposed in a new assessment PR; it is not run until approved.
 Once revision options are exhausted, the order continues with upstream backport and then custom patch.
