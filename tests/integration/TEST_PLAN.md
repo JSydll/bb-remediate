@@ -79,7 +79,7 @@ normally until the gap is fixed. Remove the marker when the behavior works.
 | D4 | `run` with approved record | Patch PR opens. | done |
 | D5 | Code patcher fails and proposes a new strategy | Reassessment PR on the strategy branch updates the existing record. | open |
 | D6 | Layer revision tasks | Layers are patched before packages (needs a revision-patcher fake). | open |
-| D7 | Multiple workspace roots | Tasks are spread over workspaces; integration stays serial. | open |
+| D7 | Multiple workspace roots | Tasks are spread over workspaces; integration stays serial. | done |
 
 ## E. Layer revision and setup
 
