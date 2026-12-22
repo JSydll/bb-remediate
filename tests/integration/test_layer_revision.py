@@ -265,3 +265,73 @@ def test_stale_layer_revision_is_not_published(
     assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
     case.bitbake.verify_recipe_versions.assert_not_called()
     case.bitbake.build.assert_not_called()
+
+
+@pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
+def test_kas_revision_updates_only_effective_included_pin(
+    revision_case: RevisionCase,
+) -> None:
+    """Resolve include order and leave other tracked declarations unchanged."""
+    case = revision_case
+    root = case.workflow.workspace
+    directory = root / "config"
+    directory.mkdir()
+    base_file = directory / "base.yml"
+    pin_file = directory / "pin.yml"
+    base_file.write_text(
+        "header:\n  version: 14\nrepos:\n  core:\n"
+        f"    url: '{case.source}'\n    commit: '{case.base}'\n",
+        encoding="utf-8",
+    )
+    pin_file.write_text(
+        "header:\n  version: 14\nrepos:\n  core:\n"
+        f"    commit: '{case.base}' # effective pin\n",
+        encoding="utf-8",
+    )
+    (root / "kas.yml").write_text(
+        "header:\n  version: 14\n"
+        "  includes:\n    - config/base.yml\n    - config/pin.yml\n"
+        "repos:\n  core:\n    layers:\n      .:\n",
+        encoding="utf-8",
+    )
+    _git(root, "add", "kas.yml", "config")
+    _git(root, "commit", "-qm", "Configure included layer pin")
+    _git(root, "push", "-q", "origin", "main")
+    old_base = base_file.read_text(encoding="utf-8")
+    old_config = (root / "kas.yml").read_text(encoding="utf-8")
+
+    assert case.workflow.run("patch") == 0
+
+    (review,) = case.workflow.pull_requests.created
+    branch = review.source_branch
+    assert _remote_git(case, "diff", "--name-only", "main", branch) == "config/pin.yml"
+    assert _remote_git(case, "show", f"{branch}:config/base.yml") == old_base.strip()
+    assert _remote_git(case, "show", f"{branch}:kas.yml") == old_config.strip()
+    pin = _remote_git(case, "show", f"{branch}:config/pin.yml")
+    assert f"'{case.target}' # effective pin" in pin
+
+
+@pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
+def test_kas_unsupported_include_blocks_layer_work(
+    revision_case: RevisionCase, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reject cross-repository includes before publishing or rewriting setup."""
+    case = revision_case
+    root = case.workflow.workspace
+    config = root / "kas.yml"
+    original = config.read_text(encoding="utf-8").replace(
+        "  version: 14\n",
+        "  version: 14\n  includes:\n    - repo: other\n      file: config.yml\n",
+    )
+    config.write_text(original, encoding="utf-8")
+    _git(root, "add", "kas.yml")
+    _git(root, "commit", "-qm", "Add unsupported include")
+    _git(root, "push", "-q", "origin", "main")
+
+    assert case.workflow.run("patch") == 1
+
+    assert case.workflow.pull_requests.created == []
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert _remote_git(case, "show", "main:kas.yml") == original.strip()
+    assert "include" in caplog.text.lower()
+    case.bitbake.verify_recipe_versions.assert_not_called()
