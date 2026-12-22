@@ -119,7 +119,7 @@ draft and ready transitions.
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
 | G1 | Missing or invalid fixed-version evidence | Assessment proceeds as no known fix and selects only an enabled, applicable strategy. | open |
-| G2 | Failed strategy proposes an alternative | Update the existing record in a new assessment PR; do not execute the alternative before approval, while unrelated work continues. | open |
+| G2 | Failed strategy proposes an alternative | Update the existing record in a new assessment PR; do not execute the alternative before approval, while unrelated work continues. | done |
 | G3 | Reassessment changes fixed-version evidence | Preserve the updated evidence in the existing record and require renewed human review. | open |
 | G4 | Published or stale patch during reassessment | Do not discard published work or overwrite changed records; require manual resolution. | open |
 | G5 | Exhausted or disabled strategies | Report that manual resolution is needed rather than silently applying a disabled or unapproved strategy. | open |
