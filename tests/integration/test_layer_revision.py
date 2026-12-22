@@ -10,6 +10,7 @@ from unittest.mock import Mock, create_autospec
 import pytest
 import yaml
 from environment import RECIPE, VULNERABILITY, WorkflowEnv
+from local_pull_requests import LocalPullRequests
 
 from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
@@ -508,3 +509,83 @@ def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
     assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
     case.bitbake.verify_recipe_versions.assert_not_called()
     case.bitbake.build.assert_not_called()
+
+
+def _enable_cherry_pick(
+    case: RevisionCase, monkeypatch: pytest.MonkeyPatch
+) -> LocalPullRequests:
+    root = case.workflow.workspace
+    _git(case.source, "branch", "stable", case.base)
+    _git(case.layer, "config", "user.email", "test@example.com")
+    _git(case.layer, "config", "user.name", "Integration Test")
+    record_path = case.workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml"
+    record = yaml.safe_load(record_path.read_text(encoding="utf-8"))
+    record.update(
+        strategy="recipe_version_update_cherrypick",
+        cherry_pick_commit=case.target,
+        cherry_pick_paths=["demo.bb"],
+        cherry_pick_target_version="2.0",
+    )
+    record_path.write_text(yaml.safe_dump(record), encoding="utf-8")
+    _git(root, "add", "remediation-records")
+    _git(root, "commit", "-qm", "Approve recipe cherry-pick")
+    _git(root, "push", "-q", "origin", "main")
+    case.workflow.configure(
+        patching={
+            "layer_setup": {"type": "submodules"},
+            "upstream_layers": {"core": {"writable": True, "target_branch": "stable"}},
+        }
+    )
+    case.bitbake.get_recipe_source_and_version.return_value = (
+        case.layer / "demo.bb",
+        "1.2",
+    )
+    backend = LocalPullRequests()
+    monkeypatch.setattr(cli, "create_pullrequest_backend", lambda config: backend)
+    return backend
+
+
+def test_downstream_cherry_pick_opens_layer_review_and_draft_product_review(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Validated layer changes are reviewed before their product pin."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+
+    assert case.workflow.run("patch") == 0
+
+    assert list(backend.reviews) == ["PR-1", "PR-2"]
+    layer_review = backend.get_pull_request(case.layer, "PR-1")
+    product_review = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    assert layer_review.state == "OPEN"
+    assert layer_review.target_branch == "stable"
+    assert not layer_review.draft
+    assert product_review.source_branch == "bb-remediate/patch/layer/core"
+    assert product_review.draft
+    assert (
+        _remote_git(case, "rev-parse", f"{product_review.source_branch}:layers/core")
+        == layer_review.source_revision
+    )
+    assert case.bitbake.verify_recipe_versions.call_args.kwargs == {
+        "expected_versions": {"demo": "2.0"}
+    }
+    case.bitbake.build.assert_called()
+    case.bitbake.build_image.assert_called()
+
+
+def test_pending_downstream_review_resumes_without_duplicate_publication(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rerunning while the layer review is open leaves the product draft."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    layer_before = backend.get_pull_request(case.layer, "PR-1")
+    product_before = backend.get_pull_request(case.workflow.workspace, "PR-2")
+
+    assert case.workflow.run("patch") == 0
+
+    assert list(backend.reviews) == ["PR-1", "PR-2"]
+    assert backend.get_pull_request(case.layer, "PR-1") == layer_before
+    assert backend.get_pull_request(case.workflow.workspace, "PR-2") == product_before
+    assert product_before.draft
