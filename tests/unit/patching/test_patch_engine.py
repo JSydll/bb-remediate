@@ -3,13 +3,13 @@ from unittest.mock import Mock
 
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching.patch_engine import PatchEngine
-from bb_remediate.patching.patcher_config import PatcherConfig
+from bb_remediate.patching.patcher_config import PatcherConfig, PatcherStrategy
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
 
-def make_record(identifier: str, strategy: str) -> RemediationRecord:
+def make_record(identifier: str, strategy: PatcherStrategy | None) -> RemediationRecord:
     return RemediationRecord(
         vulnerability_id=identifier,
         recipe="package-a",
@@ -58,8 +58,10 @@ def test_patch_engine_routes_strategies_with_assigned_workspace(
         layer="meta-product",
         current_version="1.0",
         records={
-            "CVE-upstream": make_record("CVE-upstream", "upstream_patch_backport"),
-            "CVE-code": make_record("CVE-code", "custom_patch"),
+            "CVE-upstream": make_record(
+                "CVE-upstream", PatcherStrategy.UPSTREAM_PATCH_BACKPORT
+            ),
+            "CVE-code": make_record("CVE-code", PatcherStrategy.CUSTOM_PATCH),
         },
         feature_branch="bb-remediate/patch/package-a",
     )
@@ -76,17 +78,19 @@ def test_patch_engine_routes_strategies_with_assigned_workspace(
     assert code.patch.call_args.args[1] is workspace
 
 
-def test_patch_engine_rejects_unhandled_strategy(tmp_path: Path) -> None:
+def test_patch_engine_rejects_unassigned_strategy(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
     engine = PatchEngine(Mock(), Mock(), Mock(), Mock())
     task = PackageRemediationTask(
         name="package-a",
         layer="meta-product",
         current_version="1.0",
-        records={"CVE-unknown": make_record("CVE-unknown", "unknown")},
+        records={"CVE-unassigned": make_record("CVE-unassigned", None)},
     )
 
     assert not engine.patch_package(task, workspace)
+    engine.upstream_patcher.patch.assert_not_called()
+    engine.code_patcher.patch.assert_not_called()
 
 
 def test_patch_engine_does_not_run_disabled_package_patcher(
@@ -111,7 +115,9 @@ def test_patch_engine_does_not_run_disabled_package_patcher(
         layer="meta-product",
         current_version="1.0",
         records={
-            "CVE-upstream": make_record("CVE-upstream", "upstream_patch_backport")
+            "CVE-upstream": make_record(
+                "CVE-upstream", PatcherStrategy.UPSTREAM_PATCH_BACKPORT
+            )
         },
     )
 
@@ -125,7 +131,7 @@ def test_disabled_strategy_is_proposed_for_review_without_execution(
     tmp_path: Path,
 ) -> None:
     workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
-    record = make_record("CVE-upstream", "upstream_patch_backport")
+    record = make_record("CVE-upstream", PatcherStrategy.UPSTREAM_PATCH_BACKPORT)
     task = PackageRemediationTask(
         name="package-a",
         layer="meta-product",
@@ -140,7 +146,9 @@ def test_disabled_strategy_is_proposed_for_review_without_execution(
         product_context=tmp_path / "context.json",
         product_name="test-product",
         product_variant="test-variant",
-        patcher_config=PatcherConfig(strategies=frozenset({"custom_patch"})),
+        patcher_config=PatcherConfig(
+            strategies=frozenset({PatcherStrategy.CUSTOM_PATCH})
+        ),
     )
     upstream = Mock()
     code = Mock()
@@ -148,15 +156,15 @@ def test_disabled_strategy_is_proposed_for_review_without_execution(
 
     result = engine.patch_package(task, workspace)
     assert not result
-    assert result.changes[0].strategy == "custom_patch"
-    assert record.strategy == "upstream_patch_backport"
+    assert result.changes[0].strategy is PatcherStrategy.CUSTOM_PATCH
+    assert record.strategy is PatcherStrategy.UPSTREAM_PATCH_BACKPORT
     upstream.patch.assert_not_called()
     code.patch.assert_not_called()
 
 
 def test_failed_upstream_patch_proposes_custom_strategy(tmp_path: Path) -> None:
     workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
-    record = make_record("CVE-1", "upstream_patch_backport")
+    record = make_record("CVE-1", PatcherStrategy.UPSTREAM_PATCH_BACKPORT)
     task = PackageRemediationTask("package-a", "meta-product", "1.0", {"CVE-1": record})
     config = WorkflowConfig(
         image_name="image",

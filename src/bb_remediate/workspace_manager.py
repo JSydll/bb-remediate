@@ -265,7 +265,9 @@ class WorkspaceManager:
             )
         )
 
-    def _prepare_remote_feature_branch(self, workspace: Path, branch: str) -> bool:
+    def _prepare_remote_feature_branch(
+        self, workspace: Path, branch: str, *, recovery_heads: tuple[str, ...] = ()
+    ) -> bool:
         remote_exists = self.git.remote_branch_exists(workspace, branch)
         local_exists = branch in self.git.list_branches(workspace, branch)
         if not self.git.fetch_ref(workspace, self.config.main_branch):
@@ -285,12 +287,16 @@ class WorkspaceManager:
                 succeeded = self.git.checkout_remote_branch(workspace, branch)
         else:
             if local_exists:
-                raise RuntimeError(
-                    f"Local-only branch {branch} requires manual resolution"
+                local_head = self.git.head_commit_at_ref(workspace, branch)
+                if local_head not in recovery_heads:
+                    raise RuntimeError(
+                        f"Local-only branch {branch} requires manual resolution"
+                    )
+                succeeded = self.git.checkout_branch(workspace, branch)
+            else:
+                succeeded = self.git.create_branch(
+                    workspace, branch, f"origin/{self.config.main_branch}"
                 )
-            succeeded = self.git.create_branch(
-                workspace, branch, f"origin/{self.config.main_branch}"
-            )
         if not succeeded:
             raise RuntimeError(f"Unable to prepare feature branch {branch}")
         self._synchronize_layers(workspace)
@@ -357,6 +363,8 @@ class WorkspaceManager:
         self,
         task: LayerRemediationTask,
         workspace: Path | Workspace | None = None,
+        *,
+        recovery_heads: tuple[str, ...] = (),
     ) -> str:
         """Create or resume a layer patch branch from main.
 
@@ -366,6 +374,7 @@ class WorkspaceManager:
             task: Layer remediation task associated with the branch.
             workspace: Optional workspace or path; defaults to the task's
                 assigned workspace.
+            recovery_heads: Verified local-only heads permitted for recovery.
 
         Returns:
             The prepared patch branch name.
@@ -379,7 +388,9 @@ class WorkspaceManager:
             task.name,
         )
         root = self.workspace_root(workspace or self.get_workspace(task))
-        task.is_resumable = self._prepare_remote_feature_branch(root, branch)
+        task.is_resumable = self._prepare_remote_feature_branch(
+            root, branch, recovery_heads=recovery_heads
+        )
         return branch
 
     def create_reassessment_branch(
@@ -609,6 +620,9 @@ class WorkspaceManager:
         task: PackageRemediationTask | LayerRemediationTask,
         workspace: Path | Workspace,
         branch: str | None = None,
+        *,
+        expected_remote_head: str | None = None,
+        only_if_absent: bool = False,
     ) -> bool:
         """Commit task changes and publish its feature branch to origin.
 
@@ -617,6 +631,8 @@ class WorkspaceManager:
             workspace: Source workspace containing the task changes.
             branch: Optional explicit branch name. Defaults to the task's
                 prepared feature branch.
+            expected_remote_head: Require this remote head when updating.
+            only_if_absent: Require that the remote branch does not exist.
 
         Returns:
             ``True`` if the changes were committed and pushed successfully.
@@ -634,7 +650,16 @@ class WorkspaceManager:
         if not self.git.commit_all(source, f"Remediate {task.name}"):
             self.logger.error("Unable to commit task changes for %s", task.name)
             return False
-        if not self.git.push_branch(source, branch):
+        if expected_remote_head is None and not only_if_absent:
+            pushed = self.git.push_branch(source, branch)
+        else:
+            pushed = self.git.push_branch(
+                source,
+                branch,
+                expected_remote_head=expected_remote_head,
+                only_if_absent=only_if_absent,
+            )
+        if not pushed:
             self.logger.error("Unable to push task branch %s", branch)
             return False
         return True

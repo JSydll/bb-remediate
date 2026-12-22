@@ -23,6 +23,7 @@ from bb_remediate.patching.patcher_config import get_strategy_priority
 
 if TYPE_CHECKING:
     from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
+    from bb_remediate.patching import PatchPrecondition
     from bb_remediate.workflow_config import WorkflowConfig
     from bb_remediate.workspace_manager import WorkspaceManager
 
@@ -84,6 +85,7 @@ class RemediationTask(ABC):
     feature_head: str = field(default="", kw_only=True)
     is_resumable: bool = field(default=False, kw_only=True)
     records_commit: str = field(default="", kw_only=True)
+    patch_precondition: PatchPrecondition | None = field(default=None, kw_only=True)
 
     @abstractmethod
     def accept(self, visitor: RemediationTaskVisitor) -> Any:

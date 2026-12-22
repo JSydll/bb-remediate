@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
@@ -18,6 +19,18 @@ class PullRequestBackendType(str, Enum):
         return self.value
 
 
+@dataclass(frozen=True)
+class PullRequest:
+    """Review state and immutable merge revision for a pull request."""
+
+    state: str
+    source_branch: str
+    target_branch: str
+    draft: bool
+    merged_revision: str | None = None
+    source_revision: str = ""
+
+
 @runtime_checkable
 class PullRequestBackend(Protocol):
     """Adapter for pull-request operations in a workspace."""
@@ -29,6 +42,8 @@ class PullRequestBackend(Protocol):
         target_branch: str,
         title: str,
         body: str,
+        *,
+        draft: bool = False,
     ) -> str:
         """Open a pull request.
 
@@ -38,9 +53,31 @@ class PullRequestBackend(Protocol):
             target_branch: Target branch.
             title: Pull request title.
             body: Pull request description.
+            draft: Create the request as a draft.
 
         Returns:
             Pull request identifier.
+        """
+        ...
+
+    def get_pull_request(self, workspace: Path, pull_request: str) -> PullRequest:
+        """Retrieve the identified pull request.
+
+        Args:
+            workspace: Repository associated with the pull request.
+            pull_request: Pull-request identifier.
+
+        Returns:
+            Review state, branches, draft status, and revisions.
+        """
+        ...
+
+    def mark_ready(self, workspace: Path, pull_request: str) -> None:
+        """Mark an existing draft pull request ready for review.
+
+        Args:
+            workspace: Repository associated with the pull request.
+            pull_request: Pull-request identifier.
         """
         ...
 

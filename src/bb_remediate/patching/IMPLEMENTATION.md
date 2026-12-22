@@ -23,7 +23,7 @@ and vulnerabilities the change addresses.
 Implement the three execution alternatives as separate strategies:
 
 - `RecipeCherryPickStrategy` finds and applies a suitable upstream recipe
-  version-bump commit through the configured layer fork.
+  version-bump commit through the configured downstream layer repository.
 - `LayerRevisionUpdateStrategy` evaluates and applies a stable revision change
   for one upstream layer.
 - `PackageUpgradeStrategy` creates and validates a product-owned recipe
@@ -96,6 +96,7 @@ patching:
     meta-oe:
       enabled: [recipe_version_update_cherrypick]
       writable: true
+      target_branch: stable
 ```
 
 The example shows the supported YAML shape. A layer's optional `enabled` list
@@ -123,7 +124,7 @@ Writability declarations are layer-scoped; destinations, base revisions and
 setup entries should be discovered from the product setup and current workspace
 instead of copied into config. For example, `meta-networking` may allow stable
 revision updates but prohibit cherry-picks, while `meta-oe` allows cherry-picks
-against its own configured fork. A missing per-layer override should follow a
+against its own configured downstream repository. A missing per-layer override should follow a
 documented default; it must not cause one layer's configuration to be reused for
 another.
 
@@ -150,7 +151,7 @@ within that layer at once. If the approved strategy has no viable candidate,
 propose the next enabled strategy without evaluating or applying
 it; the replacement is an assessment update for human review, not
 permission to continue patching. Do not assume a single upstream revision or
-downstream fork applies across all upstream layers.
+downstream repository applies across all upstream layers.
 
 The evaluation should:
 
@@ -221,7 +222,7 @@ must have an enabled strategy, a selected layer update must reference a
 specific stable revision and include its impact assessment, and an individual
 recipe action must not duplicate coverage already assigned to that layer's
 update. Confirm that each recipe resolves to exactly one configured layer and
-that every planned revision/fork operation uses that layer's own base and
+that every planned revision/downstream repository operation uses that layer's own base and
 configuration. Keep the candidate evidence and agent rationale with the plan
 so a reviewer can understand why a broader update was or was not chosen.
 
@@ -242,60 +243,14 @@ upstream branch and recipe history corresponding to the layer revision checked
 out in the workspace. Search that history for an existing commit that updates
 the recipe to a version satisfying the task's required fixed versions.
 
-This strategy requires a configured downstream fork for the specific
-non-product layer containing the recipe. A product with multiple community
-layers may therefore use this strategy for one layer and disable it for
-another; each fork starts from and tracks its own layer revision.
-When exactly one suitable upstream change is identified, apply it to the
-downstream fork's branch based on the exact layer revision used by the
-workspace, publish it to the configured durable remote, and update the
-project's layer setup on the feature branch to pin that fork revision. The
-fork-based commit must remain scoped to the recipe change. This reuses the
-upstream fix without advancing the product to an unrelated upstream layer
-revision, while ensuring the result is reproducible and reviewable.
-
-Do not treat a cherry-pick made only in the workspace's local layer checkout as
-a completed strategy: it will be lost when the layer is fetched again and
-cannot be reproduced by CI or other users. If the configured fork is not
-writable, cannot be based on the checked-out revision, or cannot be pinned by
-the project's layer setup, this strategy is unavailable and must be excluded
-from the plan.
-
-A practical execution sequence is:
-
-1. Read the checked-out layer commit and configured upstream URL; confirm the
-   candidate change is reachable from that upstream and applies to this exact
-   base.
-2. In a separate fork checkout, fetch the upstream commit and fork branch.
-   Create a remediation branch from the fork branch only if it is based on the
-   exact checked-out layer commit; otherwise create the branch from that
-   checked-out commit and publish it to the fork.
-3. Cherry-pick the identified upstream commit, then verify the branch contains
-   only the expected recipe change relative to its base.
-4. Push the result to the configured fork remote. Record the fork URL, branch,
-   base commit, cherry-picked commit, and resulting commit ID.
-5. Resolve the affected layer's declaration in the existing product setup
-   from its canonical layer identity. Change only that declaration to point
-   to the fork and pin the resulting commit (or an immutable tag resolving to
-   it). Do not add a duplicate setup path or upstream URL to strategy config,
-   and do not use a floating branch name as the reproducible layer revision.
-6. Re-run layer setup, verify the checked-out layer commit equals the recorded
-   fork commit, confirm the recipe version, and build the affected recipe.
-
-For a kas-style setup, the intended result is conceptually an override of the
-target layer's URL and `ref` to that layer's fork and immutable commit. For a
-submodule-based setup, it is conceptually changing the target submodule URL if
-required and updating its gitlink to that layer's fork commit. These are
-examples of the desired invariant, not universal edit instructions: the
-implementation must identify the exact layer entry and safely modify the
-actual setup mechanism, or decline the strategy.
-
-The existing Git adapter has branch, cherry-pick, and push primitives, but the
-workflow still needs an explicit model for the fork checkout/remote, fetching
-the upstream commit, checking its base, and pinning the resulting layer
-revision. Keep the fork operation isolated from the product repository and
-never push to a remote inferred from the current checkout without validating it
-against the configured fork.
+This strategy requires a writable downstream repository for the affected
+non-product layer. The product setup URL must already identify that repository.
+The reviewed upstream commit must be advertised by it, descend from the pinned
+base and change exactly the approved recipe paths. The downstream target branch
+must contain the base. The workflow applies the commit on a dedicated branch,
+validates the recipe and build, and publishes it for downstream review before
+proposing the immutable revision in the product repository. See the lifecycle
+below for recovery and merge handling.
 
 ## Patcher and adapter boundaries
 
@@ -401,6 +356,64 @@ generated recipe is incomplete, the build fails, or the SBOM does not reflect
 the CVE metadata, report failure rather than treating `devtool` completion as
 success.
 
+## Writable-layer review and repin lifecycle
+
+The cherry-pick strategy has two reviewable changes with different lifecycles:
+the layer-repository change, and the product change that pins that layer. The
+product may initially pin the feature-branch commit so it can build and review
+the proposed fix. Once the layer PR is merged, update the product pin to the
+commit that actually landed, then rerun validation. Do not treat publishing a
+layer branch and editing a product setup file as completion of this workflow.
+
+### Remote discovery and review
+
+The downstream branch uses `PATCH_BRANCH_PREFIX` and a deterministic digest
+of the product origin URL and branch, downstream target, layer, and approved
+recipe action and requirements. The same configured product origin URL is
+therefore required across workspaces. No downstream review state is stored
+locally; the existing product PR ordering state remains separate.
+
+The strategy validates and pushes the downstream branch without overwriting
+one, verifies its remote head, and opens a downstream PR. It pins the proposed
+commit on the product branch. When that task reaches its place in the product
+PR order, the product PR opens as a draft while the downstream PR is open.
+Draft status alone does not prevent merging: repository policy and reviewers
+must enforce the dependency.
+
+The revision patcher discovers and continues an existing proposal before
+planning new work. It returns an in-memory publication dependency and readiness
+to the workflow; downstream-specific discovery and cleanup stay within the
+revision patcher. Resumed product branches are published with remote-head guards.
+
+Keep the downstream source branch after merging; automatic branch deletion
+must be disabled because a fresh workspace may need the source commit to
+repin the product. Once the updated product PR is published and validated,
+the workflow deletes the downstream branch using a lease on its verified head.
+It retains the branch and reports an error if it cannot prove that recovery
+will remain possible.
+
+On retry the strategy discovers the deterministic branch and PR history,
+checks the exact source and target, proposal head and approved commit patch,
+and validates the product pin. A published branch without a PR can be
+validated again and proposed. Closed, ambiguous, changed or unverifiable
+proposals require manual resolution; unpublished work cannot be reconstructed
+from remote evidence. If the source commit is unavailable after branch
+deletion, recovery is allowed only when the product already pins the landed
+commit and that commit's single-parent patch matches the approved change.
+Git patch identity can reject an otherwise valid cherry-pick when its context
+differs; this is a conservative manual-resolution outcome.
+
+After a downstream merge, the PR backend supplies the landed commit, which
+may differ from the proposed commit after squash or rebase. The strategy
+checks that commit and the original base are on the target branch, repins the
+product, and repeats recipe validation. The staging image must also build
+before the ordered product PR is marked ready.
+
+Only one selected revision action per layer task is supported. The setup
+adapters update the immutable revision (`rev`, `commit`, or gitlink) but not
+the URL. The declared URL must already match the writable downstream `origin`;
+distinct upstream and downstream URLs are not modeled.
+
 ## Design feedback and constraints
 
 The strategy pattern fits because these alternatives have distinct discovery,
@@ -423,7 +436,7 @@ supplied by that layer. The planner can therefore evaluate one layer's package
 requirements and use that task's layer identity and configuration throughout.
 Maintain this invariant when creating layer tasks. Strategies use the task's
 layer identity; they do not resolve or infer a separate layer for each recipe
-or reuse another layer's revision/fork settings.
+or reuse another layer's revision/downstream repository settings.
 
 ## Execution and failure behavior
 
@@ -431,7 +444,7 @@ or reuse another layer's revision/fork settings.
   avoiding changes made redundant by a selected layer update.
 - Persist the plan and execution outcomes in task state, including candidates
   considered, selected strategy per requirement, disabled/unavailable
-  strategies and reasons, source commit IDs, per-layer fork pins, validation
+  strategies and reasons, source commit IDs, per-layer downstream repository pins, validation
   commands,
   and build/SBOM outcomes.
 - Do not combine a failed strategy's partial changes with a later strategy.
@@ -445,11 +458,11 @@ or reuse another layer's revision/fork settings.
 - Keep all accepted changes on the task feature branch so normal review,
   integration, and staging validation continue to apply.
 
-Prefer disposable or separately managed checkouts for upstream and fork
+Prefer disposable or separately managed checkouts for upstream and downstream repository
 inspection. Before every mutation, verify the repository root, current
 revision, clean state, and target remote. After a failed cherry-pick, do not
 continue with a conflicted index; record the conflict and restore only the
-task-owned fork/worktree to its pre-attempt state using a safe, scoped recovery
+task-owned downstream repository/worktree to its pre-attempt state using a safe, scoped recovery
 operation.
 
 ## Completion criteria
@@ -462,16 +475,16 @@ The revision patcher is complete when focused tests demonstrate that it:
   only useful common contracts/helpers and preserving existing patcher
   behavior.
 - Honors strategy configuration, excludes disabled strategies, and rejects
-  invalid selections or missing cherry-pick fork prerequisites explicitly.
+  invalid selections or missing cherry-pick downstream repository prerequisites explicitly.
 - Loads nested strategy configuration from JSON and validates its types,
   defaults, and cross-field requirements.
 - Evaluates all affected recipes under the approved strategy before changing
   the feature branch, and produces a plan that avoids redundant recipe changes
   when that strategy is a layer update.
 - Selects the existing upstream single-recipe commit when it is a valid,
-  unambiguous fix, publishes the cherry-pick to the configured downstream fork,
-  and pins that fork revision in the feature branch.
-- Refuses unsafe fork operations, including a dirty checkout, unexpected base,
+  unambiguous fix, publishes the cherry-pick to the configured downstream repository,
+  and pins that downstream repository revision in the feature branch.
+- Refuses unsafe downstream repository operations, including a dirty checkout, unexpected base,
   unconfigured remote, non-immutable layer pin, or unrelated recipe changes.
 - On missing, ambiguous, conflicting, invalid, or failed candidates, proposes
   the next enabled strategy and requests human approval.

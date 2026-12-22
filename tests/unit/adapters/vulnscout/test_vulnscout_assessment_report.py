@@ -45,7 +45,7 @@ def make_record(vulnerability_id: str) -> RemediationRecord:
         affected_sources=[],
         recommendation_rationale="Initial rationale",
         threat_model_context="Initial threat context",
-        strategy="unspecified",
+        strategy=None,
         severity="HIGH",
     )
 
@@ -287,4 +287,4 @@ def test_incomplete_report_does_not_mutate_records(tmp_path: Path) -> None:
         apply_assessment_report(task, result, make_config(tmp_path))
 
     assert task.records[record.vulnerability_id] is record
-    assert record.strategy == "unspecified"
+    assert record.strategy is None

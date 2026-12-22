@@ -5,6 +5,8 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
+from bb_remediate.adapters.pullrequest_backend import PullRequest
+
 
 class GitHubBackend:
     """Create and inspect pull requests using an authenticated ``gh`` CLI."""
@@ -59,6 +61,8 @@ class GitHubBackend:
         target_branch: str,
         title: str,
         body: str,
+        *,
+        draft: bool = False,
     ) -> str:
         """Create a pull request, or return the matching existing open request.
 
@@ -68,9 +72,14 @@ class GitHubBackend:
             target_branch: Branch that the pull request targets.
             title: Pull-request title.
             body: Pull-request description.
+            draft: Create the pull request as a draft.
 
         Returns:
             URL of the created or matching open pull request.
+
+        Raises:
+            RuntimeError: If the CLI fails or matching requests are unsafe.
+            TypeError: If the CLI returns invalid pull-request data.
         """
         existing = self._execute_and_parse_json(
             workspace,
@@ -90,11 +99,16 @@ class GitHubBackend:
         if not isinstance(existing, list):
             raise TypeError("GitHub CLI returned an invalid pull-request list")
         if existing:
+            if len(existing) != 1:
+                raise RuntimeError("Multiple matching open pull requests")
             url = existing[0].get("url") if isinstance(existing[0], dict) else None
             if not isinstance(url, str) or not url:
                 raise TypeError("GitHub CLI returned an invalid pull-request URL")
+            if draft and not self.get_pull_request(workspace, url).draft:
+                raise RuntimeError("Existing pull request is not a draft")
             return url
 
+        draft_option = ("--draft",) if draft else ()
         result = self._execute(
             workspace,
             "pr",
@@ -107,6 +121,7 @@ class GitHubBackend:
             title,
             "--body",
             body,
+            *draft_option,
         )
         pull_request = result.stdout.strip()
         if not pull_request:
@@ -114,6 +129,67 @@ class GitHubBackend:
                 "GitHub CLI created a pull request without returning its URL"
             )
         return pull_request
+
+    def get_pull_request(self, workspace: Path, pull_request: str) -> PullRequest:
+        """Read a pull request's state, branches, and revisions.
+
+        Args:
+            workspace: Repository associated with the pull request.
+            pull_request: Pull-request identifier or URL accepted by GitHub CLI.
+
+        Returns:
+            Review state, branches, draft status, and revisions.
+
+        Raises:
+            RuntimeError: If the CLI fails or returns invalid JSON.
+            TypeError: If the CLI returns incomplete pull-request data.
+        """
+        data = self._execute_and_parse_json(
+            workspace,
+            "pr",
+            "view",
+            pull_request,
+            "--json",
+            "state,headRefName,baseRefName,isDraft,mergeCommit,headRefOid",
+        )
+        if not isinstance(data, dict):
+            raise TypeError("GitHub CLI returned invalid pull-request details")
+        state = data.get("state")
+        source = data.get("headRefName")
+        target = data.get("baseRefName")
+        draft = data.get("isDraft")
+        merge = data.get("mergeCommit")
+        source_revision = data.get("headRefOid")
+        if (
+            state not in {"OPEN", "CLOSED", "MERGED"}
+            or not isinstance(source, str)
+            or not source
+            or not isinstance(target, str)
+            or not target
+            or not isinstance(draft, bool)
+            or not isinstance(source_revision, str)
+            or not source_revision
+            or (merge is not None and not isinstance(merge, dict))
+        ):
+            raise TypeError("GitHub CLI returned incomplete pull-request details")
+        revision = merge.get("oid") if merge is not None else None
+        if state == "MERGED" and (not isinstance(revision, str) or not revision):
+            raise TypeError("Merged pull request has no merge revision")
+        if revision is not None and not isinstance(revision, str):
+            raise TypeError("Invalid pull-request merge revision")
+        return PullRequest(state, source, target, draft, revision, source_revision)
+
+    def mark_ready(self, workspace: Path, pull_request: str) -> None:
+        """Mark a draft pull request ready for review.
+
+        Args:
+            workspace: Repository associated with the pull request.
+            pull_request: Pull-request identifier or URL accepted by GitHub CLI.
+
+        Raises:
+            RuntimeError: If the CLI cannot mark the request ready.
+        """
+        self._execute(workspace, "pr", "ready", pull_request)
 
     def _list_open_pull_requests(
         self,

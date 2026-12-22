@@ -42,6 +42,10 @@ class RevisionCandidate:
     impact_rank: int
     evidence: tuple[str, ...]
 
+    def __post_init__(self) -> None:
+        """Normalize and validate the strategy identifier."""
+        object.__setattr__(self, "strategy", PatcherStrategy(self.strategy))
+
 
 @dataclass(frozen=True)
 class StrategyEvaluation:
@@ -50,6 +54,7 @@ class StrategyEvaluation:
     candidates: tuple[RevisionCandidate, ...] = ()
     unavailable_reasons: tuple[str, ...] = ()
     record_changes: tuple[RemediationRecordChange, ...] = ()
+    requires_manual_resolution: bool = False
 
 
 @dataclass(frozen=True)
@@ -60,13 +65,14 @@ class StrategyOutcome:
     reason: str = ""
     evidence: tuple[str, ...] = ()
     record_changes: tuple[RemediationRecordChange, ...] = ()
+    requires_manual_resolution: bool = False
 
 
 class RevisionStrategy(Protocol):
     """Define the common evaluation and execution interface."""
 
     @property
-    def name(self) -> str:
+    def name(self) -> PatcherStrategy:
         """Return the stable identifier for this strategy."""
         ...
 

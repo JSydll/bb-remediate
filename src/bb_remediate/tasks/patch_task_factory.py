@@ -56,6 +56,15 @@ class PatchTaskFactory:
             finding_key = (record.layer, record.recipe, record.vulnerability_id)
             if record.assessment_status != "affected":
                 continue
+            if record.strategy is None:
+                self.logger.warning(
+                    "Skipping affected remediation record without a strategy: "
+                    "%s/%s (%s); resolve manually",
+                    record.layer,
+                    record.recipe,
+                    record.vulnerability_id,
+                )
+                continue
             finding = findings.get(finding_key)
             if finding is None:
                 continue

@@ -82,6 +82,6 @@ backend interface is used. GitHub is the only backend today.
 Recipe names are unique across layers; each vulnerability affects one layer
 and recipe. Simplifies records and branch naming; revisit if monorepos need it.
 
-## Fork-based cherry-pick
-Cherry-picking requires a writable fork per layer so the layer revision stays
+## Downstream-based cherry-pick
+Cherry-picking requires a writable downstream repository per layer so the layer revision stays
 reproducible. **Rejected:** local-only cherry-picks.

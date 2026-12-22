@@ -2,7 +2,7 @@
 Patch engine for handling different patching strategies.
 
 Dispatches package remediation records to upstream-fix or custom-code
-patchers, rejects unsupported strategies, and routes layer tasks to the
+patchers, rejects unassigned strategies, and routes layer tasks to the
 revision patcher.
 """
 
@@ -14,7 +14,7 @@ from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.patcher_config import PatcherStrategy, get_next_strategy
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
-from bb_remediate.workflow_config import WorkflowConfig, patch_strategy_names
+from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
 
@@ -69,12 +69,10 @@ class PatchEngine:
         return False
 
     def _validate_package_strategies(self, task: PackageRemediationTask) -> PatchResult:
-        unsupported = self._unsupported_strategies(task)
-        if unsupported:
+        if any(record.strategy is None for record in task.records.values()):
             self.logger.error(
-                "Unsupported patch strategies for %s: %s",
+                "Package task %s contains a record without a patch strategy",
                 task.name,
-                ", ".join(sorted(unsupported)),
             )
             return PatchResult(False)
 
@@ -95,18 +93,9 @@ class PatchEngine:
             return PatchResult(False, changes)
         return PatchResult(True)
 
-    @staticmethod
-    def _unsupported_strategies(
-        task: PackageRemediationTask,
+    def _disabled_strategies(
+        self, task: PackageRemediationTask
     ) -> set[PatcherStrategy]:
-        supported = set(patch_strategy_names())
-        return {
-            record.strategy
-            for record in task.records.values()
-            if record.strategy not in supported
-        }
-
-    def _disabled_strategies(self, task: PackageRemediationTask) -> set[str]:
         package_strategies = {
             PatcherStrategy.UPSTREAM_PATCH_BACKPORT,
             PatcherStrategy.CUSTOM_PATCH,
@@ -114,6 +103,7 @@ class PatchEngine:
         return {
             record.strategy
             for record in task.records.values()
+            if record.strategy is not None
             if record.strategy in package_strategies
             if not self.config.patcher_config.is_enabled(record.strategy, task.layer)
         }
@@ -222,3 +212,48 @@ class PatchEngine:
             Patch success or record changes requiring renewed review.
         """
         return self.revision_patcher.patch(task, workspace)
+
+    def can_continue(self, task: PackageRemediationTask | LayerRemediationTask) -> bool:
+        """Return whether a task has a continuation lifecycle.
+
+        Args:
+            task: Remediation task to inspect.
+
+        Returns:
+            Whether the task may need continuation.
+        """
+        return isinstance(
+            task, LayerRemediationTask
+        ) and self.revision_patcher.can_continue(task)
+
+    def has_pending_work(
+        self, task: LayerRemediationTask, workspace: Workspace
+    ) -> bool:
+        """Check for remotely published work before recovering a local branch.
+
+        Args:
+            task: Layer task with its intended feature branch.
+            workspace: Workspace containing the task.
+
+        Returns:
+            Whether published work can be recovered.
+
+        Raises:
+            RuntimeError: If the work cannot be reconciled safely.
+        """
+        return self.revision_patcher.has_pending_work(task, workspace)
+
+    def on_published(
+        self, task: PackageRemediationTask | LayerRemediationTask, workspace: Workspace
+    ) -> None:
+        """Complete task-specific work after the product PR is published.
+
+        Args:
+            task: Remediation task whose product PR was published.
+            workspace: Workspace containing the task.
+
+        Raises:
+            RuntimeError: If completion cannot be verified safely.
+        """
+        if isinstance(task, LayerRemediationTask):
+            self.revision_patcher.on_published(task, workspace)

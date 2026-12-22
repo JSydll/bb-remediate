@@ -81,6 +81,95 @@ class GitClient:
             raise RuntimeError(f"Workspace {workspace} is in detached HEAD state")
         return branch
 
+    def get_origin_url(self, workspace: Path) -> str:
+        """Return the single configured origin fetch URL.
+
+        Args:
+            workspace: Repository to inspect.
+
+        Returns:
+            The unique origin URL.
+
+        Raises:
+            RuntimeError: If origin is missing or ambiguous.
+        """
+        urls = self._origin_urls(workspace)
+        if urls is None or len(urls) != 1 or not urls[0]:
+            raise RuntimeError(f"Expected one origin URL in {workspace}")
+        return urls[0]
+
+    def _origin_urls(self, workspace: Path, *, push: bool = False) -> list[str] | None:
+        args = ["remote", "get-url"]
+        if push:
+            args.append("--push")
+        args.extend(("--all", "origin"))
+        result = self._run(workspace, *args, log_failure=False)
+        return None if result.returncode else result.stdout.splitlines()
+
+    def has_commit(self, workspace: Path, commit: str) -> bool:
+        """Check whether a commit is available in the repository.
+
+        Args:
+            workspace: Repository to inspect.
+            commit: Full commit ID to resolve.
+
+        Returns:
+            Whether the commit is available locally.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the repository.
+        """
+        result = self._run(
+            workspace,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            f"{commit}^{{commit}}",
+            log_failure=False,
+        )
+        if result.returncode == 0:
+            return True
+        if result.returncode == 1:
+            return False
+        raise RuntimeError(f"Unable to inspect Git commit in {workspace}")
+
+    def same_commit_patch(self, workspace: Path, first: str, second: str) -> bool:
+        """Compare two single-parent commits using Git's stable patch identity.
+
+        Args:
+            workspace: Repository containing both commits.
+            first: First commit to compare.
+            second: Second commit to compare.
+
+        Returns:
+            Whether the commits have the same nonempty patch identity.
+
+        Raises:
+            RuntimeError: If either commit or patch cannot be inspected.
+        """
+        identities = []
+        for commit in (first, second):
+            self.list_changed_files(workspace, commit)
+            diff = self._run(
+                workspace, "diff", "--binary", "--no-ext-diff", f"{commit}^", commit
+            )
+            if diff.returncode or not diff.stdout:
+                raise RuntimeError(f"Unable to read commit patch {commit}")
+            result = subprocess.run(
+                ["git", "patch-id", "--stable"],
+                cwd=workspace,
+                input=diff.stdout,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            parts = result.stdout.split()
+            if result.returncode or len(parts) != 2:
+                raise RuntimeError(f"Unable to identify commit patch {commit}")
+            identities.append(parts[0])
+        return identities[0] == identities[1]
+
     def head_commit(
         self,
         workspace: Path,
@@ -137,6 +226,26 @@ class GitClient:
             workspace, "ls-files", "-z", "--", str(path), log_failure=False
         )
         return result.returncode == 0 and str(path) in result.stdout.split("\0")
+
+    def is_ignored(self, workspace: Path, path: Path) -> bool:
+        """Check whether Git ignores a repository-relative path.
+
+        Args:
+            workspace: Repository worktree.
+            path: Repository-relative path to check.
+
+        Returns:
+            Whether Git ignores the path.
+
+        Raises:
+            RuntimeError: If Git cannot check the path.
+        """
+        result = self._run(
+            workspace, "check-ignore", "-q", "--", str(path), log_failure=False
+        )
+        if result.returncode not in (0, 1):
+            raise RuntimeError(f"Unable to check whether {path} is ignored")
+        return result.returncode == 0
 
     def submodule_revision(self, workspace: Path, path: Path, *, staged: bool) -> str:
         """Read the exact gitlink revision at a repository-relative path.
@@ -455,6 +564,34 @@ class GitClient:
             raise RuntimeError(f"Unable to check remote branch {branch}")
         return bool(result.stdout.strip())
 
+    def delete_remote_branch(
+        self, workspace: Path, branch: str, expected_head: str
+    ) -> bool:
+        """Delete a remote branch only if its head is unchanged.
+
+        Args:
+            workspace: Repository containing the remote.
+            branch: Exact remote branch to delete.
+            expected_head: Previously verified remote commit.
+
+        Returns:
+            Whether the guarded deletion succeeded.
+
+        Raises:
+            ValueError: If the expected head is empty.
+        """
+        if not expected_head:
+            raise ValueError("An expected remote head is required")
+        return self._succeeded(
+            workspace,
+            (
+                "push",
+                f"--force-with-lease=refs/heads/{branch}:{expected_head}",
+                "origin",
+                f":refs/heads/{branch}",
+            ),
+        )
+
     def checkout_remote_branch(self, workspace: Path, branch: str) -> bool:
         """Create and check out a tracking branch for a fetched remote branch.
 
@@ -661,23 +798,11 @@ class GitClient:
         Returns:
             Whether the requested effective origin URLs match exactly.
         """
-        fetch = self._run(
-            workspace, "remote", "get-url", "--all", "origin", log_failure=False
-        )
-        if fetch.returncode != 0 or fetch.stdout.splitlines() != [expected_url]:
+        if self._origin_urls(workspace) != [expected_url]:
             return False
         if fetch_only:
             return True
-        push = self._run(
-            workspace,
-            "remote",
-            "get-url",
-            "--push",
-            "--all",
-            "origin",
-            log_failure=False,
-        )
-        return push.returncode == 0 and push.stdout.splitlines() == [expected_url]
+        return self._origin_urls(workspace, push=True) == [expected_url]
 
     def fetch_ref(
         self, workspace: Path, reference: str, *, update_tracking: bool = True

@@ -14,7 +14,7 @@ from bb_remediate.workspace import Workspace
 
 
 @dataclass
-class LayerForkChange:
+class DownstreamLayerChange:
     """A stateful helper for one prepared downstream layer-repository change.
 
     Captures the validated base revision, local feature branch, repository and setup URL
@@ -113,15 +113,12 @@ class LayerForkChange:
         ):
             raise RuntimeError("Layer commit paths must be inside the repository")
 
-    def publish_and_pin(self) -> list[Path]:
-        """Publish the new layer branch, then update the product declaration.
-
-        Returns:
-            Product-repository-relative setup paths to commit.
+    def publish(self) -> None:
+        """Publish and verify the committed layer branch without overwriting it.
 
         Raises:
-            RuntimeError: If validation, publication or pinning fails. A
-                publication may have succeeded before a later failure.
+            RuntimeError: If the worktrees, publication, or remote head are unsafe.
+                The branch may have been published before verification failed.
         """
         revision = self.revision
         if revision is None:
@@ -154,6 +151,22 @@ class LayerForkChange:
             raise RuntimeError("Unable to verify published layer branch")
         if self.git.head_commit_at_ref(repo, f"origin/{self.branch}") != revision:
             raise RuntimeError("Published layer revision differs from the commit")
+
+    def pin(self) -> list[Path]:
+        """Pin the committed layer revision in the product setup.
+
+        Returns:
+            Product-repository-relative setup paths to commit.
+
+        Raises:
+            RuntimeError: If no revision is committed or the pin is unsafe.
+        """
+        revision = self.revision
+        if revision is None:
+            raise RuntimeError("Layer changes must be committed before pinning")
+        root = self.workspace.root.resolve()
+        repo = self.repository.repo_path
+        setup = self.repository.setup
         return setup.pin(
             root,
             repo,
@@ -161,8 +174,21 @@ class LayerForkChange:
             target_revision=revision,
         )
 
+    def publish_and_pin(self) -> list[Path]:
+        """Publish the layer branch and update the product declaration.
 
-class LayerForkManager:
+        Returns:
+            Product-repository-relative setup paths to commit.
+
+        Raises:
+            RuntimeError: If publication, verification, or pinning fails.
+                The branch may have been published before a later failure.
+        """
+        self.publish()
+        return self.pin()
+
+
+class DownstreamLayerManager:
     """Prepare downstream layer branches for reproducible publication."""
 
     def __init__(
@@ -172,12 +198,14 @@ class LayerForkManager:
         self.resolver = resolver
         self.config = config
 
-    def prepare(self, workspace: Workspace, layer: str, branch: str) -> LayerForkChange:
+    def prepare(
+        self, workspace: Workspace, layer: str, branch: str
+    ) -> DownstreamLayerChange:
         """Verify the layer setup and create a branch at its exact base.
 
         Args:
             workspace: Prepared BitBake workspace.
-            layer: BitBake layer name explicitly configured as a fork.
+            layer: BitBake layer name with a writable downstream repository.
             branch: New branch to create in the layer repository.
 
         Returns:
@@ -198,4 +226,4 @@ class LayerForkManager:
             raise RuntimeError("Layer origin does not match the product setup")
         if not self.git.create_branch(repository.repo_path, branch, base):
             raise RuntimeError("Unable to create layer branch")
-        return LayerForkChange(self.git, workspace, repository, branch, base, url)
+        return DownstreamLayerChange(self.git, workspace, repository, branch, base, url)

@@ -1,5 +1,8 @@
 import json
+import logging
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock, call
 
 import pytest
@@ -8,7 +11,9 @@ import yaml
 from bb_remediate.assessment.remediation_records import (
     load_record_contents,
     package_record_from_payload,
+    persist_records,
 )
+from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks.assessment_task_factory import AssessmentTaskFactory
 from bb_remediate.tasks.layer_task_factory import LayerTaskFactory
 from bb_remediate.tasks.patch_task_factory import PatchTaskFactory
@@ -311,6 +316,73 @@ def test_package_record_schema_rejects_non_mapping_root() -> None:
             [],
             Path("remediation-records/invalid.yaml"),
         )
+
+
+@pytest.mark.parametrize("value", ["unknown", "unspecified"])
+def test_package_record_rejects_invalid_strategy(value: str) -> None:
+    payload = package_record("CVE-2025-0001")
+    payload["strategy"] = value
+    with pytest.raises(ValueError, match="Invalid remediation record"):
+        package_record_from_payload(payload, Path("invalid.yaml"))
+
+
+@pytest.mark.parametrize("strategy", list(PatcherStrategy))
+def test_package_record_accepts_supported_strategy(strategy: PatcherStrategy) -> None:
+    payload = package_record("CVE-2025-0001")
+    payload["strategy"] = strategy.value
+    assert (
+        package_record_from_payload(payload, Path("record.yaml")).strategy is strategy
+    )
+
+
+def test_record_strategy_normalization_and_mutation() -> None:
+    payload = package_record("CVE-2025-0001")
+    record = package_record_from_payload(payload, Path("record.yaml"))
+    assert record.strategy is PatcherStrategy.LAYER_REVISION_UPDATE
+    invalid: Any = "unknown"
+    with pytest.raises(ValueError, match="unknown"):
+        replace(record, strategy=invalid)
+    valid: Any = "custom_patch"
+    record.strategy = valid
+    assert record.strategy is PatcherStrategy.CUSTOM_PATCH
+    with pytest.raises(ValueError, match="unknown"):
+        record.strategy = invalid
+    assert record.strategy is PatcherStrategy.CUSTOM_PATCH
+    record.strategy = None
+    assert record.strategy is None
+
+
+def test_unassigned_strategy_round_trips_as_empty_string(tmp_path: Path) -> None:
+    payload = package_record("CVE-2025-0001")
+    payload["strategy"] = ""
+    record = package_record_from_payload(payload, Path("record.yaml"))
+    assert record.strategy is None
+
+    paths = persist_records(
+        make_config(tmp_path),
+        tmp_path,
+        [(record, "record.yaml")],
+        logging.getLogger(__name__),
+    )
+    assert paths == [Path("remediation-records/record.yaml")]
+    written = yaml.safe_load((tmp_path / paths[0]).read_text())
+    assert written["strategy"] == ""
+    assert package_record_from_payload(written, paths[0]).strategy is None
+
+
+def test_patch_factory_skips_affected_record_without_strategy(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    config = make_config(tmp_path)
+    write_sbom(config.sbom_path)
+    record_dir = tmp_path / "remediation-records"
+    record_dir.mkdir()
+    payload = package_record("CVE-2025-0001", status="affected")
+    payload["strategy"] = ""
+    (record_dir / "record.yaml").write_text(yaml.safe_dump(payload))
+
+    assert PatchTaskFactory(config, tmp_path).create_patch_tasks() == []
+    assert "without a strategy" in caplog.text
 
 
 def test_package_record_loads_reviewed_cherry_pick_details() -> None:
