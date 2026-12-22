@@ -335,3 +335,62 @@ def test_kas_unsupported_include_blocks_layer_work(
     assert _remote_git(case, "show", "main:kas.yml") == original.strip()
     assert "include" in caplog.text.lower()
     case.bitbake.verify_recipe_versions.assert_not_called()
+
+
+@pytest.mark.parametrize("fully_covered", [True, False])
+def test_layer_revision_accounts_for_all_approved_findings(
+    revision_case: RevisionCase, fully_covered: bool
+) -> None:
+    """A partial layer revision cannot silently claim uncovered requirements."""
+    case = revision_case
+    root = case.workflow.workspace
+    other_cve = "CVE-2025-0002"
+    case.workflow.write_sbom(
+        {
+            RECIPE: ("1.2", [VULNERABILITY]),
+            "other": ("1.0", [other_cve]),
+        }
+    )
+    existing = case.workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml"
+    other = yaml.safe_load(existing.read_text(encoding="utf-8"))
+    other.update(recipe="other", current_version="1.0", vulnerability_id=other_cve)
+    (case.workflow.records_dir / f"other-{other_cve}.yaml").write_text(
+        yaml.safe_dump(other), encoding="utf-8"
+    )
+    layer_record = case.workflow.records_dir / "layer-core.yaml"
+    payload = yaml.safe_load(layer_record.read_text(encoding="utf-8"))
+    if fully_covered:
+        payload["affected_vulnerabilities"].append(other_cve)
+    layer_record.write_text(yaml.safe_dump(payload), encoding="utf-8")
+    _git(root, "add", "remediation-records")
+    _git(root, "commit", "-qm", "Approve additional finding")
+    _git(root, "push", "-q", "origin", "main")
+
+    assert case.workflow.run("patch") == (0 if fully_covered else 1)
+
+    patch_reviews = [
+        pr
+        for pr in case.workflow.pull_requests.created
+        if pr.source_branch.startswith("bb-remediate/patch/")
+    ]
+    if fully_covered:
+        assert [pr.source_branch for pr in patch_reviews] == [
+            "bb-remediate/patch/layer/core"
+        ]
+        assert case.bitbake.verify_recipe_versions.call_args.args[2] == {
+            "demo": ["2.0"],
+            "other": ["2.0"],
+        }
+        assert {call.args[1] for call in case.bitbake.build.call_args_list} == {
+            "demo",
+            "other",
+        }
+    else:
+        assert patch_reviews == []
+        assert [pr.source_branch for pr in case.workflow.pull_requests.created] == [
+            "bb-remediate/assessment/strategy/other"
+        ]
+        assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+        assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+        case.bitbake.verify_recipe_versions.assert_not_called()
+        case.bitbake.build.assert_not_called()
