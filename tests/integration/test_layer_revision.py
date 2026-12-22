@@ -3,7 +3,7 @@
 import json
 import logging
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import Mock, create_autospec
 
@@ -16,6 +16,7 @@ from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
 from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.workspace import Workspace
 
 
 def _git(path: Path, *args: str) -> str:
@@ -589,3 +590,55 @@ def test_pending_downstream_review_resumes_without_duplicate_publication(
     assert backend.get_pull_request(case.layer, "PR-1") == layer_before
     assert backend.get_pull_request(case.workflow.workspace, "PR-2") == product_before
     assert product_before.draft
+
+
+@pytest.mark.parametrize("merge_style", ["merge", "squash", "rebase"])
+def test_merged_downstream_review_repins_and_readies_product(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch, merge_style: str
+) -> None:
+    """Revalidate the landed layer commit before marking the product ready."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    layer_review = backend.get_pull_request(case.layer, "PR-1")
+    _git(case.source, "checkout", "-q", "stable")
+    if merge_style == "merge":
+        _git(
+            case.source,
+            "merge",
+            "-q",
+            "--no-ff",
+            layer_review.source_branch,
+            "-m",
+            "Merge recipe",
+        )
+    elif merge_style == "squash":
+        _git(case.source, "merge", "-q", "--squash", layer_review.source_branch)
+        _git(case.source, "commit", "-qm", "Squash recipe")
+    else:
+        _git(case.source, "cherry-pick", "--no-commit", layer_review.source_revision)
+        _git(case.source, "commit", "-qm", "Rebased recipe")
+    landed = _git(case.source, "rev-parse", "HEAD")
+    entry = backend.reviews["PR-1"]
+    entry.review = replace(entry.review, state="MERGED", merged_revision=landed)
+    case.bitbake.reset_mock()
+    built_pins: list[str] = []
+
+    def build_image(workspace: Workspace, image: str) -> bool:
+        built_pins.append(_git(workspace.root, "rev-parse", "HEAD:layers/core"))
+        return True
+
+    case.bitbake.build_image.side_effect = build_image
+
+    assert case.workflow.run("patch") == 0
+
+    product_review = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    assert not product_review.draft
+    assert (
+        _remote_git(case, "rev-parse", f"{product_review.source_branch}:layers/core")
+        == landed
+    )
+    case.bitbake.verify_recipe_versions.assert_called()
+    case.bitbake.build.assert_called()
+    case.bitbake.build_image.assert_called()
+    assert landed in built_pins
