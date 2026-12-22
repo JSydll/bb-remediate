@@ -766,3 +766,43 @@ def test_changed_layer_setup_is_not_published_or_overwritten(
     assert backend.reviews == {}
     case.bitbake.verify_recipe_versions.assert_called_once()
     case.bitbake.build.assert_called_once()
+
+
+@pytest.mark.parametrize("recoverable", [True, False])
+def test_downstream_cleanup_requires_recoverable_upstream_evidence(
+    revision_case: RevisionCase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    recoverable: bool,
+) -> None:
+    """Only delete the layer branch when the approved commit remains available."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    review = backend.get_pull_request(case.layer, "PR-1")
+    _git(case.source, "checkout", "-q", "stable")
+    _git(case.source, "merge", "-q", "--squash", review.source_branch)
+    _git(case.source, "commit", "-qm", "Squash recipe")
+    landed = _git(case.source, "rev-parse", "HEAD")
+    if not recoverable:
+        _git(case.source, "branch", "-D", "main")
+    entry = backend.reviews["PR-1"]
+    entry.review = replace(entry.review, state="MERGED", merged_revision=landed)
+
+    assert case.workflow.run("patch") == (0 if recoverable else 1)
+
+    product = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    assert not product.draft
+    assert (
+        _remote_git(case, "rev-parse", f"{product.source_branch}:layers/core") == landed
+    )
+    remaining = _git(case.source, "branch", "--list", review.source_branch)
+    if recoverable:
+        assert remaining == ""
+    else:
+        assert remaining == review.source_branch
+        assert (
+            _git(case.source, "rev-parse", review.source_branch)
+            == review.source_revision
+        )
+        assert "Approved upstream commit would be unavailable" in caplog.text
