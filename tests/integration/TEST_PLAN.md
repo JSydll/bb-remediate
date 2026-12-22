@@ -95,7 +95,7 @@ adapters rather than replacing them with a revision-patcher fake.
 | E3 | Updated layer has an incorrect recipe version or fails a build | Reject the patch and leave no PR for the unvalidated revision. | done |
 | E4 | Submodule, kas and bitbake-setup declarations | Each supported setup pins the intended revision in the correct tracked product files. | done |
 | E5 | Kas includes and conflicting declarations | Update the effective tracked include; reject ambiguous or unsupported setup without rewriting unrelated files. | done |
-| E6 | Layer changes with multiple workspaces | Synchronize each isolated layer checkout after branch changes and staging integration; unsafe or unavailable revisions stop the workflow. | open |
+| E6 | Layer changes with multiple workspaces | Synchronize each isolated layer checkout after branch changes and staging integration; unsafe or unavailable revisions stop the workflow. | open (success and dirty checkout covered) |
 | E7 | Multiple approved findings on a layer | A selected revision covers the intended requirements; uncovered findings are not silently treated as fixed. | done |
 
 ## F. Downstream cherry-pick and product review
