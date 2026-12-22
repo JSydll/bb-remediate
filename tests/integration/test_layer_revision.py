@@ -642,3 +642,26 @@ def test_merged_downstream_review_repins_and_readies_product(
     case.bitbake.build.assert_called()
     case.bitbake.build_image.assert_called()
     assert landed in built_pins
+
+
+def test_closed_downstream_review_keeps_product_draft_unchanged(
+    revision_case: RevisionCase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A closed, unmerged layer review cannot advance its product draft."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    before = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    entry = backend.reviews["PR-1"]
+    entry.review = replace(entry.review, state="CLOSED")
+    case.bitbake.reset_mock()
+
+    assert case.workflow.run("patch") == 1
+
+    assert backend.get_pull_request(case.workflow.workspace, "PR-2") == before
+    assert before.draft
+    assert "closed without merging" in caplog.text
+    case.bitbake.verify_recipe_versions.assert_not_called()
+    case.bitbake.build_image.assert_not_called()
