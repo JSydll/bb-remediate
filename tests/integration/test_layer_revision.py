@@ -445,6 +445,45 @@ def test_layer_revision_synchronizes_isolated_workspaces(
         assert case.bitbake.build_image.call_args.args[0].root == root
 
 
+@pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
+def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
+    revision_case: RevisionCase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Do not modify a worker whose pinned layer commit cannot be fetched."""
+    case = revision_case
+    root = case.workflow.workspace
+    worker = root.parent / "shallow-worker"
+    _git(root.parent, "clone", "-q", str(case.product_remote), str(worker))
+    (worker / "layers").mkdir()
+    _git(
+        worker,
+        "clone",
+        "-q",
+        "--depth",
+        "1",
+        case.source.as_uri(),
+        str(worker / "layers/core"),
+    )
+    worker_layer = worker / "layers/core"
+    _git(worker_layer, "remote", "set-url", "origin", str(case.source))
+    assert _git(worker_layer, "log", "--format=%H") == case.target
+    layers = create_autospec(BitbakeLayers, instance=True)
+    layers.show_layers.side_effect = lambda workspace: [
+        LayerInfo("core", workspace.root / "layers/core", 5)
+    ]
+    monkeypatch.setattr(cli, "BitbakeLayers", lambda: layers)
+    case.workflow.configure(workspace_roots=[str(root), str(worker)])
+
+    assert case.workflow.run("patch") == 1
+
+    assert _git(worker_layer, "rev-parse", "HEAD") == case.target
+    assert case.workflow.pull_requests.created == []
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert "not locally available or advertised" in caplog.text.lower()
+
+
 @pytest.mark.parametrize(
     ("invalid", "reason"),
     [
