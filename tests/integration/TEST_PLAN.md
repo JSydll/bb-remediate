@@ -113,7 +113,7 @@ draft and ready transitions.
 | F5 | Invalid cherry-pick evidence or out-of-scope changes | Reject missing, unadvertised, mismatched or unsafe commits and paths without publishing a layer PR. | done |
 | F6 | Layer branch or setup changes concurrently | Refuse unsafe publication, pinning or cleanup without overwriting remote work. | done |
 | F7 | Failure after downstream branch publication | A rerun recovers an unambiguous proposal without repeating the cherry-pick; ambiguous or missing evidence requires manual resolution. | done |
-| F8 | Product publication and downstream cleanup | Delete the downstream branch only after safe recovery is verified; retain it and report an error otherwise. | open |
+| F8 | Product publication and downstream cleanup | Delete the downstream branch only after safe recovery is verified; retain it and report an error otherwise. | done |
 
 ## G. Strategy reassessment and evidence
 
