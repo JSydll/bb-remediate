@@ -45,9 +45,17 @@ class LocalPullRequests:
             self.creation_failures -= 1
             return ""
         identifier = f"PR-{len(self.reviews) + 1}"
+        line = _git(workspace, "ls-remote", "--heads", "origin", source_branch)
+        assert line, f"Source branch {source_branch} was not published"
         self.reviews[identifier] = LocalReview(
             _git(workspace, "remote", "get-url", "origin"),
-            PullRequest("OPEN", source_branch, target_branch, draft),
+            PullRequest(
+                "OPEN",
+                source_branch,
+                target_branch,
+                draft,
+                source_revision=line.split()[0],
+            ),
             title,
             body,
         )
@@ -59,8 +67,9 @@ class LocalPullRequests:
         assert entry.repository == _git(workspace, "remote", "get-url", "origin")
         branch = entry.review.source_branch
         line = _git(workspace, "ls-remote", "--heads", "origin", branch)
-        head = line.split()[0] if line else ""
-        return replace(entry.review, source_revision=head)
+        if line:
+            entry.review = replace(entry.review, source_revision=line.split()[0])
+        return entry.review
 
     def mark_ready(self, workspace: Path, pull_request: str) -> None:
         """Mark a draft ready after checking its repository."""

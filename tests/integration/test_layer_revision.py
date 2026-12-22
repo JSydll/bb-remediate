@@ -838,6 +838,9 @@ def test_downstream_cleanup_requires_recoverable_upstream_evidence(
     remaining = _git(case.source, "branch", "--list", review.source_branch)
     if recoverable:
         assert remaining == ""
+        deleted_branch_review = backend.get_pull_request(case.layer, "PR-1")
+        assert deleted_branch_review.source_revision == review.source_revision
+        assert deleted_branch_review.merged_revision == landed
     else:
         assert remaining == review.source_branch
         assert (
