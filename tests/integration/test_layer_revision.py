@@ -1,5 +1,6 @@
 """Layer revision workflow with isolated local Git repositories."""
 
+import json
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,8 @@ class RevisionCase:
     base: str
     target: str
     bitbake: Mock
+    setup_type: str
+    setup_path: str
 
 
 def _remote_git(case: RevisionCase, *args: str) -> str:
@@ -38,9 +41,11 @@ def _remote_git(case: RevisionCase, *args: str) -> str:
 
 @pytest.fixture
 def revision_case(
-    workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+    workflow: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
 ) -> RevisionCase:
-    """Create local product and submodule remotes with a reviewed revision."""
+    """Create local product and layer remotes with a reviewed revision."""
     root = workflow.workspace
     parent = root.parent
     source = parent / "layer-source"
@@ -62,18 +67,55 @@ def revision_case(
     _git(root, "config", "user.email", "test@example.com")
     _git(root, "config", "user.name", "Integration Test")
     _git(root, "remote", "add", "origin", str(product_remote))
-    _git(
-        root,
-        "-c",
-        "protocol.file.allow=always",
-        "submodule",
-        "add",
-        "-q",
-        str(source),
-        "layers/core",
-    )
+    setup_type = getattr(request, "param", "submodules")
     layer = root / "layers/core"
+    if setup_type == "submodules":
+        _git(
+            root,
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            str(source),
+            "layers/core",
+        )
+        setup_path = "layers/core"
+        setup_config = {"type": "submodules"}
+    else:
+        layer.parent.mkdir()
+        _git(root, "clone", "-q", str(source), str(layer))
+        (root / ".gitignore").write_text("layers/\n", encoding="utf-8")
+        if setup_type == "kas":
+            setup_path = "kas.yml"
+            (root / setup_path).write_text(
+                "header:\n  version: 14\nrepos:\n  core:\n"
+                f"    url: '{source}'\n    commit: '{base}'\n",
+                encoding="utf-8",
+            )
+        else:
+            setup_path = "sources.json"
+            (root / setup_path).write_text(
+                json.dumps(
+                    {
+                        "sources": {
+                            "core": {"git-remote": {"uri": str(source), "rev": base}}
+                        }
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+        setup_config = {
+            "type": setup_type,
+            "path": setup_path,
+            "work_dir": "layers",
+        }
+        _git(root, "add", ".gitignore", setup_path)
     _git(layer, "checkout", "-q", "--detach", base)
+    if setup_type == "submodules":
+        _git(root, "add", ".gitmodules", setup_path)
 
     package_record = yaml.safe_load(
         (Path(__file__).parent / "test_data/package-record.yaml").read_text(
@@ -98,7 +140,7 @@ def revision_case(
         ),
         encoding="utf-8",
     )
-    _git(root, "add", ".gitmodules", "layers/core", "remediation-records")
+    _git(root, "add", "remediation-records")
     _git(root, "commit", "-qm", "Approve layer revision")
     _git(root, "push", "-q", "-u", "origin", "main")
 
@@ -111,14 +153,27 @@ def revision_case(
     monkeypatch.setattr(cli, "GitClient", GitClient)
     monkeypatch.setattr(cli, "Bitbake", lambda: bitbake)
     monkeypatch.setattr(cli, "BitbakeLayers", lambda: layers)
-    workflow.configure(patching={"layer_setup": {"type": "submodules"}})
-    return RevisionCase(workflow, product_remote, layer, source, base, target, bitbake)
+    workflow.configure(patching={"layer_setup": setup_config})
+    return RevisionCase(
+        workflow,
+        product_remote,
+        layer,
+        source,
+        base,
+        target,
+        bitbake,
+        setup_type,
+        setup_path,
+    )
 
 
+@pytest.mark.parametrize(
+    "revision_case", ["submodules", "kas", "bitbake-setup"], indirect=True
+)
 def test_reviewed_layer_revision_is_built_and_published(
     revision_case: RevisionCase,
 ) -> None:
-    """Validate the target and publish only its product gitlink change."""
+    """Validate the target and publish only its product setup pin change."""
     case = revision_case
     assert case.workflow.run("patch") == 0
 
@@ -127,13 +182,25 @@ def test_reviewed_layer_revision_is_built_and_published(
     assert _remote_git(case, "rev-parse", review.source_branch) == _git(
         case.workflow.workspace, "rev-parse", f"origin/{review.source_branch}"
     )
-    assert _remote_git(case, "diff", "--name-only", "main", review.source_branch) == (
-        "layers/core"
-    )
     assert (
-        _remote_git(case, "rev-parse", f"{review.source_branch}:layers/core")
-        == case.target
+        _remote_git(case, "diff", "--name-only", "main", review.source_branch)
+        == case.setup_path
     )
+    if case.setup_type == "submodules":
+        assert (
+            _remote_git(case, "rev-parse", f"{review.source_branch}:layers/core")
+            == case.target
+        )
+    else:
+        contents = _remote_git(
+            case, "show", f"{review.source_branch}:{case.setup_path}"
+        )
+        if case.setup_type == "kas":
+            assert yaml.safe_load(contents)["repos"]["core"]["commit"] == case.target
+        else:
+            assert json.loads(contents)["sources"]["core"]["git-remote"]["rev"] == (
+                case.target
+            )
     case.bitbake.verify_recipe_versions.assert_called_once()
     args = case.bitbake.verify_recipe_versions.call_args.args
     assert args[1:] == (case.layer, {"demo": ["2.0"]})
