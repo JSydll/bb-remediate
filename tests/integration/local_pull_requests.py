@@ -28,6 +28,7 @@ class LocalPullRequests:
 
     def __init__(self) -> None:
         self.reviews: dict[str, LocalReview] = {}
+        self.creation_failures = 0
 
     def create_pull_request(
         self,
@@ -40,6 +41,9 @@ class LocalPullRequests:
         draft: bool = False,
     ) -> str:
         """Create a review for an already-pushed branch."""
+        if self.creation_failures:
+            self.creation_failures -= 1
+            return ""
         identifier = f"PR-{len(self.reviews) + 1}"
         self.reviews[identifier] = LocalReview(
             _git(workspace, "remote", "get-url", "origin"),

@@ -665,3 +665,51 @@ def test_closed_downstream_review_keeps_product_draft_unchanged(
     assert "closed without merging" in caplog.text
     case.bitbake.verify_recipe_versions.assert_not_called()
     case.bitbake.build_image.assert_not_called()
+
+
+def test_downstream_pr_creation_failure_recovers_published_layer_branch(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A later run recovers the published proposal instead of cherry-picking again."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    backend.creation_failures = 1
+
+    assert case.workflow.run("patch") == 1
+
+    branch = _git(case.source, "branch", "--list", "bb-remediate/patch/*")
+    assert branch
+    initial_head = _git(case.source, "rev-parse", branch)
+    assert backend.reviews == {}
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+
+    assert case.workflow.run("patch") == 0
+
+    assert _git(case.source, "rev-parse", branch) == initial_head
+    layer_review = backend.get_pull_request(case.layer, "PR-1")
+    product_review = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    assert layer_review.source_branch == branch
+    assert layer_review.source_revision == initial_head
+    assert product_review.draft
+
+
+def test_ambiguous_downstream_review_history_is_not_resumed(
+    revision_case: RevisionCase,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Multiple matching downstream reviews require manual reconciliation."""
+    case = revision_case
+    backend = _enable_cherry_pick(case, monkeypatch)
+    assert case.workflow.run("patch") == 0
+    layer_review = backend.get_pull_request(case.layer, "PR-1")
+    product_before = backend.get_pull_request(case.workflow.workspace, "PR-2")
+    backend.create_pull_request(
+        case.layer, layer_review.source_branch, "stable", "Duplicate", ""
+    )
+
+    assert case.workflow.run("patch") == 1
+
+    assert "Ambiguous downstream pull-request history" in caplog.text
+    assert backend.get_pull_request(case.workflow.workspace, "PR-2") == product_before
+    assert backend.get_pull_request(case.layer, "PR-1") == layer_review
