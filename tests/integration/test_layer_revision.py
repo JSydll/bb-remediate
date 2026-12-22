@@ -394,3 +394,49 @@ def test_layer_revision_accounts_for_all_approved_findings(
         assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
         case.bitbake.verify_recipe_versions.assert_not_called()
         case.bitbake.build.assert_not_called()
+
+
+@pytest.mark.parametrize("dirty", [False, True])
+def test_layer_revision_synchronizes_isolated_workspaces(
+    revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch, dirty: bool
+) -> None:
+    """Keep the worker and staging layer checkouts aligned without losing edits."""
+    case = revision_case
+    root = case.workflow.workspace
+    worker = root.parent / "layer-worker"
+    _git(root.parent, "clone", "-q", str(case.product_remote), str(worker))
+    _git(worker, "config", "user.email", "test@example.com")
+    _git(worker, "config", "user.name", "Integration Test")
+    _git(
+        worker,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "update",
+        "--init",
+        "-q",
+    )
+    worker_layer = worker / "layers/core"
+    if dirty:
+        (worker_layer / "demo.bb").write_text("local edits\n", encoding="utf-8")
+    layers = create_autospec(BitbakeLayers, instance=True)
+    layers.show_layers.side_effect = lambda workspace: [
+        LayerInfo("core", workspace.root / "layers/core", 5)
+    ]
+    monkeypatch.setattr(cli, "BitbakeLayers", lambda: layers)
+    case.workflow.configure(workspace_roots=[str(root), str(worker)])
+
+    assert case.workflow.run("patch") == (1 if dirty else 0)
+
+    if dirty:
+        assert (worker_layer / "demo.bb").read_text(encoding="utf-8") == "local edits\n"
+        assert case.workflow.pull_requests.created == []
+        assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    else:
+        assert _git(worker_layer, "rev-parse", "HEAD") == case.target
+        assert _git(case.layer, "rev-parse", "HEAD") == case.target
+        assert _git(root, "rev-parse", "HEAD:layers/core") == case.target
+        assert [pr.source_branch for pr in case.workflow.pull_requests.created] == [
+            "bb-remediate/patch/layer/core"
+        ]
+        assert case.bitbake.build_image.call_args.args[0].root == root
