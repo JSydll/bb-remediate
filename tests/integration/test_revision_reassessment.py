@@ -41,6 +41,7 @@ def _fixed_version_change(task: LayerRemediationTask) -> PatchResult:
     )
 
 
+@pytest.mark.case(id="STRATEGY-REVIEW-FIXED-VERSION-CHANGE")
 def test_changed_fixed_version_updates_existing_record_for_review(
     workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -69,6 +70,7 @@ def test_changed_fixed_version_updates_existing_record_for_review(
     patcher.patch.assert_called_once()
 
 
+@pytest.mark.case(id="STRATEGY-PRESERVE-PUBLISHED-OR-STALE-PATCH")
 @pytest.mark.parametrize("conflict", ["stale", "published"])
 def test_revision_reassessment_never_overwrites_concurrent_work(
     workflow: WorkflowEnv,

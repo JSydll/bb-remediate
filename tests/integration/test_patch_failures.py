@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 from environment import RECIPE, WorkflowEnv
 
 PATCH_PREFIX = "bb-remediate/patch/"
@@ -20,6 +21,7 @@ def _branch(recipe: str) -> str:
     return f"{PATCH_PREFIX}{recipe}"
 
 
+@pytest.mark.case(id="PATCH-NO-APPROVED-RECORDS")
 def test_patch_without_approved_records_does_nothing(
     workflow: WorkflowEnv,
 ) -> None:
@@ -31,6 +33,7 @@ def test_patch_without_approved_records_does_nothing(
     assert workflow.pull_requests.created == []
 
 
+@pytest.mark.case(id="PATCH-RECOVER-PR-CREATION")
 def test_pull_request_failure_is_recovered_without_repatching(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -47,6 +50,7 @@ def test_pull_request_failure_is_recovered_without_repatching(
     assert workflow.pull_requests.branches() == [_branch(RECIPE)]
 
 
+@pytest.mark.case(id="PATCH-CODE-PATCHER-FAILURE")
 def test_failing_code_patch_publishes_nothing_and_blocks_later_runs(
     workflow: WorkflowEnv,
 ) -> None:
@@ -71,6 +75,7 @@ def test_failing_code_patch_publishes_nothing_and_blocks_later_runs(
     assert len(workflow.code_patcher.patched) == 1
 
 
+@pytest.mark.case(id="PATCH-KEEP-FIRST-PR-ON-LATER-BUILD-FAILURE")
 def test_failing_second_staging_build_keeps_the_first_pull_request(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -89,6 +94,7 @@ def test_failing_second_staging_build_keeps_the_first_pull_request(
     assert statuses == {ALPHA: "open", BETA: "pending"}
 
 
+@pytest.mark.case(id="PATCH-RETRY-STAGING-BUILD")
 def test_staging_build_failure_is_retried_on_the_next_run(
     workflow: WorkflowEnv,
 ) -> None:
@@ -104,6 +110,7 @@ def test_staging_build_failure_is_retried_on_the_next_run(
     assert workflow.pull_requests.branches() == [_branch(RECIPE)]
 
 
+@pytest.mark.case(id="SCHED-STOP-ON-REBASE-CONFLICT")
 def test_rebase_conflict_with_main_stops_the_run(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -120,6 +127,7 @@ def test_rebase_conflict_with_main_stops_the_run(
     assert workflow.git.remote_head(_branch(BETA)) == beta_head
 
 
+@pytest.mark.case(id="SCHED-PRESERVE-CONCURRENT-BRANCH-CHANGE")
 def test_pending_branch_changed_by_someone_else_is_not_rebased(
     workflow: WorkflowEnv,
 ) -> None:
@@ -135,6 +143,7 @@ def test_pending_branch_changed_by_someone_else_is_not_rebased(
     assert workflow.pull_requests.branches() == []
 
 
+@pytest.mark.case(id="SCHED-STOP-ON-REJECTED-FORCE-PUSH")
 def test_rejected_force_push_after_rebase_stops_the_run(
     workflow: WorkflowEnv,
 ) -> None:
@@ -149,6 +158,7 @@ def test_rejected_force_push_after_rebase_stops_the_run(
     assert workflow.pull_requests.branches() == []
 
 
+@pytest.mark.case(id="PATCH-BLOCK-STALE-RECORD")
 def test_record_changed_on_main_after_branch_creation_blocks_the_patch(
     workflow: WorkflowEnv,
 ) -> None:
@@ -165,6 +175,7 @@ def test_record_changed_on_main_after_branch_creation_blocks_the_patch(
     assert workflow.pull_requests.branches() == []
 
 
+@pytest.mark.case(id="PATCH-REMOTE-UNAVAILABLE")
 def test_patch_fails_when_main_cannot_be_fetched(workflow: WorkflowEnv) -> None:
     """An unreachable remote aborts before any patching."""
     workflow.seed_record()
@@ -176,6 +187,7 @@ def test_patch_fails_when_main_cannot_be_fetched(workflow: WorkflowEnv) -> None:
     assert workflow.pull_requests.created == []
 
 
+@pytest.mark.case(id="PATCH-DIRTY-WORKSPACE")
 def test_patch_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
     """Uncommitted local changes are never overwritten."""
     workflow.seed_record()
@@ -186,6 +198,7 @@ def test_patch_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
     assert workflow.code_patcher.patched == []
 
 
+@pytest.mark.case(id="SCHED-REQUIRE-REMOTE-PATCH-BRANCH")
 def test_local_only_patch_branch_requires_manual_resolution(
     workflow: WorkflowEnv,
 ) -> None:
@@ -203,6 +216,7 @@ def test_local_only_patch_branch_requires_manual_resolution(
     assert workflow.git.pushed(workflow.workspace) == set()
 
 
+@pytest.mark.case(id="SCHED-REJECT-CORRUPT-ORDER-STATE")
 def test_corrupt_patch_order_state_fails_the_run(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -216,6 +230,7 @@ def test_corrupt_patch_order_state_fails_the_run(
     assert workflow.code_patcher.patched == []
 
 
+@pytest.mark.case(id="SCHED-SKIP-LEGACY-ORDER-ENTRIES")
 def test_legacy_patch_order_entries_are_skipped(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:

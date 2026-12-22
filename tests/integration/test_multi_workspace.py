@@ -1,8 +1,10 @@
 """Workflow scheduling across isolated patch workspaces."""
 
+import pytest
 from environment import WorkflowEnv
 
 
+@pytest.mark.case(id="SCHED-MULTI-WORKSPACE")
 def test_workers_patch_separately_and_staging_integrates_in_priority_order(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:

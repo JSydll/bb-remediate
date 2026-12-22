@@ -4,6 +4,7 @@ import pytest
 from environment import WorkflowEnv
 
 
+@pytest.mark.case(id="STRATEGY-REJECT-UNAVAILABLE-OR-EXHAUSTED")
 @pytest.mark.parametrize("condition", ["disabled", "exhausted"])
 def test_unavailable_strategy_does_not_run_unapproved_fallback(
     workflow: WorkflowEnv, caplog: pytest.LogCaptureFixture, condition: str
@@ -30,6 +31,7 @@ def test_unavailable_strategy_does_not_run_unapproved_fallback(
 
 
 @pytest.mark.known_gap
+@pytest.mark.case(id="STRATEGY-REJECT-UNAVAILABLE-OR-EXHAUSTED")
 def test_exhausted_strategy_reports_manual_resolution(
     workflow: WorkflowEnv, caplog: pytest.LogCaptureFixture
 ) -> None:

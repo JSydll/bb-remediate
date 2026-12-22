@@ -170,6 +170,8 @@ def revision_case(
     )
 
 
+@pytest.mark.case(id="LAYER-PUBLISH-APPROVED-REVISION")
+@pytest.mark.case(id="LAYER-UPDATE-SUPPORTED-SETUP-PIN")
 @pytest.mark.parametrize(
     "revision_case", ["submodules", "kas", "bitbake-setup"], indirect=True
 )
@@ -212,6 +214,7 @@ def test_reviewed_layer_revision_is_built_and_published(
     case.bitbake.build_image.assert_called_once()
 
 
+@pytest.mark.case(id="LAYER-REJECT-INVALID-RECIPE-OR-BUILD")
 @pytest.mark.parametrize("failure", ["version", "build"])
 def test_invalid_layer_revision_is_not_published(
     revision_case: RevisionCase, failure: str
@@ -239,6 +242,7 @@ def test_invalid_layer_revision_is_not_published(
         case.bitbake.build.assert_not_called()
 
 
+@pytest.mark.case(id="LAYER-REJECT-STALE-OR-UNADVERTISED-REVISION")
 @pytest.mark.parametrize("condition", ["unadvertised", "changed_base"])
 def test_stale_layer_revision_is_not_published(
     revision_case: RevisionCase, condition: str
@@ -270,6 +274,7 @@ def test_stale_layer_revision_is_not_published(
     case.bitbake.build.assert_not_called()
 
 
+@pytest.mark.case(id="LAYER-UPDATE-KAS-INCLUDE-SAFELY")
 @pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
 def test_kas_revision_updates_only_effective_included_pin(
     revision_case: RevisionCase,
@@ -314,6 +319,7 @@ def test_kas_revision_updates_only_effective_included_pin(
     assert f"'{case.target}' # effective pin" in pin
 
 
+@pytest.mark.case(id="LAYER-UPDATE-KAS-INCLUDE-SAFELY")
 @pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
 def test_kas_unsupported_include_blocks_layer_work(
     revision_case: RevisionCase, caplog: pytest.LogCaptureFixture
@@ -340,6 +346,7 @@ def test_kas_unsupported_include_blocks_layer_work(
     case.bitbake.verify_recipe_versions.assert_not_called()
 
 
+@pytest.mark.case(id="LAYER-COVER-APPROVED-FINDINGS")
 @pytest.mark.parametrize("fully_covered", [True, False])
 def test_layer_revision_accounts_for_all_approved_findings(
     revision_case: RevisionCase, fully_covered: bool
@@ -399,6 +406,7 @@ def test_layer_revision_accounts_for_all_approved_findings(
         case.bitbake.build.assert_not_called()
 
 
+@pytest.mark.case(id="LAYER-SYNCHRONIZE-MULTI-WORKSPACE")
 @pytest.mark.parametrize("dirty", [False, True])
 def test_layer_revision_synchronizes_isolated_workspaces(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch, dirty: bool
@@ -445,6 +453,7 @@ def test_layer_revision_synchronizes_isolated_workspaces(
         assert case.bitbake.build_image.call_args.args[0].root == root
 
 
+@pytest.mark.case(id="LAYER-SYNCHRONIZE-MULTI-WORKSPACE")
 @pytest.mark.parametrize("revision_case", ["kas"], indirect=True)
 def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
     revision_case: RevisionCase,
@@ -484,6 +493,7 @@ def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
     assert "not locally available or advertised" in caplog.text.lower()
 
 
+@pytest.mark.case(id="DOWNSTREAM-REJECT-INVALID-CHERRY-PICK")
 @pytest.mark.parametrize(
     ("invalid", "reason"),
     [
@@ -585,6 +595,7 @@ def _enable_cherry_pick(
     return backend
 
 
+@pytest.mark.case(id="DOWNSTREAM-PUBLISH-APPROVED-CHERRY-PICK")
 def test_downstream_cherry_pick_opens_layer_review_and_draft_product_review(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -613,6 +624,7 @@ def test_downstream_cherry_pick_opens_layer_review_and_draft_product_review(
     case.bitbake.build_image.assert_called()
 
 
+@pytest.mark.case(id="DOWNSTREAM-RESUME-OPEN-PR")
 def test_pending_downstream_review_resumes_without_duplicate_publication(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -631,6 +643,7 @@ def test_pending_downstream_review_resumes_without_duplicate_publication(
     assert product_before.draft
 
 
+@pytest.mark.case(id="DOWNSTREAM-REPIN-ON-MERGE")
 @pytest.mark.parametrize("merge_style", ["merge", "squash", "rebase"])
 def test_merged_downstream_review_repins_and_readies_product(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch, merge_style: str
@@ -683,6 +696,7 @@ def test_merged_downstream_review_repins_and_readies_product(
     assert landed in built_pins
 
 
+@pytest.mark.case(id="DOWNSTREAM-KEEP-DRAFT-ON-CLOSE")
 def test_closed_downstream_review_keeps_product_draft_unchanged(
     revision_case: RevisionCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -706,6 +720,7 @@ def test_closed_downstream_review_keeps_product_draft_unchanged(
     case.bitbake.build_image.assert_not_called()
 
 
+@pytest.mark.case(id="DOWNSTREAM-RECOVER-PUBLISHED-BRANCH")
 def test_downstream_pr_creation_failure_recovers_published_layer_branch(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -732,6 +747,7 @@ def test_downstream_pr_creation_failure_recovers_published_layer_branch(
     assert product_review.draft
 
 
+@pytest.mark.case(id="DOWNSTREAM-RECOVER-PUBLISHED-BRANCH")
 def test_ambiguous_downstream_review_history_is_not_resumed(
     revision_case: RevisionCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -754,6 +770,7 @@ def test_ambiguous_downstream_review_history_is_not_resumed(
     assert backend.get_pull_request(case.layer, "PR-1") == layer_review
 
 
+@pytest.mark.case(id="DOWNSTREAM-PRESERVE-CONCURRENT-CHANGES")
 def test_changed_downstream_branch_does_not_update_product(
     revision_case: RevisionCase,
     monkeypatch: pytest.MonkeyPatch,
@@ -778,6 +795,8 @@ def test_changed_downstream_branch_does_not_update_product(
     assert "Downstream proposal differs from approved commit" in caplog.text
 
 
+@pytest.mark.case(id="DOWNSTREAM-PRESERVE-CONCURRENT-CHANGES")
+@pytest.mark.case(id="LAYER-REJECT-STALE-OR-UNADVERTISED-REVISION")
 def test_changed_layer_setup_is_not_published_or_overwritten(
     revision_case: RevisionCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -807,6 +826,7 @@ def test_changed_layer_setup_is_not_published_or_overwritten(
     case.bitbake.build.assert_called_once()
 
 
+@pytest.mark.case(id="DOWNSTREAM-CLEANUP-AFTER-RECOVERY")
 @pytest.mark.parametrize("recoverable", [True, False])
 def test_downstream_cleanup_requires_recoverable_upstream_evidence(
     revision_case: RevisionCase,

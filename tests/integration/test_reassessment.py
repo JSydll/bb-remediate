@@ -18,6 +18,7 @@ def _approve_and_add_new_finding(workflow: WorkflowEnv) -> None:
     workflow.write_sbom({RECIPE: ("1.2", [CVE_APPROVED, CVE_NEW])})
 
 
+@pytest.mark.case(id="COORD-PENDING-ASSESSMENT-BLOCKS-PATCH")
 def test_open_assessment_blocks_patching_of_the_same_recipe(
     workflow: WorkflowEnv,
 ) -> None:
@@ -32,6 +33,7 @@ def test_open_assessment_blocks_patching_of_the_same_recipe(
     assert len(workflow.pull_requests.created) == 1
 
 
+@pytest.mark.case(id="COORD-MERGED-ASSESSMENT-RESUMES-PATCH")
 def test_patching_resumes_once_the_assessment_is_merged(
     workflow: WorkflowEnv,
 ) -> None:
@@ -48,6 +50,7 @@ def test_patching_resumes_once_the_assessment_is_merged(
     assert len(workflow.pull_requests.created) == 2
 
 
+@pytest.mark.case(id="STRATEGY-REVIEW-ALTERNATIVE")
 def test_failed_upstream_patch_requires_review_of_updated_strategy(
     workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -82,6 +85,7 @@ def test_failed_upstream_patch_requires_review_of_updated_strategy(
     assert workflow.pull_requests.branches() == [f"bb-remediate/patch/{RECIPE}"]
 
 
+@pytest.mark.case(id="STRATEGY-REVIEW-ALTERNATIVE")
 def test_unrelated_package_proceeds_while_strategy_review_is_pending(
     workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:

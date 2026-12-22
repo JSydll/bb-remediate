@@ -2,6 +2,7 @@
 
 import json
 
+import pytest
 import yaml
 from environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
 
@@ -18,6 +19,7 @@ def _assert_no_patching_or_build(workflow: WorkflowEnv) -> None:
     assert workflow.devtool.mock_calls == []
 
 
+@pytest.mark.case(id="ASSESS-PUBLISH-FINDING")
 def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None:
     """``assess`` persists a record and opens one assessment pull request."""
     assert workflow.run("assess") == 0
@@ -46,6 +48,7 @@ def test_assess_publishes_record_and_pull_request(workflow: WorkflowEnv) -> None
     _assert_no_patching_or_build(workflow)
 
 
+@pytest.mark.case(id="PATCH-PUBLISH-APPROVED-RECORD")
 def test_patch_publishes_branch_and_pull_request(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -101,6 +104,7 @@ def test_patch_publishes_branch_and_pull_request(
     assert workflow.agent_cli.mock_calls == []
 
 
+@pytest.mark.case(id="PATCH-REJECT-STAGING-BUILD")
 def test_patch_stops_when_staging_build_fails(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:

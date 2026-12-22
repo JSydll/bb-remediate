@@ -1,5 +1,6 @@
 """Patch ordering, the one-open-pull-request rule and resuming across runs."""
 
+import pytest
 from environment import WorkflowEnv
 
 PATCH_PREFIX = "bb-remediate/patch/"
@@ -31,6 +32,7 @@ def _statuses(workflow: WorkflowEnv, filename: str) -> dict[str, str]:
     return {entry["task"]: entry["status"] for entry in workflow.patch_order(filename)}
 
 
+@pytest.mark.case(id="SCHED-OPEN-FIRST-PR")
 def test_only_the_highest_priority_patch_opens_a_pull_request(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -58,6 +60,7 @@ def test_only_the_highest_priority_patch_opens_a_pull_request(
     }
 
 
+@pytest.mark.case(id="SCHED-OPEN-PR-RERUN")
 def test_rerun_with_open_pull_request_changes_nothing(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -73,6 +76,7 @@ def test_rerun_with_open_pull_request_changes_nothing(
     assert workflow.patch_order(patch_order_filename) == before
 
 
+@pytest.mark.case(id="SCHED-ADVANCE-AFTER-MERGE")
 def test_next_pull_request_opens_after_merge_on_a_rebased_branch(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -99,6 +103,7 @@ def test_next_pull_request_opens_after_merge_on_a_rebased_branch(
     }
 
 
+@pytest.mark.case(id="SCHED-SKIP-CLOSED-PR")
 def test_closed_pull_request_is_skipped_and_the_next_one_opens(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
@@ -117,6 +122,7 @@ def test_closed_pull_request_is_skipped_and_the_next_one_opens(
     assert len(workflow.code_patcher.patched) == 2
 
 
+@pytest.mark.case(id="SCHED-PRIORITIZE-NEW-WORK")
 def test_new_higher_priority_patch_goes_ahead_of_pending_work(
     workflow: WorkflowEnv, patch_order_filename: str
 ) -> None:
