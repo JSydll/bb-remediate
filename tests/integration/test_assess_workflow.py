@@ -15,6 +15,7 @@ def _two_recipes(workflow: WorkflowEnv) -> None:
     )
 
 
+@pytest.mark.case(id="ASSESS-RERUN-IDEMPOTENT")
 def test_assess_rerun_does_not_open_duplicate_pull_requests(
     workflow: WorkflowEnv,
 ) -> None:
@@ -26,6 +27,7 @@ def test_assess_rerun_does_not_open_duplicate_pull_requests(
     assert len(workflow.pull_requests.created) == 1
 
 
+@pytest.mark.case(id="ASSESS-SEPARATE-RECIPE-PR")
 def test_assess_opens_independent_pull_requests_per_recipe(
     workflow: WorkflowEnv,
 ) -> None:
@@ -54,6 +56,7 @@ def test_assess_opens_independent_pull_requests_per_recipe(
         assert not (set(tree) - paths)
 
 
+@pytest.mark.case(id="ASSESS-SKIP-RECORDED-FINDING")
 def test_assess_skips_findings_already_recorded_on_main(
     workflow: WorkflowEnv,
 ) -> None:
@@ -67,6 +70,7 @@ def test_assess_skips_findings_already_recorded_on_main(
     assert workflow.pull_requests.branches() == [f"{ASSESSMENT_PREFIX}beta"]
 
 
+@pytest.mark.case(id="ASSESS-NEW-FINDING-EXISTING-RECIPE")
 def test_assess_assesses_a_new_finding_of_an_already_assessed_recipe(
     workflow: WorkflowEnv,
 ) -> None:
@@ -80,6 +84,7 @@ def test_assess_assesses_a_new_finding_of_an_already_assessed_recipe(
     assert list(task.records) == ["CVE-2025-0002"]
 
 
+@pytest.mark.case(id="ASSESS-ATOMIC-FAILURE")
 def test_assess_publishes_nothing_when_one_assessment_fails(
     workflow: WorkflowEnv,
 ) -> None:
@@ -93,6 +98,7 @@ def test_assess_publishes_nothing_when_one_assessment_fails(
     assert workflow.git.pushed(workflow.workspace) == set()
 
 
+@pytest.mark.case(id="ASSESS-MISSING-SBOM")
 def test_assess_fails_on_missing_sbom(workflow: WorkflowEnv) -> None:
     """A missing SBOM is a configuration error without side effects."""
     workflow.config_path.with_name("sbom.spdx.json").unlink()
@@ -103,6 +109,7 @@ def test_assess_fails_on_missing_sbom(workflow: WorkflowEnv) -> None:
     assert workflow.pull_requests.created == []
 
 
+@pytest.mark.case(id="ASSESS-REMOTE-UNAVAILABLE")
 def test_assess_fails_when_main_cannot_be_fetched(workflow: WorkflowEnv) -> None:
     """An unreachable remote aborts assessment before the agent runs."""
     workflow.git.fail("fetch_ref", "main", times=10)
@@ -113,6 +120,7 @@ def test_assess_fails_when_main_cannot_be_fetched(workflow: WorkflowEnv) -> None
     assert workflow.pull_requests.created == []
 
 
+@pytest.mark.case(id="ASSESS-DIRTY-WORKSPACE")
 def test_assess_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
     """Uncommitted changes in a workspace are never touched."""
     (workflow.workspace / "local-change.txt").write_text("wip", encoding="utf-8")
@@ -123,6 +131,7 @@ def test_assess_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
     assert workflow.git.pushed(workflow.workspace) == set()
 
 
+@pytest.mark.case(id="CLI-INVALID-WORKFLOW-CONFIG")
 def test_assess_fails_on_invalid_workflow_config(workflow: WorkflowEnv) -> None:
     """A schema violation fails before any collaborator is used."""
     workflow.configure(max_workers=0)
@@ -132,6 +141,7 @@ def test_assess_fails_on_invalid_workflow_config(workflow: WorkflowEnv) -> None:
     assert workflow.assessor.assessed == []
 
 
+@pytest.mark.case(id="ASSESS-PR-CREATION-FAILURE")
 def test_assess_fails_when_pull_request_cannot_be_opened(
     workflow: WorkflowEnv,
 ) -> None:
@@ -144,6 +154,7 @@ def test_assess_fails_when_pull_request_cannot_be_opened(
 
 
 @pytest.mark.known_gap
+@pytest.mark.case(id="ASSESS-RECOVER-PR-CREATION")
 def test_assess_rerun_opens_pull_request_after_transient_failure(
     workflow: WorkflowEnv,
 ) -> None:

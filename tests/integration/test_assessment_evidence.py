@@ -16,6 +16,7 @@ from bb_remediate.adapters.vulnscout.worker import (
 )
 
 
+@pytest.mark.case(id="STRATEGY-NO-FIX-EVIDENCE")
 @pytest.mark.parametrize(
     "evidence",
     [

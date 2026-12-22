@@ -1,8 +1,10 @@
 """The combined ``run`` command and multi-workspace scheduling."""
 
+import pytest
 from environment import RECIPE, WorkflowEnv
 
 
+@pytest.mark.case(id="CLI-RUN-ASSESS-ONLY")
 def test_run_assesses_then_patches_only_after_approval(
     workflow: WorkflowEnv,
 ) -> None:
@@ -14,6 +16,7 @@ def test_run_assesses_then_patches_only_after_approval(
     assert len(workflow.pull_requests.created) == 1
 
 
+@pytest.mark.case(id="CLI-RUN-APPROVED-RECORD")
 def test_run_patches_approved_records(workflow: WorkflowEnv) -> None:
     """With an approved record on main, ``run`` opens the patch pull request."""
     workflow.seed_record()

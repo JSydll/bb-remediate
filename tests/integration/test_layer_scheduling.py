@@ -14,6 +14,7 @@ from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
 
+@pytest.mark.case(id="SCHED-LAYER-BEFORE-PACKAGE")
 def test_layer_task_is_integrated_before_package_task(
     workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch, patch_order_filename: str
 ) -> None:

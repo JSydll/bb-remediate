@@ -11,6 +11,7 @@ from bb_remediate import cli
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 
 
+@pytest.mark.case(id="STRATEGY-UNAVAILABLE-PACKAGE-UPGRADE")
 @pytest.mark.parametrize(
     ("sbom_path", "reason"),
     [

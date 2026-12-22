@@ -23,7 +23,7 @@ bb-remediate = "bb_remediate.cli:main"
 
 [project.optional-dependencies]
 test = [
-    "pytest>=8.0",
+    "pytest>=8.3",
     "ruff>=0.8",
 ]
 docs = [
@@ -45,5 +45,6 @@ testpaths = ["tests"]
 addopts = "-ra -m 'not known_gap'"
 markers = [
     "known_gap: desired behavior not yet implemented; excluded from default runs",
+    "case(id): integration test plan scenario ID",
 ]
 pythonpath = ["src"]
