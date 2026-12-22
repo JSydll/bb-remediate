@@ -1,0 +1,200 @@
+"""Layer revision workflow with isolated local Git repositories."""
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from unittest.mock import Mock, create_autospec
+
+import pytest
+import yaml
+from environment import RECIPE, VULNERABILITY, WorkflowEnv
+
+from bb_remediate import cli
+from bb_remediate.adapters.bitbake.bitbake import Bitbake
+from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
+from bb_remediate.adapters.git_client import GitClient
+
+
+def _git(path: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", *args], cwd=path, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+
+@dataclass
+class RevisionCase:
+    workflow: WorkflowEnv
+    product_remote: Path
+    layer: Path
+    source: Path
+    base: str
+    target: str
+    bitbake: Mock
+
+
+def _remote_git(case: RevisionCase, *args: str) -> str:
+    return _git(case.workflow.workspace, f"--git-dir={case.product_remote}", *args)
+
+
+@pytest.fixture
+def revision_case(
+    workflow: WorkflowEnv, monkeypatch: pytest.MonkeyPatch
+) -> RevisionCase:
+    """Create local product and submodule remotes with a reviewed revision."""
+    root = workflow.workspace
+    parent = root.parent
+    source = parent / "layer-source"
+    source.mkdir()
+    _git(source, "init", "-q", "--initial-branch=main")
+    _git(source, "config", "user.email", "test@example.com")
+    _git(source, "config", "user.name", "Integration Test")
+    (source / "demo.bb").write_text("version 1.2\n", encoding="utf-8")
+    _git(source, "add", "demo.bb")
+    _git(source, "commit", "-qm", "Initial recipe")
+    base = _git(source, "rev-parse", "HEAD")
+    (source / "demo.bb").write_text("version 2.0\n", encoding="utf-8")
+    _git(source, "commit", "-qam", "Update recipe")
+    target = _git(source, "rev-parse", "HEAD")
+
+    product_remote = parent / "product.git"
+    _git(parent, "init", "-q", "--bare", "--initial-branch=main", str(product_remote))
+    _git(root, "init", "-q", "--initial-branch=main")
+    _git(root, "config", "user.email", "test@example.com")
+    _git(root, "config", "user.name", "Integration Test")
+    _git(root, "remote", "add", "origin", str(product_remote))
+    _git(
+        root,
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        str(source),
+        "layers/core",
+    )
+    layer = root / "layers/core"
+    _git(layer, "checkout", "-q", "--detach", base)
+
+    package_record = yaml.safe_load(
+        (Path(__file__).parent / "test_data/package-record.yaml").read_text(
+            encoding="utf-8"
+        )
+    )
+    package_record.update(first_fixed_version="2.0", strategy="layer_revision_update")
+    workflow.records_dir.mkdir()
+    (workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml").write_text(
+        yaml.safe_dump(package_record), encoding="utf-8"
+    )
+    (workflow.records_dir / "layer-core.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "layer": "core",
+                "current_revision": base,
+                "recommended_revision": target,
+                "rationale": "Reviewed fix",
+                "side_effects": "Reviewed layer changes",
+                "affected_vulnerabilities": [VULNERABILITY],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _git(root, "add", ".gitmodules", "layers/core", "remediation-records")
+    _git(root, "commit", "-qm", "Approve layer revision")
+    _git(root, "push", "-q", "-u", "origin", "main")
+
+    bitbake = create_autospec(Bitbake, instance=True)
+    bitbake.verify_recipe_versions.return_value = ("demo: 2.0",)
+    bitbake.build.return_value = True
+    bitbake.build_image.return_value = True
+    layers = create_autospec(BitbakeLayers, instance=True)
+    layers.show_layers.return_value = [LayerInfo("core", layer, 5)]
+    monkeypatch.setattr(cli, "GitClient", GitClient)
+    monkeypatch.setattr(cli, "Bitbake", lambda: bitbake)
+    monkeypatch.setattr(cli, "BitbakeLayers", lambda: layers)
+    workflow.configure(patching={"layer_setup": {"type": "submodules"}})
+    return RevisionCase(workflow, product_remote, layer, source, base, target, bitbake)
+
+
+def test_reviewed_layer_revision_is_built_and_published(
+    revision_case: RevisionCase,
+) -> None:
+    """Validate the target and publish only its product gitlink change."""
+    case = revision_case
+    assert case.workflow.run("patch") == 0
+
+    (review,) = case.workflow.pull_requests.created
+    assert review.source_branch == "bb-remediate/patch/layer/core"
+    assert _remote_git(case, "rev-parse", review.source_branch) == _git(
+        case.workflow.workspace, "rev-parse", f"origin/{review.source_branch}"
+    )
+    assert _remote_git(case, "diff", "--name-only", "main", review.source_branch) == (
+        "layers/core"
+    )
+    assert (
+        _remote_git(case, "rev-parse", f"{review.source_branch}:layers/core")
+        == case.target
+    )
+    case.bitbake.verify_recipe_versions.assert_called_once()
+    args = case.bitbake.verify_recipe_versions.call_args.args
+    assert args[1:] == (case.layer, {"demo": ["2.0"]})
+    case.bitbake.build.assert_called_once()
+    assert case.bitbake.build.call_args.args[1] == "demo"
+    case.bitbake.build_image.assert_called_once()
+
+
+@pytest.mark.parametrize("failure", ["version", "build"])
+def test_invalid_layer_revision_is_not_published(
+    revision_case: RevisionCase, failure: str
+) -> None:
+    """Version or build failures cannot publish an unvalidated layer pin."""
+    case = revision_case
+    if failure == "version":
+        case.bitbake.verify_recipe_versions.side_effect = RuntimeError(
+            "version too old"
+        )
+    else:
+        case.bitbake.build.return_value = False
+
+    assert case.workflow.run("patch") == 1
+
+    assert not [
+        pr
+        for pr in case.workflow.pull_requests.created
+        if pr.source_branch.startswith("bb-remediate/patch/")
+    ]
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+    case.bitbake.build_image.assert_not_called()
+    if failure == "version":
+        case.bitbake.build.assert_not_called()
+
+
+@pytest.mark.parametrize("condition", ["unadvertised", "changed_base"])
+def test_stale_layer_revision_is_not_published(
+    revision_case: RevisionCase, condition: str
+) -> None:
+    """Reject a target or reviewed base no longer matching the layer setup."""
+    case = revision_case
+    if condition == "unadvertised":
+        (case.source / "demo.bb").write_text("version 3.0\n", encoding="utf-8")
+        _git(case.source, "commit", "-qam", "Move advertised tip")
+    else:
+        record_path = case.workflow.records_dir / "layer-core.yaml"
+        record = yaml.safe_load(record_path.read_text(encoding="utf-8"))
+        record["current_revision"] = case.target
+        record_path.write_text(yaml.safe_dump(record), encoding="utf-8")
+        _git(case.workflow.workspace, "add", "remediation-records/layer-core.yaml")
+        _git(case.workflow.workspace, "commit", "-qm", "Change reviewed base")
+        _git(case.workflow.workspace, "push", "-q", "origin", "main")
+
+    assert case.workflow.run("patch") == 1
+
+    assert not [
+        pr
+        for pr in case.workflow.pull_requests.created
+        if pr.source_branch.startswith("bb-remediate/patch/")
+    ]
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+    case.bitbake.verify_recipe_versions.assert_not_called()
+    case.bitbake.build.assert_not_called()
