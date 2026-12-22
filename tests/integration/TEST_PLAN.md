@@ -2,10 +2,11 @@
 
 Integration tests drive `bb_remediate.cli.main` the way a project CI does
 (`bb-remediate assess|patch|run --config ...`). Everything outside the
-process is replaced by a stateful in-memory fake: Git (shared origin plus one
-clone per workspace), pull-request backend, BitBake, assessment agent and code
-patcher. The fakes are hosting-agnostic. Each scenario states the situation
-and the goal, i.e. the behavior a CI user relies on.
+process is normally replaced by a stateful in-memory fake: Git (shared origin
+plus one clone per workspace), pull-request backend, BitBake, assessment agent
+and code patcher. Layer revision tests also use isolated local Git repositories
+to exercise actual setup adapters. The fakes are hosting-agnostic. Each scenario
+states the situation and the goal, i.e. the behavior a CI user relies on.
 
 Status: **done** = implemented, **gap** = a test documents a product gap,
 **open** = not yet covered.
@@ -89,9 +90,9 @@ adapters rather than replacing them with a revision-patcher fake.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
-| E1 | Approved layer revision update | Fetch an advertised target, verify recipe ownership and fixed versions, build, and commit only the product setup pin. | open |
-| E2 | Revision is unadvertised, stale, or based on a changed setup | Reject the proposal without publishing a product patch. | open |
-| E3 | Updated layer has an incorrect recipe version or fails a build | Reject the patch and leave no PR for the unvalidated revision. | open |
+| E1 | Approved layer revision update | Fetch an advertised target, verify recipe ownership and fixed versions, build, and commit only the product setup pin. | done |
+| E2 | Revision is unadvertised, stale, or based on a changed setup | Reject the proposal without publishing a product patch. | done |
+| E3 | Updated layer has an incorrect recipe version or fails a build | Reject the patch and leave no PR for the unvalidated revision. | done |
 | E4 | Submodule, kas and bitbake-setup declarations | Each supported setup pins the intended revision in the correct tracked product files. | open |
 | E5 | Kas includes and conflicting declarations | Update the effective tracked include; reject ambiguous or unsupported setup without rewriting unrelated files. | open |
 | E6 | Layer changes with multiple workspaces | Synchronize each isolated layer checkout after branch changes and staging integration; unsafe or unavailable revisions stop the workflow. | open |
