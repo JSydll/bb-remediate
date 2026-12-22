@@ -1,24 +1,106 @@
-"""Failure and resume scenarios of the ``patch`` command seen in project CI."""
+"""Publish and validate approved patches through the CLI.
+
+Exercise failure handling, retries, and protection against stale or unsafe work.
+"""
 
 import json
 
 import pytest
-from environment import RECIPE, WorkflowEnv
+from helpers.environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
+from helpers.patch_scenarios import ALPHA, BETA, _approve_two, _branch
 
-PATCH_PREFIX = "bb-remediate/patch/"
-ALPHA, BETA = "alpha", "beta"
+DEFAULT_STAGING_BRANCH = "bb-remediate/staging"
 
 
-def _approve_two(workflow: WorkflowEnv) -> None:
-    workflow.write_sbom({ALPHA: ("1.0", ["CVE-1"]), BETA: ("1.0", ["CVE-2"])})
-    workflow.seed_record(recipe=ALPHA, vulnerability="CVE-1", version="1.0")
-    workflow.seed_record(
-        recipe=BETA, vulnerability="CVE-2", version="1.0", severity="MEDIUM"
+@pytest.mark.case(id="PATCH-PUBLISH-APPROVED-RECORD")
+def test_patch_publishes_branch_and_pull_request(
+    workflow: WorkflowEnv, patch_order_filename: str
+) -> None:
+    """``patch`` patches a seeded record, builds staging and opens a PR."""
+    workflow.seed_record()
+
+    assert workflow.run("patch") == 0
+
+    ((task, patch_workspace),) = workflow.code_patcher.patched
+    assert task.name == RECIPE
+    assert list(task.records) == [VULNERABILITY]
+    assert task.records[VULNERABILITY].strategy == "custom_patch"
+    assert (patch_workspace.root / "patches" / f"{RECIPE}.patch").is_file()
+    branch = task.feature_branch
+    assert branch is not None
+
+    head = workflow.git.remote_head(branch)
+    events = workflow.git.events
+    order = [
+        events.index(("synchronize_branch", DEFAULT_STAGING_BRANCH, "origin/main")),
+        events.index(("create_branch", branch, "origin/main")),
+        events.index(("push_branch", branch)),
+        events.index(("merge_branch", head)),
+    ]
+    assert order == sorted(order)
+    assert workflow.git.pushed(workflow.workspace) == {branch}
+
+    ((build_workspace, image),) = workflow.bitbake.builds
+    assert build_workspace.root == workflow.workspace.resolve()
+    assert image == IMAGE
+
+    patch_order = json.loads(
+        (workflow.state_dir / patch_order_filename).read_text(encoding="utf-8")
     )
+    assert patch_order == [
+        {
+            "sequence": 1,
+            "task": RECIPE,
+            "branch": branch,
+            "status": "open",
+            "feature_head": head,
+            "pull_request": "PR-1",
+        }
+    ]
+
+    (pull_request,) = workflow.pull_requests.created
+    assert pull_request.source_branch == branch
+    assert pull_request.target_branch == "main"
+    assert RECIPE in pull_request.title
+    assert RECIPE in pull_request.body
+    assert VULNERABILITY in pull_request.body
+    assert workflow.assessor.assessed == []
+    assert workflow.agent_cli.mock_calls == []
 
 
-def _branch(recipe: str) -> str:
-    return f"{PATCH_PREFIX}{recipe}"
+@pytest.mark.case(id="PATCH-REJECT-STAGING-BUILD")
+def test_patch_stops_when_staging_build_fails(
+    workflow: WorkflowEnv, patch_order_filename: str
+) -> None:
+    """A failing staging build returns 1 and opens no patch pull request.
+
+    Branch publication, staging collection and the patch order are not rolled
+    back; they happen before the build gate.
+    """
+    workflow.seed_record()
+    workflow.bitbake.build_result = False
+
+    assert workflow.run("patch") == 1
+
+    ((task, _),) = workflow.code_patcher.patched
+    branch = task.feature_branch
+    assert workflow.pull_requests.created == []
+    assert len(workflow.bitbake.builds) == 1
+    head = workflow.git.remote_head(branch)
+    assert workflow.git.pushed(workflow.workspace) == {branch}
+    assert ("merge_branch", head) in workflow.git.events
+    patch_order = json.loads(
+        (workflow.state_dir / patch_order_filename).read_text(encoding="utf-8")
+    )
+    assert patch_order == [
+        {
+            "sequence": 1,
+            "task": RECIPE,
+            "branch": branch,
+            "status": "pending",
+            "feature_head": head,
+        }
+    ]
 
 
 @pytest.mark.case(id="PATCH-NO-APPROVED-RECORDS")
@@ -110,54 +192,6 @@ def test_staging_build_failure_is_retried_on_the_next_run(
     assert workflow.pull_requests.branches() == [_branch(RECIPE)]
 
 
-@pytest.mark.case(id="SCHED-STOP-ON-REBASE-CONFLICT")
-def test_rebase_conflict_with_main_stops_the_run(
-    workflow: WorkflowEnv, patch_order_filename: str
-) -> None:
-    """A pending patch conflicting with merged work needs manual resolution."""
-    _approve_two(workflow)
-    assert workflow.run("patch") == 0
-    beta_head = workflow.git.remote_head(_branch(BETA))
-    workflow.merge_pull_request("PR-1")
-    workflow.git.advance_remote("main", {f"patches/{BETA}.patch": "conflicting\n"})
-
-    assert workflow.run("patch") == 1
-
-    assert workflow.pull_requests.branches() == []
-    assert workflow.git.remote_head(_branch(BETA)) == beta_head
-
-
-@pytest.mark.case(id="SCHED-PRESERVE-CONCURRENT-BRANCH-CHANGE")
-def test_pending_branch_changed_by_someone_else_is_not_rebased(
-    workflow: WorkflowEnv,
-) -> None:
-    """A concurrently updated remote branch is protected by the lease check."""
-    _approve_two(workflow)
-    assert workflow.run("patch") == 0
-    workflow.merge_pull_request("PR-1")
-    foreign_head = workflow.git.advance_remote(_branch(BETA), {"fix.txt": "manual"})
-
-    assert workflow.run("patch") == 1
-
-    assert workflow.git.remote_head(_branch(BETA)) == foreign_head
-    assert workflow.pull_requests.branches() == []
-
-
-@pytest.mark.case(id="SCHED-STOP-ON-REJECTED-FORCE-PUSH")
-def test_rejected_force_push_after_rebase_stops_the_run(
-    workflow: WorkflowEnv,
-) -> None:
-    """A lost push race while publishing the rebased branch fails the run."""
-    _approve_two(workflow)
-    assert workflow.run("patch") == 0
-    workflow.merge_pull_request("PR-1")
-    workflow.git.fail("push_branch", _branch(BETA))
-
-    assert workflow.run("patch") == 1
-
-    assert workflow.pull_requests.branches() == []
-
-
 @pytest.mark.case(id="PATCH-BLOCK-STALE-RECORD")
 def test_record_changed_on_main_after_branch_creation_blocks_the_patch(
     workflow: WorkflowEnv,
@@ -196,52 +230,3 @@ def test_patch_refuses_a_dirty_workspace(workflow: WorkflowEnv) -> None:
     assert workflow.run("patch") == 1
 
     assert workflow.code_patcher.patched == []
-
-
-@pytest.mark.case(id="SCHED-REQUIRE-REMOTE-PATCH-BRANCH")
-def test_local_only_patch_branch_requires_manual_resolution(
-    workflow: WorkflowEnv,
-) -> None:
-    """Unpublished leftovers are neither reused nor overwritten."""
-    workflow.seed_record()
-    git, root = workflow.git, workflow.workspace
-    assert git.create_branch(root, _branch(RECIPE), "main")
-    (root / "leftover.txt").write_text("unpushed", encoding="utf-8")
-    assert git.commit_all(root, "Unpushed work")
-    assert git.checkout_branch(root, "main")
-
-    assert workflow.run("patch") == 1
-
-    assert workflow.code_patcher.patched == []
-    assert workflow.git.pushed(workflow.workspace) == set()
-
-
-@pytest.mark.case(id="SCHED-REJECT-CORRUPT-ORDER-STATE")
-def test_corrupt_patch_order_state_fails_the_run(
-    workflow: WorkflowEnv, patch_order_filename: str
-) -> None:
-    """Unreadable workflow state is reported instead of guessed."""
-    workflow.seed_record()
-    workflow.state_dir.mkdir(parents=True, exist_ok=True)
-    (workflow.state_dir / patch_order_filename).write_text("{", encoding="utf-8")
-
-    assert workflow.run("patch") == 1
-
-    assert workflow.code_patcher.patched == []
-
-
-@pytest.mark.case(id="SCHED-SKIP-LEGACY-ORDER-ENTRIES")
-def test_legacy_patch_order_entries_are_skipped(
-    workflow: WorkflowEnv, patch_order_filename: str
-) -> None:
-    """State from an older version is left for manual resolution."""
-    workflow.seed_record()
-    workflow.state_dir.mkdir(parents=True, exist_ok=True)
-    (workflow.state_dir / patch_order_filename).write_text(
-        json.dumps([{"task": RECIPE, "branch": _branch(RECIPE)}]), encoding="utf-8"
-    )
-
-    assert workflow.run("patch") == 0
-
-    assert workflow.code_patcher.patched == []
-    assert workflow.pull_requests.created == []

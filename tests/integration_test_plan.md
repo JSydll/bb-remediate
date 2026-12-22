@@ -20,7 +20,10 @@ normally until the gap is fixed. Remove the marker when the behavior works.
 
 Each case ID starts with its feature-group prefix, so its owning group is
 explicit. The implementation references identify the integration test module
-and the main application area represented by that group.
+and the main application area represented by that group. Tests live under
+`integration/core/`, `integration/assess/`, and `integration/patch/`, with
+end-to-end workflows at the integration root. A test covering multiple groups
+lives with its primary behavior.
 
 Tests use `@pytest.mark.case(id="...")`; multiple tests may cover one case, and
 one test may have multiple case markers. Select one or several IDs with
@@ -37,8 +40,9 @@ their failing assertions. Open cases have no test to select yet.
 
 ## `CLI` Command-line and workflow entry points
 
-Implementation: `test_cli_workflow.py`, `test_run_command.py`, `test_assess_workflow.py`;
-`cli.py`, `workflow_config.py`, and `remediator.py`.
+Implementation: `integration/core/test_cli_configuration.py` and
+`integration/core/test_run_command.py`; `cli.py`, `workflow_config.py`, and
+`remediator.py`.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -48,8 +52,8 @@ Implementation: `test_cli_workflow.py`, `test_run_command.py`, `test_assess_work
 
 ## `ASSESS` Assessment workflow and records
 
-Implementation: `test_assess_workflow.py`, `assessment/` and assessment
-record handling.
+Implementation: `integration/assess/test_assess_workflow.py`;
+`assessment/` and assessment record handling.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -67,9 +71,8 @@ record handling.
 
 ## `STRATEGY` Strategy selection and reassessment
 
-Implementation: `test_assessment_evidence.py`, `test_reassessment.py`,
-`test_revision_reassessment.py`, `test_strategy_availability.py`,
-`test_package_upgrade.py`; assessment and patch strategy modules.
+Implementation: strategy tests under `integration/patch/`, including
+`test_strategy_selection.py`; assessment and patch strategy modules.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -83,7 +86,7 @@ Implementation: `test_assessment_evidence.py`, `test_reassessment.py`,
 
 ## `COORD` Assessment and patch workflow coordination
 
-Implementation: `test_reassessment.py`, `test_run_command.py`; workflow
+Implementation: `integration/test_workflow_coordination.py`; workflow
 coordination in `remediator.py`.
 
 | ID | Scenario | Goal | Status |
@@ -93,8 +96,8 @@ coordination in `remediator.py`.
 
 ## `PATCH` Patch application and recovery
 
-Implementation: `test_cli_workflow.py`, `test_patch_failures.py`; patch
-execution and staging build flow.
+Implementation: `integration/patch/test_patch_workflow.py`; patch execution
+and staging build flow.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -111,9 +114,9 @@ execution and staging build flow.
 
 ## `SCHED` Patch scheduling and branch safety
 
-Implementation: `test_patch_sequence.py`, `test_layer_scheduling.py`,
-`test_multi_workspace.py`, and scheduling cases in `test_patch_failures.py`;
-`patch_scheduler.py`.
+Implementation: `integration/patch/test_patch_sequence.py`,
+`integration/patch/test_patch_safety.py`, and
+`integration/patch/test_workspace_scheduling.py`; `patch_scheduler.py`.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -137,8 +140,9 @@ These scenarios need isolated layer repositories, realistic commits and a
 configurable BitBake fake. Exercise the real revision strategies and setup
 adapters rather than replacing them with a revision-patcher fake.
 
-Implementation: `test_layer_revision.py`; layer revision strategies and
-`adapters/layer_setup/`.
+Implementation: `integration/patch/test_layer_revision.py` and the concurrent
+setup-change case in `integration/patch/test_cherry_pick.py`; layer
+revision strategies and `adapters/layer_setup/`.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
@@ -156,8 +160,8 @@ These scenarios require separate product and writable downstream-layer
 remotes, PR state and merge-commit simulation, and a backend that supports
 draft and ready transitions.
 
-Implementation: downstream cases in `test_layer_revision.py`; downstream
-layer patching and product PR coordination.
+Implementation: `integration/patch/test_cherry_pick.py`; downstream layer
+patching and product PR coordination.
 
 | ID | Scenario | Goal | Status |
 | --- | --- | --- | --- |
