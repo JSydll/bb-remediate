@@ -86,11 +86,23 @@ Only *one* `GitClient` addition is needed because `git log` filtering has no equ
 ```python
 @dataclass(frozen=True)
 class CommitInfo:
-    oid: str; subject: str; body: str; paths: tuple[Path, ...]
+    oid: str
+    subject: str
+    body: str
+    paths: tuple[Path, ...]
 
-def search_history(self, repo: Path, base: str, ref: str, *, paths: Sequence[Path] = (),
-                   grep: Sequence[str] = (), pickaxe: Sequence[str] = (),
-                   name_status: bool = False) -> list[CommitInfo]:
+
+def search_history(
+    self,
+    repo: Path,
+    base: str,
+    ref: str,
+    *,
+    paths: Sequence[Path] = (),
+    grep: Sequence[str] = (),
+    pickaxe: Sequence[str] = (),
+    name_status: bool = False,
+) -> list[CommitInfo]:
     """git log --reverse --no-merges <base>..<ref> [--grep ...] [-S ...] -- <paths>"""
 ```
 
@@ -105,9 +117,11 @@ commit counts come from `search_history` without filters. The previously propose
 ```python
 @dataclass(frozen=True)
 class FixCandidate:
-    commit: str; target_version: str; paths: tuple[Path, ...]
+    commit: str
+    target_version: str
+    paths: tuple[Path, ...]
     kind: Literal["version_bump", "patch_added"]
-    signals: tuple[str, ...]          # e.g. ("message:CVE-2024-1234", "version:8.6.0>=8.5.1")
+    signals: tuple[str, ...]  # e.g. ("message:CVE-2024-1234", "version:8.6.0>=8.5.1")
     confidence: Literal["high", "medium", "low"]
 ```
 
