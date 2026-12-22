@@ -1,6 +1,7 @@
 """Layer revision workflow with isolated local Git repositories."""
 
 import json
+import logging
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -440,3 +441,70 @@ def test_layer_revision_synchronizes_isolated_workspaces(
             "bb-remediate/patch/layer/core"
         ]
         assert case.bitbake.build_image.call_args.args[0].root == root
+
+
+@pytest.mark.parametrize(
+    ("invalid", "reason"),
+    [
+        ("missing", "incomplete approved evidence"),
+        ("mismatched", "Commit changes do not match"),
+        ("unsafe", "Reviewed paths must be unique files in the recipe directory"),
+        ("unadvertised", "not an advertised downstream branch or tag tip"),
+    ],
+)
+def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
+    revision_case: RevisionCase,
+    caplog: pytest.LogCaptureFixture,
+    invalid: str,
+    reason: str,
+) -> None:
+    """Reject absent, mismatched and unavailable reviewed recipe commits."""
+    case = revision_case
+    root = case.workflow.workspace
+    _git(case.source, "branch", "stable", case.base)
+    record_path = case.workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml"
+    record = yaml.safe_load(record_path.read_text(encoding="utf-8"))
+    reviewed_path = {
+        "mismatched": "other.bb",
+        "unsafe": "../outside.bb",
+    }.get(invalid, "demo.bb")
+    record.update(
+        strategy="recipe_version_update_cherrypick",
+        cherry_pick_commit=case.target,
+        cherry_pick_paths=[reviewed_path],
+        cherry_pick_target_version="2.0",
+    )
+    if invalid == "missing":
+        del record["cherry_pick_commit"]
+    record_path.write_text(yaml.safe_dump(record), encoding="utf-8")
+    _git(root, "add", "remediation-records")
+    _git(root, "commit", "-qm", "Approve recipe cherry-pick")
+    _git(root, "push", "-q", "origin", "main")
+    if invalid == "unadvertised":
+        (case.source / "demo.bb").write_text("version 3.0\n", encoding="utf-8")
+        _git(case.source, "commit", "-qam", "Move advertised tip")
+    case.workflow.configure(
+        patching={
+            "layer_setup": {"type": "submodules"},
+            "upstream_layers": {"core": {"writable": True, "target_branch": "stable"}},
+        }
+    )
+    case.bitbake.get_recipe_source_and_version.return_value = (
+        case.layer / "demo.bb",
+        "1.2",
+    )
+    caplog.set_level(logging.INFO)
+
+    assert case.workflow.run("patch") == 1
+
+    assert reason in caplog.text
+    assert _git(case.source, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert not [
+        pr
+        for pr in case.workflow.pull_requests.created
+        if pr.source_branch.startswith("bb-remediate/patch/")
+    ]
+    assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+    case.bitbake.verify_recipe_versions.assert_not_called()
+    case.bitbake.build.assert_not_called()
