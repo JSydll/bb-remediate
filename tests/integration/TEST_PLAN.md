@@ -109,7 +109,7 @@ draft and ready transitions.
 | F1 | Approved recipe cherry-pick | Validate the commit and recipe paths, build, publish the downstream branch and PR, and open the ordered product PR as a draft. | done |
 | F2 | Downstream PR remains open | A rerun rediscovers the proposal without duplicating branches or PRs; the product PR remains a draft. | done |
 | F3 | Downstream PR merges | Repin to the reported merge commit, verify the recipe and image, and mark the ordered product PR ready; cover merge, squash and rebase outcomes. | done |
-| F4 | Downstream PR closes unmerged | Do not repin or mark the product PR ready; report the blocked proposal for manual resolution. | open |
+| F4 | Downstream PR closes unmerged | Do not repin or mark the product PR ready; report the blocked proposal for manual resolution. | done |
 | F5 | Invalid cherry-pick evidence or out-of-scope changes | Reject missing, unadvertised, mismatched or unsafe commits and paths without publishing a layer PR. | done |
 | F6 | Layer branch or setup changes concurrently | Refuse unsafe publication, pinning or cleanup without overwriting remote work. | open |
 | F7 | Failure after downstream branch publication | A rerun recovers an unambiguous proposal without repeating the cherry-pick; ambiguous or missing evidence requires manual resolution. | open |
