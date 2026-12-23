@@ -25,4 +25,4 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -e ".[docs]"
-      - run: mkdocs build --strict
+      - run: zensical build --strict
