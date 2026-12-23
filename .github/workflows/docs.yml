@@ -28,7 +28,7 @@ jobs:
         with:
           python-version: "3.13"
       - run: python -m pip install -e ".[docs]"
-      - run: mkdocs build --strict
+      - run: zensical build --strict
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

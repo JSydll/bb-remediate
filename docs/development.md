@@ -2,6 +2,8 @@
 
 ## Setup
 
+Documentation tools require Python 3.11 or newer.
+
 ```bash
 python -m venv .venv && source .venv/bin/activate
 python -m pip install -e ".[test,docs]"
@@ -12,8 +14,8 @@ python -m pip install -e ".[test,docs]"
 ```bash
 ./scripts/run_check.sh     # ruff format, ruff check, unit + integration tests
 pytest                     # tests only
-mkdocs serve               # preview docs
-mkdocs build --strict      # CI docs check
+zensical serve             # preview docs
+zensical build --strict    # CI docs check
 ```
 
 CI runs the checks on every push and PR; docs deploy from `main`.
@@ -35,7 +37,7 @@ CI runs the checks on every push and PR; docs deploy from `main`.
 - Use `Mock(spec=...)` or autospec so interface changes fail loudly.
 - Prefer fixtures, `tmp_path` and `monkeypatch` for filesystem and environment isolation.
 - Unit tests live in `tests/unit`, integration tests in `tests/integration`.
-- Integration tests are grouped into `core/`, `assess/` and `patch/`, with end-to-end workflows at the integration root; see the [test plan](../tests/integration_test_plan.md). Shared fixtures and individual fakes live in `tests/integration/helpers/`. `FakeGit` models a shared origin, per-workspace clones, rebase/merge conflicts and push rules; use `git.fail(op, ...)` and `pull_requests.creation_failures` to inject failures.
+- Integration tests are grouped into `core/`, `assess/` and `patch/`, with end-to-end workflows at the integration root; see the [test plan](https://github.com/JSydll/bb-remediate/blob/main/tests/integration_test_plan.md). Shared fixtures and individual fakes live in `tests/integration/helpers/`. `FakeGit` models a shared origin, per-workspace clones, rebase/merge conflicts and push rules; use `git.fail(op, ...)` and `pull_requests.creation_failures` to inject failures.
 
 ## Extending
 
