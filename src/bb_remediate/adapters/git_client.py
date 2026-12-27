@@ -9,9 +9,12 @@ import logging
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal, overload
+from typing import TYPE_CHECKING, Literal, overload
 
-from bb_remediate.diagnostics import summarize
+from bb_remediate.diagnostics import skip_in_dry_run, summarize
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
 
 
 class GitClient:
@@ -22,8 +25,14 @@ class GitClient:
     exceptions.
     """
 
-    def __init__(self) -> None:
-        """Initialize the Git operations adapter and its instance logger."""
+    def __init__(self, config: "WorkflowConfig | None" = None) -> None:
+        """Initialize the Git operations adapter and its instance logger.
+
+        Args:
+            config: Workflow settings; their ``dry_run`` flag makes
+                history-changing operations log instead of execute.
+        """
+        self.config = config
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def _run(
@@ -352,6 +361,7 @@ class GitClient:
             raise RuntimeError(f"No unique submodule URL for {path}")
         return urls[0]
 
+    @skip_in_dry_run(None)
     def stage_submodule(self, workspace: Path, path: Path) -> None:
         """Stage a submodule gitlink without staging unrelated paths.
 
@@ -481,6 +491,7 @@ class GitClient:
             workspace, ("switch", "--detach", reference)
         )
 
+    @skip_in_dry_run()
     def delete_abandoned_branch(self, workspace: Path, branch: str) -> bool:
         """Delete a local branch even if it contains unmerged commits.
 
@@ -493,6 +504,7 @@ class GitClient:
         """
         return self._succeeded(workspace, ("branch", "--delete", "--force", branch))
 
+    @skip_in_dry_run()
     def create_branch(self, workspace: Path, branch: str, base: str) -> bool:
         """Create and check out a branch from a base reference.
 
@@ -535,6 +547,7 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("switch", branch))
 
+    @skip_in_dry_run()
     def cherry_pick(self, workspace: Path, commit: str) -> bool:
         """Cherry-pick a commit or reference into the current branch.
 
@@ -570,6 +583,7 @@ class GitClient:
             raise RuntimeError(f"Unable to check remote branch {branch}")
         return bool(result.stdout.strip())
 
+    @skip_in_dry_run()
     def delete_remote_branch(
         self, workspace: Path, branch: str, expected_head: str
     ) -> bool:
@@ -615,6 +629,7 @@ class GitClient:
             workspace, ("switch", "--track", "--create", branch, f"origin/{branch}")
         )
 
+    @skip_in_dry_run()
     def rebase_branch(self, workspace: Path, upstream: str) -> bool:
         """Rebase the current branch, attempting to abort on failure.
 
@@ -637,6 +652,7 @@ class GitClient:
             self.logger.error("Unable to abort failed rebase in %s", workspace)
         return False
 
+    @skip_in_dry_run()
     def merge_branch(self, workspace: Path, reference: str) -> bool:
         """Merge a reference into the current branch, attempting to abort on failure.
 
@@ -659,6 +675,7 @@ class GitClient:
             self.logger.error("Unable to abort failed merge in %s", workspace)
         return False
 
+    @skip_in_dry_run()
     def commit_paths(
         self,
         workspace: Path,
@@ -711,6 +728,7 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message))
 
+    @skip_in_dry_run()
     def commit_all(
         self,
         workspace: Path,
@@ -751,6 +769,7 @@ class GitClient:
             return False
         return self._succeeded(workspace, ("commit", "-m", message), env=env)
 
+    @skip_in_dry_run()
     def push_branch(
         self,
         workspace: Path,
@@ -1096,6 +1115,7 @@ class GitClient:
             f"{result.stderr.strip()}"
         )
 
+    @skip_in_dry_run()
     def delete_branch(self, workspace: Path, branch: str) -> bool:
         """Delete a branch only when Git considers it safely merged.
 
@@ -1108,6 +1128,7 @@ class GitClient:
         """
         return self._succeeded(workspace, ("branch", "--delete", branch))
 
+    @skip_in_dry_run()
     def synchronize_branch(self, workspace: Path, branch: str, upstream: str) -> bool:
         """Recreate a branch at its upstream reference.
 

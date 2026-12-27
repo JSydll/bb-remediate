@@ -24,11 +24,14 @@ make vulnscout-image   # CONTAINER_RUNTIME=podman to override docker
 ## Commands
 
 ```bash
-bb-remediate [--log-level LEVEL] {assess|patch|run} -c workflow.yaml
+bb-remediate [--log-level LEVEL] [--dryrun] {assess|patch|run} -c workflow.yaml
 ```
 
 `--log-level` defaults to `WARNING`; `DEBUG` shows the function call chain with
-key data and query results.
+key data and query results. `--dryrun` skips all writing operations (commits,
+branch changes, pushes, pull requests, record and configuration files) and
+logs them on debug level instead; it implies `--log-level DEBUG`. Later steps
+that depend on skipped writes may fail in a dry run.
 
 | Command | Effect |
 | --- | --- |

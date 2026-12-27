@@ -13,6 +13,7 @@ from ruamel.yaml.events import AliasEvent
 
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup, LayerSetupNotFound
+from bb_remediate.diagnostics import write_file
 
 
 @dataclass
@@ -140,7 +141,8 @@ class KasConfig(LayerSetup):
         yaml.dump(source.document, output)
         if any(f.path.read_text(encoding="utf-8") != f.contents for f in files):
             raise RuntimeError("Kas configuration changed during pinning")
-        source.path.write_text(output.getvalue(), encoding="utf-8")
+        if not write_file(source.path, output.getvalue(), self.git.config):
+            return [source.path.relative_to(product_root.resolve())]
         if self.get_declared_revision(product_root, repo) != target_revision:
             raise RuntimeError("Failed to verify updated kas declaration")
         return [source.path.relative_to(product_root.resolve())]

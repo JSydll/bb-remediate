@@ -46,10 +46,42 @@ def test_main_runs_selected_operation(
         "_create_remediator",
         lambda received: (
             remediator
-            if received is config
+            if received == config
             else pytest.fail("configuration was not passed to remediator")
         ),
     )
 
     assert cli.main(["assess", "--config", "workflow.yaml"]) == 0
     assert remediator.called
+
+
+def test_dryrun_is_passed_through_the_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    received: list[WorkflowConfig] = []
+
+    class RemediatorStub:
+        def assess(self) -> bool:
+            return True
+
+        patch = run = assess
+
+    config = WorkflowConfig(
+        image_name="image",
+        workspace_roots=[Path(".")],
+        product_layer=Path("layer"),
+        sbom_path=Path("sbom"),
+        product_context=Path("context"),
+        product_name="test-product",
+        product_variant="test-variant",
+    )
+    monkeypatch.setattr(cli, "load_workflow_config", lambda path: config)
+    monkeypatch.setattr(
+        cli,
+        "_create_remediator",
+        lambda value: received.append(value) or RemediatorStub(),
+    )
+
+    assert cli.main(["--dryrun", "assess", "-c", "workflow.yaml"]) == 0
+    assert received[0].dry_run is True
+    assert config.dry_run is False

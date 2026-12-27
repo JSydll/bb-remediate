@@ -3,21 +3,35 @@
 import json
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from bb_remediate.adapters.pullrequest_backend import PullRequest
-from bb_remediate.diagnostics import traced
+from bb_remediate.diagnostics import skip_in_dry_run, traced
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
 
 
 @traced
 class GitHubBackend:
     """Create and inspect pull requests using an authenticated ``gh`` CLI."""
 
-    def __init__(self, timeout_seconds: float = 300.0) -> None:
-        """Initialize the backend with a bounded GitHub CLI timeout."""
+    def __init__(
+        self,
+        timeout_seconds: float = 300.0,
+        config: "WorkflowConfig | None" = None,
+    ) -> None:
+        """Initialize the backend with a bounded GitHub CLI timeout.
+
+        Args:
+            timeout_seconds: Maximum duration of a GitHub CLI invocation.
+            config: Workflow settings; their ``dry_run`` flag makes pull-request
+                changes log instead of execute.
+        """
         if timeout_seconds <= 0:
             raise ValueError("GitHub CLI timeout must be positive")
         self.timeout_seconds = timeout_seconds
+        self.config = config
 
     def _execute(self, workspace: Path, *args: str) -> subprocess.CompletedProcess[str]:
         try:
@@ -56,6 +70,7 @@ class GitHubBackend:
                 f"GitHub CLI returned invalid JSON in {workspace}: {error}"
             ) from error
 
+    @skip_in_dry_run("dry-run")
     def create_pull_request(
         self,
         workspace: Path,
@@ -181,6 +196,7 @@ class GitHubBackend:
             raise TypeError("Invalid pull-request merge revision")
         return PullRequest(state, source, target, draft, revision, source_revision)
 
+    @skip_in_dry_run(None)
     def mark_ready(self, workspace: Path, pull_request: str) -> None:
         """Mark a draft pull request ready for review.
 

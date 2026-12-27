@@ -23,6 +23,7 @@ from yamale.schema import Schema
 from yamale.yamale_error import YamaleError
 
 from bb_remediate import SCHEMAS_PATH
+from bb_remediate.diagnostics import write_file
 from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -201,14 +202,12 @@ def persist_records(
             return None
         serialized_records.append((record, relative_path, contents))
 
-    records_path = workspace_root / relative_directory
     paths = []
     try:
         for record, relative_path, _ in serialized_records:
             _validate_destination(record, workspace_root / relative_path, relative_path)
-        records_path.mkdir(parents=True, exist_ok=True)
         for record, relative_path, contents in serialized_records:
-            (workspace_root / relative_path).write_text(contents, encoding="utf-8")
+            write_file(workspace_root / relative_path, contents, config)
             record.source_path = relative_path
             paths.append(relative_path)
     except (OSError, UnicodeError, ValueError) as error:
