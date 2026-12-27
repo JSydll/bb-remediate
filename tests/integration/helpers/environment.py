@@ -204,7 +204,7 @@ def create_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workf
         devtool=create_autospec(Devtool, instance=True),
     )
     upstream_patcher = FakeUpstreamPatcher()
-    monkeypatch.setattr(cli, "GitClient", lambda: env.git)
+    monkeypatch.setattr(cli, "GitClient", lambda _config: env.git)
     monkeypatch.setattr(cli, "Bitbake", lambda: env.bitbake)
     monkeypatch.setattr(cli, "Devtool", lambda: env.devtool)
     monkeypatch.setattr(cli, "create_agent_cli", lambda config: env.agent_cli)

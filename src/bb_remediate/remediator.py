@@ -22,7 +22,7 @@ from bb_remediate.assessment.remediation_records import (
     package_record_from_payload,
     records_directory,
 )
-from bb_remediate.diagnostics import log_data, traced
+from bb_remediate.diagnostics import log_data, traced, write_file
 from bb_remediate.patching import PatchResult, RemediationRecordChange
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
@@ -544,14 +544,13 @@ class Remediator:
 
     def _save_patch_order(self) -> bool:
         path = self.config.state_dir / _PATCH_ORDER_FILE
-        temporary_path = path.with_suffix(".json.tmp")
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path.write_text(
+            write_file(
+                path,
                 json.dumps(self._patch_order, indent=2) + "\n",
-                encoding="utf-8",
+                self.config,
+                atomic=True,
             )
-            temporary_path.replace(path)
         except OSError as error:
             self.logger.error("Unable to persist patch order to %s: %s", path, error)
             return False

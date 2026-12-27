@@ -73,6 +73,8 @@ class WorkflowConfig:
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
         patcher_config: Strategy availability and per-layer writability
             configuration.
+        dry_run: Runtime-only switch (not read from YAML) that replaces
+            writing operations by debug output.
 
     Paths are stored without loading or validation. ``build_sbom_path`` is
     absolute or relative to each task workspace's BitBake build directory.
@@ -98,6 +100,7 @@ class WorkflowConfig:
     agent_cli: AgentCLIType = AgentCLIType.CODEX
     pullrequest_backend: PullRequestBackendType = PullRequestBackendType.GITHUB
     patcher_config: PatcherConfig = field(default_factory=PatcherConfig)
+    dry_run: bool = False
     patching: PatcherConfig = field(default_factory=PatcherConfig, init=False)
 
     def __post_init__(self) -> None:

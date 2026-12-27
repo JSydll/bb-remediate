@@ -7,6 +7,7 @@ from typing import Any
 
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup, LayerSetupNotFound
+from bb_remediate.diagnostics import write_file
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -135,7 +136,8 @@ class BitbakeSetupConfig(LayerSetup):
             output += "\n"
         if self.config_path.read_text(encoding="utf-8") != original:
             raise RuntimeError("bitbake-setup file changed during pinning")
-        self.config_path.write_text(output, encoding="utf-8")
+        if not write_file(self.config_path, output, self.git.config):
+            return [self.config_path.relative_to(product_root.resolve())]
         if self.get_declared_revision(product_root, repo) != target_revision:
             raise RuntimeError("Failed to verify updated bitbake-setup declaration")
         return [self.config_path.relative_to(product_root.resolve())]

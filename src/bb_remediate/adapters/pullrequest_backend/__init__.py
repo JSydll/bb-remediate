@@ -131,7 +131,7 @@ def create_pullrequest_backend(config: WorkflowConfig) -> PullRequestBackend:
     from bb_remediate.adapters.pullrequest_backend.github import GitHubBackend
 
     if config.pullrequest_backend == PullRequestBackendType.GITHUB:
-        return GitHubBackend()
+        return GitHubBackend(config=config)
     raise ValueError(
         f"Unsupported pullrequest backend {config.pullrequest_backend!r}; choose 'github'"
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 from bb_remediate._version import __version__
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 def _create_remediator(config: WorkflowConfig) -> Remediator:
     bitbake = Bitbake()
     devtool = Devtool()
-    git = GitClient()
+    git = GitClient(config)
     layer_manager = LayerSetupManager(
         git, BitbakeLayers(), config.patcher_config.layer_setup
     )
@@ -66,6 +67,7 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
             package_upgrade,
         ),
         config=config.patcher_config,
+        workflow_config=config,
     )
     upstream_patcher = OpenEmbeddedPatcher(config)
     code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake, git=git)
@@ -111,6 +113,12 @@ def _build_parser() -> argparse.ArgumentParser:
         default="WARNING",
         help="central logging verbosity (default: WARNING)",
     )
+    parser.add_argument(
+        "--dryrun",
+        action="store_true",
+        help="skip all writing operations (commits, pushes, pull requests, "
+        "files) and log them on debug level instead; implies --log-level DEBUG",
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("assess", "patch", "run"):
         command = commands.add_parser(name, help=f"run the {name} workflow")
@@ -136,11 +144,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     logging.basicConfig(
-        level=getattr(logging, args.log_level),
+        level=logging.DEBUG if args.dryrun else getattr(logging, args.log_level),
         format="%(levelname)s: %(message)s",
     )
     try:
-        remediator = _create_remediator(load_workflow_config(args.config))
+        config = replace(load_workflow_config(args.config), dry_run=args.dryrun)
+        remediator = _create_remediator(config)
         operation: Callable[[], bool] = {
             "assess": remediator.assess,
             "patch": remediator.patch,

@@ -5,9 +5,9 @@ import logging
 import unicodedata
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from bb_remediate.diagnostics import traced
+from bb_remediate.diagnostics import traced, write_file
 from bb_remediate.patching import (
     PatchPrecondition,
     PatchResult,
@@ -33,6 +33,9 @@ from bb_remediate.tasks import (
     is_revision_record,
 )
 from bb_remediate.workspace import Workspace
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
 
 
 @dataclass(frozen=True)
@@ -92,10 +95,14 @@ class RevisionPatcher:
     Attributes:
         strategies: Enabled strategies used for candidate evaluation and
             execution.
+        config: Strategy availability settings.
+        workflow_config: Workflow settings; their ``dry_run`` flag logs the
+            plan file instead of writing it.
     """
 
     strategies: tuple[RevisionStrategy, ...]
     config: PatcherConfig = field(default_factory=PatcherConfig)
+    workflow_config: "WorkflowConfig | None" = None
     logger: logging.Logger = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -919,7 +926,9 @@ class RevisionPatcher:
         """Persist the evaluated plan and execution outcomes for review."""
         path = workspace.state_dir / "revision-plan.json"
         try:
-            _write_json_atomically(path, self._plan_data(task, succeeded, state))
+            _write_json_atomically(
+                path, self._plan_data(task, succeeded, state), self.workflow_config
+            )
         except OSError as error:
             self.logger.error("Unable to persist revision plan at %s: %s", path, error)
             return False
@@ -1030,14 +1039,11 @@ def _unavailable_strategy_data(
     }
 
 
-def _write_json_atomically(path: Path, payload: dict[str, Any]) -> None:
-    temporary_path = path.with_suffix(".json.tmp")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary_path.write_text(
-        json.dumps(payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
-    temporary_path.replace(path)
+def _write_json_atomically(
+    path: Path, payload: dict[str, Any], config: "WorkflowConfig | None"
+) -> None:
+    contents = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+    write_file(path, contents, config, atomic=True)
 
 
 def _plan_key(

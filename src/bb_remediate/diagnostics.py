@@ -1,6 +1,8 @@
-"""Debug tracing helpers shared across the workflow.
+"""Debug tracing and dry-run helpers shared across the workflow.
 
-Tracing logs the function call chain and key data on debug level.
+Tracing logs the function call chain on debug level. The dry-run switch turns
+persistent or publishing operations into debug messages so that workflows can
+be exercised manually without side effects.
 """
 
 from __future__ import annotations
@@ -8,12 +10,21 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+import os
 from collections.abc import Callable
-from typing import Any, TypeVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeVar
 
 _T = TypeVar("_T")
 _MAX_VALUE_LENGTH = 160
 _TRACE_FRAME = "_traced_call"
+
+if TYPE_CHECKING:
+    from bb_remediate.workflow_config import WorkflowConfig
+
+
+def _is_dry_run(config: WorkflowConfig | None) -> bool:
+    return config is not None and config.dry_run
 
 
 def summarize(value: Any) -> str:
@@ -92,3 +103,74 @@ def traced(cls: type[_T]) -> type[_T]:
         if inspect.isfunction(member) and not name.startswith("__"):
             setattr(cls, name, _trace(member, f"{cls.__name__}.{name}"))
     return cls
+
+
+def skip_in_dry_run(
+    result: Any = True,
+) -> Callable[[Callable[..., _T]], Callable[..., _T]]:
+    """Replace a writing method by debug output when its instance is in dry-run.
+
+    The decorated method's instance must expose an optional workflow ``config``.
+
+    Args:
+        result: Value returned instead of executing the method.
+
+    Returns:
+        A decorator for instance methods.
+    """
+
+    def decorator(func: Callable[..., _T]) -> Callable[..., _T]:
+        logger = logging.getLogger(func.__module__)
+
+        @functools.wraps(func)
+        def wrapper(*args: Any, **kwargs: Any) -> _T:
+            if not _is_dry_run(args[0].config):
+                return func(*args, **kwargs)
+            shown = ", ".join(
+                [summarize(arg) for arg in args[1:]]
+                + [f"{key}={summarize(value)}" for key, value in kwargs.items()]
+            )
+            logger.debug(
+                "%sDRY-RUN: skipped %s(%s)", _indent(), func.__qualname__, shown
+            )
+            return result
+
+        return wrapper
+
+    return decorator
+
+
+def write_file(
+    path: Path,
+    contents: str,
+    config: WorkflowConfig | None = None,
+    *,
+    atomic: bool = False,
+) -> bool:
+    """Write a text file, or log its content instead in dry-run mode.
+
+    Args:
+        path: Destination file; missing parent directories are created.
+        contents: UTF-8 text to write.
+        config: Workflow settings; a dry run logs the content instead.
+        atomic: Write through a temporary sibling and replace the destination.
+
+    Returns:
+        ``True`` if the file was written, ``False`` if skipped by dry-run.
+
+    Raises:
+        OSError: If the file cannot be written.
+    """
+    if _is_dry_run(config):
+        logging.getLogger(__name__).debug(
+            "%sDRY-RUN: skipped writing %s:\n%s", _indent(), path, contents
+        )
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not atomic:
+        path.write_text(contents, encoding="utf-8")
+        return True
+    temporary_path = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    temporary_path.write_text(contents, encoding="utf-8")
+    temporary_path.replace(path)
+    return True
