@@ -10,6 +10,7 @@ from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
     LayerSetupManager,
 )
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
@@ -35,6 +36,7 @@ class LayerRevisionUpdateAction:
     impact_assessment: str
 
 
+@traced
 class LayerRevisionUpdateStrategy:
     """Select and apply an acceptable stable revision for an upstream layer."""
 

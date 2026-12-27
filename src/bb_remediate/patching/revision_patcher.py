@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching import (
     PatchPrecondition,
     PatchResult,
@@ -79,6 +80,7 @@ class _RevisionRunState:
     revision_stop: bool = False
 
 
+@traced
 @dataclass
 class RevisionPatcher:
     """Orchestrate revision strategies for one upstream-layer task.

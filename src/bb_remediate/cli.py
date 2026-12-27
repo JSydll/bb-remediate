@@ -108,8 +108,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--log-level",
         choices=("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"),
-        default="INFO",
-        help="logging verbosity (default: INFO)",
+        default="WARNING",
+        help="central logging verbosity (default: WARNING)",
     )
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("assess", "patch", "run"):

@@ -11,6 +11,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from queue import Queue
 
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workspace import Workspace
 
@@ -37,6 +38,7 @@ class PatchTaskState:
     next_to_integrate: int = 0
 
 
+@traced
 class PatchScheduler:
     """Runs patch tasks concurrently and integrates them in priority order."""
 

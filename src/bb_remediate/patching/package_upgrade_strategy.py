@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.patching.revision_strategy import (
     RevisionCandidate,
@@ -28,6 +29,7 @@ class PackageUpgradeAction:
     target_version: str
 
 
+@traced
 class PackageUpgradeStrategy:
     """Create and validate product-owned upgrades for uncovered requirements.
 

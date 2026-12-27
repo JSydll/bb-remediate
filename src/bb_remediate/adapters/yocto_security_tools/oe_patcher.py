@@ -15,6 +15,7 @@ from pathlib import Path
 from threading import Lock
 from urllib.parse import urlsplit
 
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching import UpstreamPatcher
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
@@ -30,6 +31,7 @@ _PATCHER_STATE_DIR = Path("oe-patcher")
 _CVE_METADATA_FILE = "cve-metadata.json"
 
 
+@traced
 class OpenEmbeddedPatcher(UpstreamPatcher):
     """Uses Yocto Security Tools to find and backport upstream fixes."""
 

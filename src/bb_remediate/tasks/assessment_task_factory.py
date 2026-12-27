@@ -20,6 +20,7 @@ from bb_remediate.assessment.remediation_records import (
     package_record_from_payload,
     records_directory,
 )
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.tasks.spdx import load_sbom_findings
 from bb_remediate.workflow_config import WorkflowConfig
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from bb_remediate.workspace_manager import WorkspaceManager
 
 
+@traced
 class AssessmentTaskFactory:
     """Build package assessment tasks for findings without existing records."""
 

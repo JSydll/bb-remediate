@@ -11,6 +11,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Literal, overload
 
+from bb_remediate.diagnostics import summarize
+
 
 class GitClient:
     """Execute Git operations in selected workspace repositories.
@@ -31,6 +33,7 @@ class GitClient:
         log_failure: bool = True,
         env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
+        self.logger.debug("git %s (cwd=%s)", " ".join(args), workspace)
         result = subprocess.run(
             ["git", *args],
             cwd=workspace,
@@ -38,6 +41,9 @@ class GitClient:
             capture_output=True,
             text=True,
             check=False,
+        )
+        self.logger.debug(
+            "git %s -> %d %s", args[0], result.returncode, summarize(result.stdout)
         )
         if result.returncode != 0 and log_failure:
             self.logger.warning(
