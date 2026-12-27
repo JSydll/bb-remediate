@@ -12,6 +12,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import find_advertised_ref
 from bb_remediate.adapters.layer_setup.manager import LayerRepository, LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import PullRequest, PullRequestBackend
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching.downstream_layer import (
     DownstreamLayerChange,
     DownstreamLayerManager,
@@ -60,6 +61,7 @@ class DownstreamLayerPullRequest:
     landed_revision: str = ""
 
 
+@traced
 class RecipeCherryPickStrategy:
     """Use an upstream recipe version-bump commit through a configured downstream layer.
 

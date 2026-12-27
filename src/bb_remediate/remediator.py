@@ -22,6 +22,7 @@ from bb_remediate.assessment.remediation_records import (
     package_record_from_payload,
     records_directory,
 )
+from bb_remediate.diagnostics import log_data, traced
 from bb_remediate.patching import PatchResult, RemediationRecordChange
 from bb_remediate.patching.patch_engine import PatchEngine
 from bb_remediate.patching.patch_scheduler import (
@@ -51,6 +52,7 @@ _PACKAGE_PATCH_STRATEGIES = {
 }
 
 
+@traced
 class Remediator:
     """Coordinates assessment and patching for one product."""
 
@@ -273,6 +275,7 @@ class Remediator:
             return False
 
         tasks = self.task_factory.create_assessment_tasks()
+        log_data(self.logger, "Assessment tasks", [(t.layer, t.name) for t in tasks])
         if not tasks:
             return True
 
@@ -1128,9 +1131,11 @@ class Remediator:
         except (OSError, RuntimeError, TypeError, ValueError) as error:
             self.logger.error("Unable to inspect assessment reviews: %s", error)
             return False
+        log_data(self.logger, "Blocked by pending review", sorted(blocked))
         ordered_tasks = self._select_patch_tasks(
             assessed_package_tasks, blocked, records_commit
         )
+        log_data(self.logger, "Patch order", [t.name for t in ordered_tasks])
         return self._patch_tasks(ordered_tasks)
 
     def _select_patch_tasks(

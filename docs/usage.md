@@ -27,6 +27,9 @@ make vulnscout-image   # CONTAINER_RUNTIME=podman to override docker
 bb-remediate [--log-level LEVEL] {assess|patch|run} -c workflow.yaml
 ```
 
+`--log-level` defaults to `WARNING`; `DEBUG` shows the function call chain with
+key data and query results.
+
 | Command | Effect |
 | --- | --- |
 | `assess` | Create assessment branches and PRs with remediation records |

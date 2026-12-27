@@ -9,6 +9,7 @@ revision patcher.
 import logging
 
 from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching import PatchResult, RemediationRecordChange, UpstreamPatcher
 from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.patcher_config import PatcherStrategy, get_next_strategy
@@ -18,6 +19,7 @@ from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
 
+@traced
 class PatchEngine:
     """Dispatches package and layer tasks to patch strategies.
 

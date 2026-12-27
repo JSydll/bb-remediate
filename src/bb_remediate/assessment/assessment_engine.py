@@ -19,11 +19,13 @@ from bb_remediate.assessment.remediation_records import (
     persist_records,
     records_directory,
 )
+from bb_remediate.diagnostics import traced
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
 
+@traced
 class AssessmentEngine:
     """Assess remediation tasks and persist their resulting proposals.
 

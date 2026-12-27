@@ -16,6 +16,7 @@ from bb_remediate.assessment.remediation_records import (
     load_record_payload,
     records_directory,
 )
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
@@ -24,6 +25,7 @@ class DuplicateLayerRecordError(ValueError):
     """Raised when one layer has several remediation record files."""
 
 
+@traced
 class LayerTaskFactory:
     """Group fixed-version package requirements by their source layer."""
 

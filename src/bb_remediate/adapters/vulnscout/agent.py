@@ -7,10 +7,12 @@ from bb_remediate.adapters.vulnscout.assessment_report import (
 )
 from bb_remediate.adapters.vulnscout.worker_pool import VulnScoutWorkerPool
 from bb_remediate.assessment import AssessmentAgent
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 
 
+@traced
 class VulnScoutAgent(AssessmentAgent):
     """Assess package findings through a bounded pool of VulnScout workers.
 

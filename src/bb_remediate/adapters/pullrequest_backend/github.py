@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from bb_remediate.adapters.pullrequest_backend import PullRequest
+from bb_remediate.diagnostics import traced
 
 
+@traced
 class GitHubBackend:
     """Create and inspect pull requests using an authenticated ``gh`` CLI."""
 

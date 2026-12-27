@@ -19,6 +19,7 @@ from bb_remediate import (
 )
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import (
     LayerRemediationTask,
     PackageRemediationTask,
@@ -29,6 +30,7 @@ from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 
 
+@traced
 class WorkspaceManager:
     """Manages task workspaces, branches, and staging integration.
 

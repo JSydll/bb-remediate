@@ -15,11 +15,13 @@ from bb_remediate.assessment.remediation_records import (
     package_record_from_payload,
     records_directory,
 )
+from bb_remediate.diagnostics import traced
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.tasks.spdx import load_sbom_findings
 from bb_remediate.workflow_config import WorkflowConfig
 
 
+@traced
 class PatchTaskFactory:
     """Build patch tasks from approved records that still match the SBOM."""
 
