@@ -1,0 +1,539 @@
+From 19f1099b1562b5e57e169eee7274eb9d5179733d Mon Sep 17 00:00:00 2001
+From: Joschka Seydell <joschka@seydell.org>
+Date: Sun, 27 Dec 2026 17:21:53 +0100
+Subject: [PATCH 2/4] Collect NVD version constraints consistently
+
+Share extraction across refresh paths and persist scan evidence with its timestamp.
+Preserve prior constraints when configurations are unavailable so missing data is not
+mistaken for a fix.
+---
+ src/controllers/nvd_apply.py                  | 15 ++++-
+ src/controllers/nvd_db.py                     |  9 ++-
+ src/controllers/nvd_extract.py                | 29 +++++++++
+ src/controllers/nvd_persist.py                | 14 ++++-
+ src/controllers/vulnerabilities.py            | 14 ++---
+ src/helpers/fixs_scrapper.py                  | 10 +--
+ src/models/vulnerability.py                   | 13 ++++
+ tests/unit_tests/test_fixs_scrapper.py        | 13 ++++
+ tests/unit_tests/test_nvd_apply.py            | 25 ++++++++
+ tests/unit_tests/test_nvd_db.py               | 19 +-----
+ tests/webapp_tests/test_nvd_refresh_routes.py | 62 +++++++++++++++++++
+ tests/webapp_tests/test_scan_cli.py           | 10 +++
+ tests/webapp_tests/test_scan_logic.py         | 38 ++++++++++++
+ 13 files changed, 231 insertions(+), 40 deletions(-)
+
+diff --git a/src/controllers/nvd_apply.py b/src/controllers/nvd_apply.py
+index eddb38d9..966d01d8 100644
+--- a/src/controllers/nvd_apply.py
++++ b/src/controllers/nvd_apply.py
+@@ -55,6 +55,7 @@ def apply_nvd_update(vuln_record, details: dict, now: datetime.datetime) -> bool
+     None values in *details* are treated as "no data" and never overwrite.
+     """
+     update_kwargs: dict = {}
++    changed = False
+ 
+     fields = [
+         ("description", "description"),
+@@ -65,14 +66,24 @@ def apply_nvd_update(vuln_record, details: dict, now: datetime.datetime) -> bool
+         ("cpes", "cpes"),
+         ("publish_date", "publish_date"),
+         ("nvd_last_modified", "nvd_last_modified"),
++        ("versions_data", "versions_data"),
+     ]
+     for detail_key, model_attr in fields:
+         new_val = details.get(detail_key)
+         if new_val is not None and new_val != getattr(vuln_record, model_attr):
+             update_kwargs[model_attr] = new_val
++            changed = True
+ 
+-    if not update_kwargs:
+-        vuln_record.update_record(nvd_fetched_at=now, commit=False)
++    versions_data = details.get("versions_data")
++    if versions_data is not None:
++        update_kwargs["nvd_versions_fetched_at"] = now
++
++    if not changed:
++        vuln_record.update_record(
++            nvd_fetched_at=now,
++            commit=False,
++            **update_kwargs,
++        )
+         return False
+ 
+     update_kwargs["nvd_fetched_at"] = now
+diff --git a/src/controllers/nvd_db.py b/src/controllers/nvd_db.py
+index a0c70834..c2388246 100644
+--- a/src/controllers/nvd_db.py
++++ b/src/controllers/nvd_db.py
+@@ -20,9 +20,10 @@ import urllib.error
+ import time
+ from typing import Optional, Tuple
+ 
+-from ..helpers.fixs_scrapper import FixsScrapper
+ from ..helpers.base_api_client import BaseAPIClient
+-from .nvd_extract import extract_cve_details, api_weaknesses_to_list_str, api_references_filter_patches
++from .nvd_extract import (
++    extract_cve_details, extract_version_constraints, api_weaknesses_to_list_str, api_references_filter_patches,
++)
+ 
+ 
+ def parse_nvd_lookup(payload: object, cve_id: str) -> dict | None:
+@@ -232,8 +233,6 @@ class NVD_DB(BaseAPIClient):
+                 return None
+             vuln = data["vulnerabilities"][0]
+             cve = vuln["cve"]
+-            fix_scrapper = FixsScrapper()
+-            fix_scrapper.search_in_nvd(vuln)
+             return {
+                 "published": cve.get("published"),
+                 "lastModified": cve.get("lastModified"),
+@@ -241,7 +240,7 @@ class NVD_DB(BaseAPIClient):
+                     api_weaknesses_to_list_str(cve["weaknesses"])
+                     if "weaknesses" in cve else []
+                 ),
+-                "versions_data": fix_scrapper.list_per_packages(),
++                "versions_data": extract_version_constraints(cve),
+                 "patch_url": (
+                     api_references_filter_patches(cve["references"])
+                     if "references" in cve else []
+diff --git a/src/controllers/nvd_extract.py b/src/controllers/nvd_extract.py
+index 0197c6fb..a436ff0c 100644
+--- a/src/controllers/nvd_extract.py
++++ b/src/controllers/nvd_extract.py
+@@ -12,6 +12,34 @@ from __future__ import annotations
+ import datetime
+ 
+ 
++def extract_version_constraints(cve: dict) -> dict | None:
++    """Extract usable NVD constraints, or None when configurations are unavailable."""
++    from typing import cast
++    from ..helpers.fixs_scrapper import FixsScrapper, NvdCve
++
++    configurations = cve.get("configurations")
++    if not isinstance(configurations, list) or not configurations:
++        return None
++
++    def valid_node(node: object) -> bool:
++        if not isinstance(node, dict):
++            return False
++        matches = node.get("cpeMatch", [])
++        children = node.get("nodes", [])
++        return (
++            isinstance(matches, list)
++            and all(isinstance(m, dict) and isinstance(m.get("criteria"), str) for m in matches)
++            and isinstance(children, list)
++            and all(valid_node(child) for child in children)
++        )
++
++    if not all(valid_node(node) for node in configurations):
++        return None
++    scraper = FixsScrapper()
++    scraper.search_in_nvd({"cve": cast(NvdCve, cve)})
++    return scraper.list_per_packages() or None
++
++
+ def extract_affected_cpes(cve: dict) -> list[str]:
+     """Return deduplicated vulnerable CPE criteria from NVD configurations."""
+     configurations = cve.get("configurations", [])
+@@ -139,6 +167,7 @@ def extract_cve_details(cve: dict) -> dict:
+         "publish_date": publish_date,
+         "weaknesses": weaknesses or None,
+         "cpes": extract_affected_cpes(cve),
++        "versions_data": extract_version_constraints(cve),
+         "nvd_last_modified": cve.get("lastModified"),
+     }
+ 
+diff --git a/src/controllers/nvd_persist.py b/src/controllers/nvd_persist.py
+index 67b322f6..23bae87f 100644
+--- a/src/controllers/nvd_persist.py
++++ b/src/controllers/nvd_persist.py
+@@ -12,6 +12,8 @@ still owns its own progress reporting and finding/observation creation.
+ 
+ from __future__ import annotations
+ 
++from datetime import datetime, timezone
++
+ from ..extensions import db
+ from ..models.vulnerability import Vulnerability as VulnModel
+ from ..models.metrics import Metrics as MetricsModel
+@@ -23,8 +25,8 @@ def persist_nvd_cve(cve_id: str, details: dict) -> VulnModel:
+ 
+     *details* is the dict returned by
+     :func:`~src.controllers.nvd_extract.extract_cve_details`.  Only empty fields
+-    are filled in on an existing record, so scanner data never overwrites
+-    richer values already present.  The row is flushed (``commit=False``); the
++    are filled in on an existing record, except version evidence, which is
++    refreshed when available. Missing evidence leaves prior data untouched. The
+     caller is responsible for committing and for creating findings/observations.
+ 
+     :return: the persisted :class:`Vulnerability` model.
+@@ -60,6 +62,14 @@ def persist_nvd_cve(cve_id: str, details: dict) -> VulnModel:
+         if update:
+             existing_vuln.update_record(**update, commit=False)
+ 
++    versions_data = details.get("versions_data")
++    if versions_data is not None:
++        existing_vuln.update_record(
++            versions_data=versions_data,
++            nvd_versions_fetched_at=datetime.now(timezone.utc),
++            commit=False,
++        )
++
+     _persist_cvss_metric(details, existing_vuln)
+     return existing_vuln
+ 
+diff --git a/src/controllers/vulnerabilities.py b/src/controllers/vulnerabilities.py
+index 99502fa9..6aa17018 100644
+--- a/src/controllers/vulnerabilities.py
++++ b/src/controllers/vulnerabilities.py
+@@ -628,12 +628,8 @@ class VulnerabilitiesController:
+                         api_weaknesses_to_list_str(cve_json["weaknesses"])
+                         if "weaknesses" in cve_json else None
+                     )
+-                    # Fix scrapper for versions_data
+-                    from typing import cast
+-                    from ..helpers.fixs_scrapper import FixsScrapper, NvdCve
+-                    fix_scrapper = FixsScrapper()
+-                    fix_scrapper.search_in_nvd({"cve": cast(NvdCve, cve_json)})
+-                    vuln.versions_data = fix_scrapper.list_per_packages()
++                    from .nvd_extract import extract_version_constraints
++                    versions_data = extract_version_constraints(cve_json)
+                     vuln.patch_url = (
+                         api_references_filter_patches(cve_json["references"])
+                         if "references" in cve_json else None
+@@ -652,7 +648,11 @@ class VulnerabilitiesController:
+                             rec.update_record(
+                                 publish_date=publish_date or rec.publish_date,
+                                 weaknesses=vuln.weaknesses,
+-                                versions_data=vuln.versions_data,
++                                versions_data=versions_data,
++                                nvd_versions_fetched_at=(
++                                    datetime.datetime.now(datetime.timezone.utc)
++                                    if versions_data is not None else None
++                                ),
+                                 patch_url=vuln.patch_url,
+                                 nvd_last_modified=vuln.nvd_last_modified,
+                                 nvd_fetched_at=datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None),
+diff --git a/src/helpers/fixs_scrapper.py b/src/helpers/fixs_scrapper.py
+index b5b9b363..0b27b996 100644
+--- a/src/helpers/fixs_scrapper.py
++++ b/src/helpers/fixs_scrapper.py
+@@ -84,13 +84,9 @@ class FixsScrapper:
+         Generate a list of FixSolution from a NVD node
+         Internal use only
+         """
+-        is_negated = negate
+-        if "nodes" in node:
+-            for child in node["nodes"]:
+-                self._search_in_nvd_node(child, negate)
+-            return
+-        if "negate" in node and node["negate"]:
+-            is_negated = not is_negated
++        is_negated = negate != bool(node.get("negate"))
++        for child in node.get("nodes", []):
++            self._search_in_nvd_node(child, is_negated)
+         if "cpeMatch" in node:
+             for match in node["cpeMatch"]:
+                 res = self._extract_from_criteria(match["criteria"])
+diff --git a/src/models/vulnerability.py b/src/models/vulnerability.py
+index 8ba1360b..9b15e115 100644
+--- a/src/models/vulnerability.py
++++ b/src/models/vulnerability.py
+@@ -174,6 +174,14 @@ class Vulnerability(Base):
+     def nvd_data_updated_at(self, value: Optional[datetime]) -> None:
+         self._set_refresh_field("nvd_data_updated_at", value)
+ 
++    @property
++    def nvd_versions_fetched_at(self) -> Optional[datetime]:
++        return self._get_refresh_field("nvd_versions_fetched_at")
++
++    @nvd_versions_fetched_at.setter
++    def nvd_versions_fetched_at(self, value: Optional[datetime]) -> None:
++        self._set_refresh_field("nvd_versions_fetched_at", value)
++
+     @property
+     def ghsa_fetched_at(self) -> Optional[datetime]:
+         return self._get_refresh_field("ghsa_fetched_at")
+@@ -739,6 +747,7 @@ class Vulnerability(Base):
+         nvd_last_modified: Optional[str] = None,
+         nvd_fetched_at: Optional[datetime] = None,
+         nvd_data_updated_at: Optional[datetime] = None,
++        nvd_versions_fetched_at: Optional[datetime] = None,
+         ghsa_fetched_at: Optional[datetime] = None,
+         ghsa_data_updated_at: Optional[datetime] = None,
+         euvd_id: Optional[str] = None,
+@@ -773,7 +782,10 @@ class Vulnerability(Base):
+         if cpes is not None:
+             self.cpes = cpes
+         if versions_data is not None:
++            versions_changed = self.versions_data != versions_data
+             self.versions_data = versions_data
++            if versions_changed and nvd_versions_fetched_at is None and self.refresh is not None:
++                self.refresh.nvd_versions_fetched_at = None
+         if patch_url is not None:
+             self.patch_url = patch_url
+         if euvd_id is not None:
+@@ -793,6 +805,7 @@ class Vulnerability(Base):
+                 "nvd_last_modified": nvd_last_modified,
+                 "nvd_fetched_at": nvd_fetched_at,
+                 "nvd_data_updated_at": nvd_data_updated_at,
++                "nvd_versions_fetched_at": nvd_versions_fetched_at,
+                 "ghsa_fetched_at": ghsa_fetched_at,
+                 "ghsa_data_updated_at": ghsa_data_updated_at,
+                 "euvd_fetched_at": euvd_fetched_at,
+diff --git a/tests/unit_tests/test_fixs_scrapper.py b/tests/unit_tests/test_fixs_scrapper.py
+index 03726058..b99d5a9a 100644
+--- a/tests/unit_tests/test_fixs_scrapper.py
++++ b/tests/unit_tests/test_fixs_scrapper.py
+@@ -187,6 +187,19 @@ def test_not_cpe_nvd_scan(ex_nvd_not_cpe):
+     assert len(fxs.list_vulnerables_versions()) == 0
+ 
+ 
++def test_version_extraction_requires_valid_configuration_and_handles_nested_nodes():
++    from src.controllers.nvd_extract import extract_version_constraints
++
++    match = {"criteria": "cpe:2.3:a:vendor:pkg:*:*:*:*:*:*:*:*",
++             "vulnerable": True, "versionEndIncluding": "1.5"}
++    assert extract_version_constraints({}) is None
++    assert extract_version_constraints({"configurations": [{"nodes": [{"cpeMatch": [{}]}]}]}) is None
++    result = extract_version_constraints({"configurations": [{
++        "negate": True, "nodes": [{"cpeMatch": [match]}],
++    }]})
++    assert result == {"pkg (nvd-cpe-match)": {"fix": ["<= 1.5"], "affected": [">? 1.5"]}}
++
++
+ def test_all_cve_scan(ex_nvd_simple, ex_nvd_start_end, ex_nvd_inversed, ex_nvd_not_cpe):
+     fxs = FixsScrapper()
+     fxs.search_in_nvd({
+diff --git a/tests/unit_tests/test_nvd_apply.py b/tests/unit_tests/test_nvd_apply.py
+index e2dfe0c3..a2876657 100644
+--- a/tests/unit_tests/test_nvd_apply.py
++++ b/tests/unit_tests/test_nvd_apply.py
+@@ -24,8 +24,10 @@ class FakeVuln:
+         self.cpes = kwargs.get("cpes", [])
+         self.publish_date = kwargs.get("publish_date", None)
+         self.nvd_last_modified = kwargs.get("nvd_last_modified", None)
++        self.versions_data = kwargs.get("versions_data", None)
+         self.nvd_fetched_at = None
+         self.nvd_data_updated_at = None
++        self.nvd_versions_fetched_at = None
+         self._updates: dict = {}
+ 
+     def update_record(self, commit=True, **kwargs):
+@@ -107,3 +109,26 @@ def test_apply_nvd_update_commit_false_passed():
+     apply_nvd_update(vuln, details, NOW)
+ 
+     assert vuln._updates.get("commit") is False
++
++
++def test_apply_nvd_update_versions_only_stamps_versions_fetch_timestamp():
++    vuln = FakeVuln(versions_data={"existing": ["1.0"]})
++    details = {"versions_data": {"existing": ["1.0"]}}
++
++    changed = apply_nvd_update(vuln, details, NOW)
++
++    assert changed is False
++    assert vuln.nvd_versions_fetched_at == NOW
++    assert vuln.nvd_data_updated_at is None
++
++
++def test_apply_nvd_update_changed_versions_data_sets_data_timestamp():
++    vuln = FakeVuln(versions_data={"existing": ["1.0"]})
++    details = {"versions_data": {"existing": ["2.0"]}}
++
++    changed = apply_nvd_update(vuln, details, NOW)
++
++    assert changed is True
++    assert vuln.versions_data == {"existing": ["2.0"]}
++    assert vuln.nvd_versions_fetched_at == NOW
++    assert vuln.nvd_data_updated_at == NOW
+diff --git a/tests/unit_tests/test_nvd_db.py b/tests/unit_tests/test_nvd_db.py
+index e3aac397..55fadde0 100644
+--- a/tests/unit_tests/test_nvd_db.py
++++ b/tests/unit_tests/test_nvd_db.py
+@@ -113,14 +113,8 @@ def test_api_references_filter_patches():
+ 
+ 
+ def test_fetch_cve_data_success(monkeypatch):
+-    class FakeFixScrapper:
+-        def search_in_nvd(self, vuln):
+-            pass
+-
+-        def list_per_packages(self):
+-            return {"pkg": {"fix": ["1.1"], "affected": ["1.0"]}}
+-
+-    monkeypatch.setattr("src.controllers.nvd_db.FixsScrapper", FakeFixScrapper)
++    monkeypatch.setattr("src.controllers.nvd_db.extract_version_constraints",
++                        lambda cve: {"pkg": {"fix": ["1.1"], "affected": ["1.0"]}})
+ 
+     api_resp = {
+         "vulnerabilities": [
+@@ -171,15 +165,6 @@ def test_fetch_cve_data_connection_error(monkeypatch):
+ 
+ 
+ def test_fetch_cve_data_no_weaknesses_no_references(monkeypatch):
+-    class FakeFixScrapper:
+-        def search_in_nvd(self, vuln):
+-            pass
+-
+-        def list_per_packages(self):
+-            return {}
+-
+-    monkeypatch.setattr("src.controllers.nvd_db.FixsScrapper", FakeFixScrapper)
+-
+     api_resp = {
+         "vulnerabilities": [
+             {
+diff --git a/tests/webapp_tests/test_nvd_refresh_routes.py b/tests/webapp_tests/test_nvd_refresh_routes.py
+index e12f86e8..4649e50f 100644
+--- a/tests/webapp_tests/test_nvd_refresh_routes.py
++++ b/tests/webapp_tests/test_nvd_refresh_routes.py
+@@ -57,6 +57,68 @@ def existing_cve_id():
+     return "CVE-2020-35492"
+ 
+ 
++@pytest.mark.parametrize("surface", ["cli", "bulk", "single"])
++@pytest.mark.parametrize("mode", ["local", "api"])
++def test_version_evidence_refresh_preserves_unknowns(app, client, existing_cve_id, surface, mode):
++    from src.controllers.vulnerabilities import VulnerabilitiesController
++
++    cve = {
++        "id": existing_cve_id,
++        "configurations": [{"nodes": [{"cpeMatch": [{
++            "criteria": "cpe:2.3:a:vendor:example:*:*:*:*:*:*:*:*",
++            "vulnerable": True, "versionStartIncluding": "1.0", "versionEndExcluding": "2.0",
++        }]}]}],
++    }
++
++    def run(payload):
++        with patch("src.controllers.vulnerabilities.get_cve_json", return_value=payload), \
++             patch("src.routes.vulnerabilities.get_cve_json", return_value=payload), \
++             patch("src.routes.vulnerabilities.NVD_DB.api_get_cve",
++                   return_value=(200, {"vulnerabilities": [{"cve": payload}]})), \
++             patch("src.controllers.refresh_jobs.NVD_DB.api_get_cve",
++                   return_value=(200, {"vulnerabilities": [{"cve": payload}]})), \
++             patch("src.controllers.refresh_jobs._get_scc_engine") as engine:
++            engine.return_value.nvd_snapshot_lookup.return_value = lambda _identifier: payload
++            if surface == "single":
++                assert client.post(f"/api/vulnerabilities/{existing_cve_id}/nvd-refresh",
++                                   json={"mode": mode}).status_code == 200
++            else:
++                with app.app_context():
++                    if surface == "bulk":
++                        run_nvd_refresh(JobContext("test:nvd-refresh", {"ids": [existing_cve_id], "mode": mode}))
++                    else:
++                        ctrl = VulnerabilitiesController.__new__(VulnerabilitiesController)
++                        ctrl.vulnerabilities = {existing_cve_id: db.session.get(Vulnerability, existing_cve_id)}
++                        ctrl._db_record_cache = {}
++                        ctrl.fetch_nvd_data()
++                    db.session.commit()
++
++    run(cve)
++    with app.app_context():
++        rec = db.session.get(Vulnerability, existing_cve_id)
++        assert rec.versions_data == {
++            "example (nvd-cpe-match)": {"fix": [">=? 2.0", "<? 1.0"], "affected": ["< 2.0", ">= 1.0"]}
++        }
++        assert rec.nvd_versions_fetched_at is not None
++        timestamp = rec.nvd_versions_fetched_at
++    run({"id": existing_cve_id})
++    with app.app_context():
++        rec = db.session.get(Vulnerability, existing_cve_id)
++        assert rec.versions_data["example (nvd-cpe-match)"]["fix"] == [">=? 2.0", "<? 1.0"]
++        assert rec.nvd_versions_fetched_at == timestamp
++
++
++def test_unrelated_update_keeps_version_evidence_timestamp(app, existing_cve_id):
++    from datetime import datetime
++    with app.app_context():
++        rec = db.session.get(Vulnerability, existing_cve_id)
++        rec.update_record(versions_data={"example": {}}, nvd_versions_fetched_at=datetime(2026, 1, 1))
++        rec.update_record(description="other update", versions_data={"example": {}})
++        assert rec.nvd_versions_fetched_at == datetime(2026, 1, 1)
++        rec.update_record(versions_data={"example": {"fix": ["new"]}})
++        assert rec.nvd_versions_fetched_at is None
++
++
+ class TestCvssRefresh:
+ 
+     @pytest.mark.parametrize("surface", ["nvd-refresh", "refresh", "bulk"])
+diff --git a/tests/webapp_tests/test_scan_cli.py b/tests/webapp_tests/test_scan_cli.py
+index 0c395c0c..83588bd2 100644
+--- a/tests/webapp_tests/test_scan_cli.py
++++ b/tests/webapp_tests/test_scan_cli.py
+@@ -454,6 +454,10 @@ class TestNvdScanCLI:
+                     "published": "2023-01-01T00:00:00.000",
+                     "lastModified": "2023-06-01T00:00:00.000",
+                     "vulnStatus": "Analyzed",
++                    "configurations": [{"nodes": [{"cpeMatch": [{
++                        "criteria": "cpe:2.3:a:vendor:example:*:*:*:*:*:*:*:*",
++                        "vulnerable": True, "versionEndIncluding": "1.2",
++                    }]}]}],
+                 }
+             }
+         ]
+@@ -477,6 +481,12 @@ class TestNvdScanCLI:
+                 _db.select(Scan).where(Scan.scan_source == "nvd")
+             ).scalars().all()
+             assert len(scans) >= 1
++            from src.models.vulnerability import Vulnerability
++            vuln = _db.session.get(Vulnerability, "CVE-2023-0001")
++            assert vuln.versions_data == {
++                "example (nvd-cpe-match)": {"fix": [">? 1.2"], "affected": ["<= 1.2"]}
++            }
++            assert vuln.nvd_versions_fetched_at is not None
+ 
+     @patch("src.bin.cmd_vuln_scan.NVD_DB")
+     def test_nvd_scan_enriches_existing_vuln(self, MockNvdDb, app, ids):
+diff --git a/tests/webapp_tests/test_scan_logic.py b/tests/webapp_tests/test_scan_logic.py
+index 94c68a36..f46bf60a 100644
+--- a/tests/webapp_tests/test_scan_logic.py
++++ b/tests/webapp_tests/test_scan_logic.py
+@@ -157,6 +157,44 @@ def test_native_package_filter_applies_to_queued_scans(app, ids):
+ class TestNvdScan:
+     """NVD scan against the REST API."""
+ 
++    @pytest.mark.parametrize("existing", [False, True])
++    @patch("src.controllers.nvd_db.NVD_DB")
++    def test_api_scan_persists_version_evidence(self, mock_nvd, app, ids, existing):
++        from src.models import Vulnerability
++
++        cve_id = "CVE-2026-1234"
++        if existing:
++            from datetime import datetime
++            with app.app_context():
++                rec = Vulnerability.create_record(id=cve_id, description="existing")
++                rec.update_record(
++                    versions_data={"old": {"fix": [">? 1"], "affected": ["<= 1"]}},
++                    nvd_versions_fetched_at=datetime(2020, 1, 1),
++                )
++        mock_nvd.extract_cve_details = _RealNvdDb.extract_cve_details
++        cve = {
++            "id": cve_id,
++            "configurations": [{"nodes": [{"cpeMatch": [{
++                "criteria": "cpe:2.3:a:openssl:openssl:*:*:*:*:*:*:*:*",
++                "vulnerable": True, "versionEndExcluding": "2.0",
++            }]}]}],
++        }
++        mock_nvd.return_value.api_get_cves_by_cpe.return_value = [{"cve": cve}]
++        _run(app, run_nvd_scan, _context("nvd", ids["variant_id"], mode="api"))
++        with app.app_context():
++            rec = _db.session.get(Vulnerability, cve_id)
++            expected = {"openssl (nvd-cpe-match)": {"fix": [">=? 2.0"], "affected": ["< 2.0"]}}
++            assert rec.versions_data == expected
++            timestamp = rec.nvd_versions_fetched_at
++            assert timestamp is not None
++            assert timestamp.year > 2020
++        mock_nvd.return_value.api_get_cves_by_cpe.return_value = [{"cve": {"id": cve_id}}]
++        _run(app, run_nvd_scan, _context("nvd", ids["variant_id"], mode="api"))
++        with app.app_context():
++            rec = _db.session.get(Vulnerability, cve_id)
++            assert rec.versions_data == expected
++            assert rec.nvd_versions_fetched_at == timestamp
++
+     @patch("src.controllers.nvd_db.NVD_DB")
+     def test_discovered_cves_are_persisted(self, MockNvdDb, app, ids):
+         """Every CVE returned for a CPE becomes a vulnerability record."""
+-- 
+2.53.0
+

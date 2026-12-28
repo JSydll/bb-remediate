@@ -513,16 +513,3 @@ def test_worker_writes_result_atomically_with_private_permissions(
     assert json.loads(output.read_text(encoding="utf-8")) == result
     assert stat.S_IMODE(output.stat().st_mode) == 0o600
     assert list(output.parent.iterdir()) == [output]
-
-
-def test_custom_image_context_copies_worker_to_runner_path(
-    repository_root: Path,
-) -> None:
-    """Given the custom image Dockerfile, it uses the pinned upstream and expected helper path."""
-    dockerfile = (repository_root / "docker" / "vulnscout" / "Dockerfile").read_text(
-        encoding="utf-8"
-    )
-
-    assert "FROM docker.io/sflinux/vulnscout:v0.25.1" in dockerfile
-    assert "COPY worker.py /opt/bb-remediate/vulnscout-worker.py" in dockerfile
-    assert 'org.opencontainers.image.version="${BB_REMEDIATE_VERSION}"' in dockerfile

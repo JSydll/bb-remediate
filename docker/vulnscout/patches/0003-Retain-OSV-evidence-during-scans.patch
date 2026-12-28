@@ -1,0 +1,412 @@
+From 9ccdb8a08040734b37ff8e8d75506223c706a2ab Mon Sep 17 00:00:00 2001
+From: Joschka Seydell <joschka@seydell.org>
+Date: Sun, 27 Dec 2026 17:52:12 +0100
+Subject: [PATCH 3/4] Retain OSV evidence during scans
+
+Share CLI and web ingestion while preserving aliases, ranges and unmatched entries.
+Conservative package matching prevents uncertain data from being attributed to the wrong target.
+---
+ src/bin/cmd_vuln_scan.py              |  41 ++--------
+ src/controllers/osv_advisory.py       | 105 ++++++++++++++++++++++++++
+ src/controllers/scan_jobs.py          |  49 +-----------
+ tests/unit_tests/test_osv_evidence.py |  61 +++++++++++++++
+ tests/webapp_tests/test_scan_cli.py   |  24 ++++++
+ tests/webapp_tests/test_scan_logic.py |   9 ++-
+ 6 files changed, 208 insertions(+), 81 deletions(-)
+ create mode 100644 src/controllers/osv_advisory.py
+
+diff --git a/src/bin/cmd_vuln_scan.py b/src/bin/cmd_vuln_scan.py
+index fee969d8..9d789052 100644
+--- a/src/bin/cmd_vuln_scan.py
++++ b/src/bin/cmd_vuln_scan.py
+@@ -325,6 +325,7 @@ def osv_scan_command(project: str, variant: str | None, run_id: str | None = Non
+ 
+ 
+ def _osv_scan(variant_uuid, packages, purl_to_packages, osv, scan: ScanModel) -> None:
++    from ..controllers.osv_advisory import persist_osv_advisory
+     total_pkgs = len(purl_to_packages)
+     vulns_found: set = set()
+     observation_pairs: set = set()
+@@ -346,40 +347,12 @@ def _osv_scan(variant_uuid, packages, purl_to_packages, osv, scan: ScanModel) ->
+         _echo_query_results(idx, total_pkgs, pkg_label, vuln_ids)
+ 
+         for osv_vuln in osv_vulns:
+-            vuln_id = osv_vuln.get("id", "")
+-            if not vuln_id:
+-                continue
+-
+-            all_ids = [vuln_id] + [
+-                a for a in osv_vuln.get("aliases", [])
+-                if a.startswith("CVE-")
+-            ]
+-            vulns_found.add(vuln_id)
+-            osv_desc = osv_vuln.get("summary") or osv_vuln.get("details")
+-
+-            for vid in all_ids:
+-                existing_vuln = _db.session.get(VulnModel, vid.upper())
+-                if existing_vuln is None:
+-                    existing_vuln = VulnModel.create_record(
+-                        id=vid,
+-                        description=osv_desc,
+-                        links=[
+-                            r.get("url")
+-                            for r in osv_vuln.get("references", [])
+-                            if r.get("url")
+-                        ] or None,
+-                    )
+-                    existing_vuln.add_found_by("osv")
+-                else:
+-                    existing_vuln.add_found_by("osv")
+-                    if not existing_vuln.description and osv_desc:
+-                        existing_vuln.update_record(
+-                            description=osv_desc, commit=False,
+-                        )
+-
+-                for pkg in matched_packages:
+-                    _persist_finding(pkg.id, vid, scan.id, variant_uuid, "osv",
+-                                     observation_pairs, assessed_findings)
++            vuln_id = persist_osv_advisory(
++                osv_vuln, matched_packages, purl_str, scan, variant_uuid,
++                observation_pairs, assessed_findings,
++            )
++            if vuln_id:
++                vulns_found.add(vuln_id)
+ 
+     _db.session.commit()
+     echo(
+diff --git a/src/controllers/osv_advisory.py b/src/controllers/osv_advisory.py
+new file mode 100644
+index 00000000..5747cd21
+--- /dev/null
++++ b/src/controllers/osv_advisory.py
+@@ -0,0 +1,105 @@
++# Copyright (C) 2026 Savoir-faire Linux, Inc.
++# SPDX-License-Identifier: GPL-3.0-only
++
++"""Persist OSV advisories and their exact scan and package provenance."""
++
++import re
++import uuid
++from datetime import datetime, timezone
++
++from packageurl import PackageURL
++
++from ..extensions import db
++from ..models.finding import Finding
++from ..models.osv_evidence import OSVEvidence
++from ..models.package import Package
++from ..models.scan import Scan
++from ..models.vulnerability import Vulnerability
++from ..routes._scan_helpers import create_observation_and_assessment
++
++
++def _ecosystem_matches(query: PackageURL, package: dict) -> bool:
++    ecosystem, name = package.get("ecosystem"), package.get("name")
++    if not isinstance(name, str):
++        return False
++    if ecosystem == "PyPI" and query.type == "pypi" and not query.namespace:
++        return re.sub(r"[-_.]+", "-", name).lower() == re.sub(r"[-_.]+", "-", query.name).lower()
++    if ecosystem == "npm" and query.type == "npm":
++        return name == (f"{query.namespace}/{query.name}" if query.namespace else query.name)
++    if ecosystem == "crates.io" and query.type == "cargo" and not query.namespace:
++        return name == query.name
++    if ecosystem == "Maven" and query.type == "maven" and query.namespace:
++        return name == f"{query.namespace}:{query.name}"
++    if ecosystem == "Go" and query.type == "golang":
++        return name == (f"{query.namespace}/{query.name}" if query.namespace else query.name)
++    return False
++
++
++def _matched_indices(purl: str, affected: list[dict]) -> list[int]:
++    try:
++        query = PackageURL.from_string(purl)
++    except ValueError:
++        return []
++    matched = []
++    for index, entry in enumerate(affected):
++        package = entry.get("package")
++        if not isinstance(package, dict):
++            continue
++        if package.get("purl"):
++            try:
++                candidate = PackageURL.from_string(package["purl"])
++            except (TypeError, ValueError):
++                continue
++            if (candidate.type, candidate.namespace, candidate.name, candidate.qualifiers, candidate.subpath) != (
++                query.type, query.namespace, query.name, query.qualifiers, query.subpath
++            ) or (candidate.version and candidate.version != query.version):
++                continue
++            if ("ecosystem" in package or "name" in package) and not _ecosystem_matches(query, package):
++                continue
++            matched.append(index)
++        elif not query.qualifiers and not query.subpath and _ecosystem_matches(query, package):
++            matched.append(index)
++    return matched
++
++
++def persist_osv_advisory(
++    advisory: dict, packages: list[Package], purl: str, scan: Scan, variant_id: uuid.UUID,
++    observation_pairs: set, assessed_findings: set,
++) -> str | None:
++    """Record an advisory and CVE aliases; retain unmatched affected entries."""
++    identifier = advisory.get("id")
++    if not isinstance(identifier, str) or not identifier:
++        return None
++    aliases = advisory.get("aliases", [])
++    affected = advisory.get("affected", [])
++    if not isinstance(aliases, list) or not all(isinstance(alias, str) for alias in aliases):
++        raise ValueError(f"Invalid aliases in OSV advisory {identifier}")
++    if not isinstance(affected, list) or not all(isinstance(entry, dict) for entry in affected):
++        raise ValueError(f"Invalid affected entries in OSV advisory {identifier}")
++    indices = _matched_indices(purl, affected)
++    description = advisory.get("summary") or advisory.get("details")
++    links = [ref.get("url") for ref in advisory.get("references", []) if ref.get("url")] or None
++    now = datetime.now(timezone.utc)
++    for vid in dict.fromkeys([identifier.upper()] + [alias.upper() for alias in aliases if alias.startswith("CVE-")]):
++        existing = db.session.get(Vulnerability, vid)
++        if existing is None:
++            existing = Vulnerability.create_record(id=vid, description=description, links=links)
++        existing.add_found_by("osv")
++        if not existing.description and description:
++            existing.update_record(description=description, commit=False)
++        for package in packages:
++            finding = Finding.get_or_create(package.id, vid)
++            create_observation_and_assessment(
++                finding, scan, variant_id, "osv", observation_pairs, assessed_findings,
++            )
++            exists = db.session.scalar(db.select(OSVEvidence.id).where(
++                OSVEvidence.scan_id == scan.id, OSVEvidence.finding_id == finding.id,
++                OSVEvidence.queried_purl == purl, OSVEvidence.advisory_id == identifier,
++            ))
++            if exists is None:
++                db.session.add(OSVEvidence(
++                    scan_id=scan.id, finding_id=finding.id, queried_purl=purl,
++                    advisory_id=identifier, retrieved_at=now, aliases=aliases, affected=affected,
++                    matched_affected_indices=indices,
++                ))
++    return identifier
+diff --git a/src/controllers/scan_jobs.py b/src/controllers/scan_jobs.py
+index b60823b4..e86b42a2 100644
+--- a/src/controllers/scan_jobs.py
++++ b/src/controllers/scan_jobs.py
+@@ -619,53 +619,10 @@ def _collect_purls(
+     return purl_to_packages, packages_with_purls
+ 
+ 
+-def _persist_osv_vulnerability(
+-    osv_vuln: dict,
+-    matched: List[Package],
+-    scan: Scan,
+-    variant_uuid: uuid_module.UUID,
+-    observation_pairs: Set[Tuple[uuid_module.UUID, uuid_module.UUID]],
+-    assessed_findings: Set[Tuple[uuid_module.UUID, uuid_module.UUID]],
+-) -> str | None:
+-    """Record one OSV advisory and its CVE aliases against every matched package."""
+-    from ..models.vulnerability import Vulnerability as VulnModel
+-
+-    vuln_id = osv_vuln.get("id", "")
+-    if not vuln_id:
+-        return None
+-
+-    aliases = [
+-        alias for alias in osv_vuln.get("aliases", []) if alias.startswith("CVE-")
+-    ]
+-    description = osv_vuln.get("summary") or osv_vuln.get("details")
+-    links = [
+-        ref.get("url") for ref in osv_vuln.get("references", []) if ref.get("url")
+-    ] or None
+-
+-    for identifier in [vuln_id] + aliases:
+-        existing = db.session.get(VulnModel, identifier.upper())
+-        if existing is None:
+-            existing = VulnModel.create_record(
+-                id=identifier, description=description, links=links
+-            )
+-            existing.add_found_by("osv")
+-        else:
+-            existing.add_found_by("osv")
+-            if not existing.description and description:
+-                existing.update_record(description=description, commit=False)
+-
+-        for package in matched:
+-            finding = Finding.get_or_create(package.id, identifier)
+-            create_observation_and_assessment(
+-                finding, scan, variant_uuid, "osv",
+-                observation_pairs, assessed_findings,
+-            )
+-    return vuln_id
+-
+-
+ def run_osv_scan(ctx: JobContext) -> None:
+     """Query OSV.dev for every PURL carried by the variant's packages."""
+     from .osv_client import OSVClient
++    from .osv_advisory import persist_osv_advisory
+ 
+     variant_uuid = _variant_uuid(ctx)
+     try:
+@@ -711,8 +668,8 @@ def run_osv_scan(ctx: JobContext) -> None:
+                 ctx.report(index, total, f"{index}/{total} PURLs")
+ 
+                 for osv_vuln in osv_vulns:
+-                    recorded = _persist_osv_vulnerability(
+-                        osv_vuln, matched, scan, variant_uuid,
++                    recorded = persist_osv_advisory(
++                        osv_vuln, matched, purl_str, scan, variant_uuid,
+                         observation_pairs, assessed_findings,
+                     )
+                     if recorded:
+diff --git a/tests/unit_tests/test_osv_evidence.py b/tests/unit_tests/test_osv_evidence.py
+index e9dfadb3..7f70bf79 100644
+--- a/tests/unit_tests/test_osv_evidence.py
++++ b/tests/unit_tests/test_osv_evidence.py
+@@ -207,3 +207,64 @@ def test_scan_failure_and_deletion_cleanup_only_owned_evidence(database):
+     db.session.delete(example_finding)
+     db.session.commit()
+     assert db.session.get(OSVEvidence, kept_id) is None
++
++
++@pytest.mark.parametrize(("purl", "package", "expected"), [
++    ("pkg:pypi/Foo_Bar@1", {"ecosystem": "PyPI", "name": "foo-bar"}, [0]),
++    ("pkg:pypi/foo@1?arch=arm", {"ecosystem": "PyPI", "name": "foo"}, []),
++    ("pkg:npm/%40scope/foo@1", {"ecosystem": "npm", "name": "@scope/foo"}, [0]),
++    ("pkg:npm/%40scope/foo@1", {"ecosystem": "npm", "name": "@other/foo"}, []),
++    ("pkg:maven/org.example/foo@1", {"ecosystem": "Maven", "name": "org.example:foo"}, [0]),
++    ("pkg:generic/foo@1", {"ecosystem": "PyPI", "name": "foo"}, []),
++    ("pkg:pypi/foo@1?arch=arm", {"purl": "pkg:pypi/foo?arch=arm"}, [0]),
++    ("pkg:pypi/foo@1?arch=arm", {"purl": "pkg:pypi/foo?arch=arm",
++                                 "ecosystem": "PyPI", "name": "foo"}, [0]),
++    ("pkg:pypi/foo@1", {"purl": "pkg:pypi/foo", "ecosystem": "npm", "name": "foo"}, []),
++    ("pkg:pypi/foo@1", {"purl": "pkg:pypi/foo", "ecosystem": "PyPI", "name": "bar"}, []),
++    ("pkg:pypi/foo@1?arch=arm", {"purl": "pkg:pypi/foo?arch=x86"}, []),
++    ("pkg:cargo/foo@1", {"ecosystem": "crates.io", "name": "foo"}, [0]),
++    ("pkg:golang/example.org/foo@1", {"ecosystem": "Go", "name": "example.org/foo"}, [0]),
++    ("pkg:pypi/foo@1", {"purl": "invalid"}, []),
++    ("pkg:pypi/foo@1", {"ecosystem": "PyPI", "name": None}, []),
++    ("invalid", {"ecosystem": "PyPI", "name": "foo"}, []),
++])
++def test_conservative_osv_package_matching(purl, package, expected):
++    from src.controllers.osv_advisory import _matched_indices
++    assert _matched_indices(purl, [{"package": package}]) == expected
++
++
++def test_missing_osv_package_is_unmatched():
++    from src.controllers.osv_advisory import _matched_indices
++    assert _matched_indices("pkg:pypi/foo@1", [{"package": None}]) == []
++
++
++def test_invalid_osv_aliases_fail_before_recording(database):
++    from src.controllers.osv_advisory import persist_osv_advisory
++    variants, findings = database
++    scan = _scan(variants[0], 1)
++    with pytest.raises(ValueError, match="Invalid aliases"):
++        persist_osv_advisory(
++            {"id": "GHSA-example", "aliases": [None]}, [findings[0].package],
++            PURL, scan, variants[0].id, set(), set(),
++        )
++    assert db.session.scalars(db.select(OSVEvidence)).all() == []
++
++
++def test_ingestion_retains_aliases_and_unmatched_entries_without_duplicates(database):
++    from src.controllers.osv_advisory import persist_osv_advisory
++
++    variants, findings = database
++    scan = _scan(variants[0], 1)
++    advisory = {
++        "id": "GHSA-example", "aliases": ["CVE-2026-1234", "GHSA-other"],
++        "affected": AFFECTED + [{"package": {"ecosystem": "PyPI", "name": "different"}, "ranges": []}],
++    }
++    pairs, assessments = set(), set()
++    for _ in range(2):
++        persist_osv_advisory(advisory, [findings[0].package], PURL, scan, variants[0].id, pairs, assessments)
++    db.session.commit()
++    rows = db.session.scalars(db.select(OSVEvidence).where(OSVEvidence.scan_id == scan.id)).all()
++    assert len(rows) == 2
++    assert {row.finding.vulnerability_id for row in rows} == {"GHSA-example".upper(), "CVE-2026-1234"}
++    assert all(row.aliases == advisory["aliases"] and row.affected == advisory["affected"] for row in rows)
++    assert all(row.matched_affected_indices == [0] for row in rows)
+diff --git a/tests/webapp_tests/test_scan_cli.py b/tests/webapp_tests/test_scan_cli.py
+index 83588bd2..3e9bfade 100644
+--- a/tests/webapp_tests/test_scan_cli.py
++++ b/tests/webapp_tests/test_scan_cli.py
+@@ -194,6 +194,7 @@ def test_failed_cli_step_is_removed_without_removing_completed_steps(app, ids, c
+             patch("src.controllers.scc_engine.get_engine", return_value=engine), \
+             patch("src.bin.cmd_vuln_scan.get_engine", return_value=engine), \
+             patch("src.bin.cmd_vuln_scan._SccBulkWriter.flush", side_effect=error), \
++            patch("src.controllers.osv_ingest.create_observation_and_assessment", side_effect=error), \
+             patch("src.bin.cmd_vuln_scan._persist_finding", side_effect=error):
+         nvd.extract_cve_details = _RealNvdDb.extract_cve_details
+         nvd.return_value.api_get_cves_by_cpe.return_value = [{"cve": {"id": "CVE-2026-1234"}}]
+@@ -616,6 +617,8 @@ class TestOsvScanCLI:
+                 "summary": "test osv vuln",
+                 "aliases": ["CVE-2023-9999"],
+                 "references": [{"url": "https://example.com"}],
++                "affected": [{"package": {"ecosystem": "PyPI", "name": "example"},
++                              "ranges": [{"type": "GIT", "events": [{"fixed": "abcdef"}]}]}],
+             }
+         ]
+ 
+@@ -635,6 +638,11 @@ class TestOsvScanCLI:
+                 _db.select(Scan).where(Scan.scan_source == "osv")
+             ).scalars().all()
+             assert len(scans) >= 1
++            from src.models.osv_evidence import OSVEvidence
++            evidence = _db.session.scalars(_db.select(OSVEvidence)).all()
++            assert evidence
++            assert {row.finding.vulnerability_id for row in evidence} == {"GHSA-TEST-0001", "CVE-2023-9999"}
++            assert all(row.affected[0]["ranges"][0]["events"] == [{"fixed": "abcdef"}] for row in evidence)
+ 
+     @patch("src.bin.cmd_vuln_scan.OSVClient")
+     def test_osv_scan_enriches_existing_vuln(self, MockOsvClient, app, ids):
+@@ -675,6 +683,22 @@ class TestOsvScanCLI:
+         assert "Scan complete" in result.output
+         assert "0 unique vulnerabilities" in result.output
+ 
++    @patch("src.bin.cmd_vuln_scan.OSVClient")
++    def test_failed_ingestion_removes_committed_scan_evidence(self, client, app, ids):
++        from src.models.osv_evidence import OSVEvidence
++
++        client.return_value.query_by_purl.return_value = [
++            {"id": "GHSA-first", "aliases": ["CVE-2026-1111"], "affected": []},
++            {"id": "GHSA-invalid", "affected": "invalid"},
++        ]
++        result = app.test_cli_runner().invoke(args=[
++            "osv-scan", "--project", ids["project_name"], "--variant", ids["variant_name"],
++        ])
++        assert result.exit_code != 0
++        with app.app_context():
++            assert _db.session.scalars(_db.select(OSVEvidence)).all() == []
++            assert _db.session.scalars(_db.select(Scan).where(Scan.scan_source == "osv")).all() == []
++
+     @pytest.mark.parametrize("global_purls", [[], ["pkg:pypi/nopurl-pkg@1.0"]])
+     @patch("src.bin.cmd_vuln_scan.OSVClient")
+     def test_osv_scan_no_purl_packages(self, MockOsvClient, app, global_purls):
+diff --git a/tests/webapp_tests/test_scan_logic.py b/tests/webapp_tests/test_scan_logic.py
+index f46bf60a..514cdf80 100644
+--- a/tests/webapp_tests/test_scan_logic.py
++++ b/tests/webapp_tests/test_scan_logic.py
+@@ -309,7 +309,9 @@ class TestOsvScan:
+     def test_advisory_and_its_cve_alias_are_persisted(self, query, app, ids):
+         """An advisory is recorded under its own id and under its aliases."""
+         query.return_value = [
+-            {"id": "GHSA-1234-5678", "aliases": ["CVE-2023-9999"]},
++            {"id": "GHSA-1234-5678", "aliases": ["CVE-2023-9999"],
++             "affected": [{"package": {"ecosystem": "PyPI", "name": "requests"},
++                           "ranges": [{"type": "ECOSYSTEM", "events": [{"fixed": "3"}]}]}]},
+         ]
+ 
+         ctx = _context("osv", ids["variant_id"])
+@@ -322,6 +324,11 @@ class TestOsvScan:
+             from src.models.vulnerability import Vulnerability
+             assert _db.session.get(Vulnerability, "GHSA-1234-5678") is not None
+             assert _db.session.get(Vulnerability, "CVE-2023-9999") is not None
++            from src.models.osv_evidence import OSVEvidence
++            rows = _db.session.scalars(_db.select(OSVEvidence)).all()
++            assert len(rows) == 4
++            assert sum(row.matched_affected_indices == [0] for row in rows) == 2
++            assert sum(row.matched_affected_indices == [] for row in rows) == 2
+ 
+     @patch("src.controllers.osv_client.OSVClient.query_by_purl")
+     def test_scan_without_matches_reports_zero_vulnerabilities(
+-- 
+2.53.0
+

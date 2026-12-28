@@ -1,0 +1,340 @@
+From 8542dd426707f65a6ba7eda88afa8c9edfeb09c5 Mon Sep 17 00:00:00 2001
+From: Joschka Seydell <joschka@seydell.org>
+Date: Sun, 27 Dec 2026 20:41:09 +0100
+Subject: [PATCH 4/4] Expose version evidence on assessments
+
+Add CVE-level NVD and target-level OSV evidence to single-assessment responses,
+with schemas and documentation. Keep advisory evidence separate from verdicts and fingerprints.
+---
+ doc/source/api.md                       | 24 +++++++-
+ src/helpers/openapi_schemas.py          | 30 ++++++++++
+ src/helpers/osv_evidence.py             |  2 +
+ src/routes/assessments.py               | 39 +++++++++++-
+ tests/webapp_tests/test_openapi_spec.py | 80 ++++++++++++++++++++++++-
+ tests/webapp_tests/test_scan_logic.py   | 37 +++++++++++-
+ 6 files changed, 208 insertions(+), 4 deletions(-)
+
+diff --git a/doc/source/api.md b/doc/source/api.md
+index 56dcd0e6..232928ba 100644
+--- a/doc/source/api.md
++++ b/doc/source/api.md
+@@ -900,9 +900,31 @@ every `(variant_id, package)` pair the assessment covers, each annotated with
+ }
+ ```
+ 
+-Single-assessment responses also include flattened `packages`, `variant_id` (null for multi-variant scope), `variant_ids`, `source`, `last_update`, `project_id`, `assessment_fingerprint`, and `reviews`.
++Single-assessment responses also include flattened `packages`, `variant_id` (null for multi-variant scope), `variant_ids`, `source`, `last_update`, `project_id`, `assessment_fingerprint`, `reviews` and `version_evidence.nvd`, with `state`
++(`available` or `unavailable`), `evidence_updated_at` (nullable), and
++`constraints_by_product`. These CVE-level constraints are not assigned to a
++target and are not an assessment verdict. The inferred `?` boundaries are not
++proof of a fixed release; product names and configuration relationships may
++be flattened, and non-vulnerable CPE matches do not necessarily establish a
++fix. `unavailable` means unknown, not that no fix exists. Legacy
++data has a null evidence timestamp. GET reads retained data without a network
++lookup and does not change fingerprints or VEX exports.
+ Targets include `project_id`. `simplified_status` is not part of this serializer. Use the fingerprint when writing an independent review below.
+ 
++Each target also includes `version_evidence.osv`: `advisories` contains
++conservatively matched affected entries; `unmatched_advisories` retains entries
++whose package identity could not be established. Both preserve the advisory
++ID, aliases, queried PURL, scan ID, scan timestamp, retrieval time and original affected
++entries. `state` is `available` only when matched entries exist; otherwise it
++is `unavailable` (unknown). OSV Git range events can be commits, not versions.
++
++For each exact variant/finding, queried PURL and advisory ID, GET selects the
++latest retained completed scan containing that record, ordered by scan start
++time and then scan ID. A later absence, failed query, or deleted scan does not
++prove a fix; retained evidence can be stale. Scans may finish after individual
++PURL failures, which are logged. Existing installations must run a new OSV
++scan to collect this evidence; there is no automatic backfill.
++
+ ### List Assessments for a Vulnerability
+ 
+ ```
+diff --git a/src/helpers/openapi_schemas.py b/src/helpers/openapi_schemas.py
+index dcd8f6cb..bdf226fd 100644
+--- a/src/helpers/openapi_schemas.py
++++ b/src/helpers/openapi_schemas.py
+@@ -230,6 +230,36 @@ SCHEMAS: dict[str, Any] = {
+             "variant_id": _UUID, "package": _PACKAGE_ID, "has_review": _BOOL, "is_stale": _BOOL,
+         }, ("variant_id", "package", "has_review", "is_stale"))),
+     }, ("id", "vuln_id", "packages", "targets", "variant_ids", "variant_id", "status")),
++    "NvdVersionEvidence": _object({
++        "state": {"type": "string", "enum": ["available", "unavailable"]},
++        "evidence_updated_at": _DATE,
++        "constraints_by_product": _map(_object({
++            "fix": _STRINGS, "affected": _STRINGS,
++        }, ("fix", "affected"))),
++    }, ("state", "evidence_updated_at", "constraints_by_product")),
++    "OsvAdvisoryEvidence": _object({
++        "id": _STRING, "aliases": _STRINGS, "queried_purl": _STRING, "scan_id": _UUID,
++        "scan_timestamp": _DATE, "retrieved_at": _DATE, "affected": _array(_object({}, additionalProperties=True)),
++    }, ("id", "aliases", "queried_purl", "scan_id", "scan_timestamp", "retrieved_at", "affected")),
++    "OsvVersionEvidence": _object({
++        "state": {"type": "string", "enum": ["available", "unavailable"]},
++        "advisories": _array(_ref("OsvAdvisoryEvidence")),
++        "unmatched_advisories": _array(_ref("OsvAdvisoryEvidence")),
++    }, ("state", "advisories", "unmatched_advisories")),
++    "AssessmentDetail": {
++        "allOf": [
++            _ref("Assessment"),
++            _object({
++                "version_evidence": _object({"nvd": _ref("NvdVersionEvidence")}, ("nvd",)),
++                "targets": _array({"allOf": [
++                    _ref("AssessmentTarget"),
++                    _object({"version_evidence": _object({
++                        "osv": _ref("OsvVersionEvidence"),
++                    }, ("osv",))}, ("version_evidence",)),
++                ]}),
++            }, ("version_evidence", "targets")),
++        ],
++    },
+     "AssessmentCollection": {
+         "anyOf": [
+             _array(_ref("Assessment")), _map(_ref("Assessment")),
+diff --git a/src/helpers/osv_evidence.py b/src/helpers/osv_evidence.py
+index cf75b04e..4b2a0a6a 100644
+--- a/src/helpers/osv_evidence.py
++++ b/src/helpers/osv_evidence.py
+@@ -6,6 +6,7 @@
+ from uuid import UUID
+ 
+ from sqlalchemy import tuple_
++from sqlalchemy.orm import contains_eager
+ 
+ from ..extensions import db
+ from ..models.osv_evidence import OSVEvidence
+@@ -30,6 +31,7 @@ def latest_osv_evidence(
+         query = (
+             db.select(Scan.variant_id, OSVEvidence)
+             .join(Scan, Scan.id == OSVEvidence.scan_id)
++            .options(contains_eager(OSVEvidence.scan))
+             .where(
+                 Scan.in_progress.is_(False),
+                 tuple_(Scan.variant_id, OSVEvidence.finding_id).in_(pairs[start:start + _SQL_VARIABLE_LIMIT]),
+diff --git a/src/routes/assessments.py b/src/routes/assessments.py
+index e64e8efc..3ce15ca8 100644
+--- a/src/routes/assessments.py
++++ b/src/routes/assessments.py
+@@ -1332,13 +1332,28 @@ def init_app(app: Flask) -> None:
+         """Return a single assessment by identifier.
+ 
+         OpenAPI:
+-        response 200 Assessment Assessment payload, targets, fingerprint, and reviews.
++        response 200 AssessmentDetail Assessment payload, targets, fingerprint, reviews and source evidence.
+         response 404 Error Assessment not found.
+         """
+         item = DBAssessment.get_by_id(assessment_id)
+         if item is None:
+             return {"error": "Not found"}, 404
+         payload = annotate_targets([item])[0]
++        from ..models.vulnerability import Vulnerability
++        vulnerability = db.session.get(Vulnerability, item.vuln_id)
++        constraints = vulnerability.versions_data if vulnerability else None
++        payload["version_evidence"] = {"nvd": {
++            "state": "available" if constraints else "unavailable",
++            "evidence_updated_at": ensure_utc_iso(vulnerability.nvd_versions_fetched_at) if vulnerability else None,
++            "constraints_by_product": constraints or {},
++        }}
++        from ..helpers.osv_evidence import latest_osv_evidence
++        evidence_by_pair = latest_osv_evidence([
++            (target.variant_id, target.finding_id) for target in item.target_rows
++        ])
++        rows_by_target = {
++            (str(target.variant_id), target.finding.package.string_id): target for target in item.target_rows
++        }
+         variant_project_ids = {
+             variant_id: project_id
+             for variant_id, project_id in db.session.execute(
+@@ -1350,6 +1365,28 @@ def init_app(app: Flask) -> None:
+         for target in payload["targets"]:
+             variant_uuid = UUID(target["variant_id"])
+             target["project_id"] = str(variant_project_ids[variant_uuid])
++            row = rows_by_target[target["variant_id"], target["package"]]
++            matched, unmatched = [], []
++            for evidence in evidence_by_pair[row.variant_id, row.finding_id]:
++                indices = set(evidence.matched_affected_indices or [])
++                fields = {
++                    "id": evidence.advisory_id,
++                    "aliases": evidence.aliases,
++                    "queried_purl": evidence.queried_purl,
++                    "scan_id": str(evidence.scan_id),
++                    "scan_timestamp": ensure_utc_iso(evidence.scan.timestamp),
++                    "retrieved_at": ensure_utc_iso(evidence.retrieved_at),
++                }
++                matched_entries = [entry for i, entry in enumerate(evidence.affected) if i in indices]
++                unmatched_entries = [entry for i, entry in enumerate(evidence.affected) if i not in indices]
++                if matched_entries:
++                    matched.append({**fields, "affected": matched_entries})
++                if unmatched_entries or not evidence.affected:
++                    unmatched.append({**fields, "affected": unmatched_entries})
++            target["version_evidence"] = {"osv": {
++                "state": "available" if matched else "unavailable",
++                "advisories": matched, "unmatched_advisories": unmatched,
++            }}
+         project_ids = set(variant_project_ids.values())
+         payload["project_id"] = (
+             str(next(iter(project_ids))) if len(project_ids) == 1 else None
+diff --git a/tests/webapp_tests/test_openapi_spec.py b/tests/webapp_tests/test_openapi_spec.py
+index a67d1bb8..3045b25c 100644
+--- a/tests/webapp_tests/test_openapi_spec.py
++++ b/tests/webapp_tests/test_openapi_spec.py
+@@ -7,7 +7,7 @@ import json
+ import re
+ from io import BytesIO
+ from unittest.mock import Mock
+-from uuid import uuid4
++from uuid import UUID, uuid4
+ 
+ import pytest
+ from jsonschema.exceptions import ValidationError
+@@ -471,6 +471,84 @@ def test_spec_server_respects_deployment_prefix(client):
+     assert spec["servers"][0]["url"] == "/vulnscout/"
+ 
+ 
++def test_single_assessment_nvd_evidence_is_separate_and_schema_valid(client, app, contract_data):
++    from src.models.vulnerability import Vulnerability
++
++    path = "/api/assessments/" + contract_data["assessment_id"]
++    before = client.get(path).get_json()
++    assert before["version_evidence"]["nvd"] == {
++        "state": "unavailable", "evidence_updated_at": None, "constraints_by_product": {},
++    }
++    assert before["targets"][0]["version_evidence"]["osv"] == {
++        "state": "unavailable", "advisories": [], "unmatched_advisories": [],
++    }
++    constraints = {"example (nvd-cpe-match)": {"fix": [">=? 2"], "affected": ["< 2"]}}
++    with app.app_context():
++        vuln = db.session.get(Vulnerability, "CVE-2024-1234")
++        vuln.versions_data = constraints
++        db.session.commit()
++    after = client.get(path).get_json()
++    assert after["version_evidence"]["nvd"] == {
++        "state": "available", "evidence_updated_at": None, "constraints_by_product": constraints,
++    }
++    assert after["assessment_fingerprint"] == before["assessment_fingerprint"]
++    assert after["targets"] == before["targets"]
++    spec = client.get("/api/openapi").get_json()
++    schema = spec["paths"]["/api/assessments/{assessment_id}"]["get"]["responses"]["200"]["content"][
++        "application/json"]["schema"]
++    _assert_payload_matches(spec, schema, after)
++
++
++def test_target_osv_evidence_is_isolated_and_retained(client, app, contract_data):
++    from datetime import datetime, timezone
++    from src.models.osv_evidence import OSVEvidence
++
++    path = "/api/assessments/" + contract_data["assessment_id"]
++    before = client.get(path).get_json()
++    with app.app_context():
++        assessment = db.session.get(Assessment, UUID(contract_data["assessment_id"]))
++        first = assessment.target_rows[0]
++        second = Variant.create("second", first.variant.project_id)
++        db.session.add(AssessmentTarget(assessment_id=assessment.id, variant_id=second.id, finding_id=first.finding_id))
++        db.session.commit()
++        fingerprint_before_evidence = client.get(path).get_json()["assessment_fingerprint"]
++        old = Scan.create("old", first.variant_id, "tool", "osv")
++        later = Scan.create("later without match", first.variant_id, "tool", "osv")
++        ongoing = Scan.create("unfinished", second.id, "tool", "osv", in_progress=True)
++        for scan, advisory, indices in (
++            (old, "GHSA-old", [0]), (old, "GHSA-unmatched", []), (ongoing, "GHSA-private", [0]),
++        ):
++            db.session.add(OSVEvidence(
++                scan_id=scan.id, finding_id=first.finding_id, advisory_id=advisory,
++                queried_purl="pkg:pypi/example@1.0", retrieved_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
++                aliases=["CVE-2024-1234"], affected=[{
++                    "package": {"ecosystem": "PyPI", "name": "example"},
++                    "ranges": [{"type": "GIT", "events": [{"fixed": "abcdef"}]}],
++                }], matched_affected_indices=indices,
++            ))
++        db.session.commit()
++        old_id = str(old.id)
++        assert later.id != old.id
++        second_id = str(second.id)
++
++    payload = client.get(path).get_json()
++    targets = {target["variant_id"]: target for target in payload["targets"]}
++    first_osv = targets[contract_data["variant_id"]]["version_evidence"]["osv"]
++    second_osv = targets[second_id]["version_evidence"]["osv"]
++    assert first_osv["state"] == "available"
++    assert [entry["id"] for entry in first_osv["advisories"]] == ["GHSA-old"]
++    assert first_osv["advisories"][0]["scan_id"] == old_id
++    assert first_osv["advisories"][0]["scan_timestamp"] is not None
++    assert [entry["id"] for entry in first_osv["unmatched_advisories"]] == ["GHSA-unmatched"]
++    assert second_osv == {"state": "unavailable", "advisories": [], "unmatched_advisories": []}
++    assert payload["status"] == before["status"]
++    assert payload["assessment_fingerprint"] == fingerprint_before_evidence
++    spec = client.get("/api/openapi").get_json()
++    schema = spec["paths"]["/api/assessments/{assessment_id}"]["get"]["responses"]["200"]["content"][
++        "application/json"]["schema"]
++    _assert_payload_matches(spec, schema, payload)
++
++
+ @pytest.mark.parametrize("path", [
+     "/api/documents/assets", "/api/documents/templates", "/api/sbom/upload",
+     "/api/assessments/review/import", "/api/assessments/review/export-update",
+diff --git a/tests/webapp_tests/test_scan_logic.py b/tests/webapp_tests/test_scan_logic.py
+index 514cdf80..89d9606c 100644
+--- a/tests/webapp_tests/test_scan_logic.py
++++ b/tests/webapp_tests/test_scan_logic.py
+@@ -160,7 +160,7 @@ class TestNvdScan:
+     @pytest.mark.parametrize("existing", [False, True])
+     @patch("src.controllers.nvd_db.NVD_DB")
+     def test_api_scan_persists_version_evidence(self, mock_nvd, app, ids, existing):
+-        from src.models import Vulnerability
++        from src.models import Assessment, AssessmentTarget, Finding, Vulnerability
+ 
+         cve_id = "CVE-2026-1234"
+         if existing:
+@@ -188,6 +188,17 @@ class TestNvdScan:
+             timestamp = rec.nvd_versions_fetched_at
+             assert timestamp is not None
+             assert timestamp.year > 2020
++            assessment_id = _db.session.scalar(
++                _db.select(Assessment.id).join(AssessmentTarget).join(Finding)
++                .where(Finding.vulnerability_id == cve_id)
++            )
++        response = app.test_client().get(f"/api/assessments/{assessment_id}")
++        assert response.status_code == 200
++        evidence = response.get_json()["version_evidence"]["nvd"]
++        assert evidence["state"] == "available"
++        assert evidence["constraints_by_product"] == expected
++        assert evidence["evidence_updated_at"] is not None
++
+         mock_nvd.return_value.api_get_cves_by_cpe.return_value = [{"cve": {"id": cve_id}}]
+         _run(app, run_nvd_scan, _context("nvd", ids["variant_id"], mode="api"))
+         with app.app_context():
+@@ -329,6 +340,30 @@ class TestOsvScan:
+             assert len(rows) == 4
+             assert sum(row.matched_affected_indices == [0] for row in rows) == 2
+             assert sum(row.matched_affected_indices == [] for row in rows) == 2
++            from src.models.assessment import Assessment
++            from src.models.assessment_target import AssessmentTarget
++            from src.models.finding import Finding
++            assessments = _db.session.scalars(
++                _db.select(Assessment).join(AssessmentTarget).join(Finding)
++                .where(Finding.vulnerability_id == "CVE-2023-9999")
++            ).all()
++            target = next(
++                a.target_rows[0] for a in assessments if a.target_rows[0].finding.package.name == "requests"
++            )
++            pending = Assessment.create(
++                "under_investigation", targets=[(target.variant_id, target.finding_id)], origin="ai",
++            )
++            assessment_id = str(pending.id)
++        response = app.test_client().get(f"/api/assessments/{assessment_id}")
++        assert response.status_code == 200
++        osv = response.get_json()["targets"][0]["version_evidence"]["osv"]
++        assert response.get_json()["origin"] == "ai"
++        assert response.get_json()["status"] == "under_investigation"
++        assert osv["state"] == "available"
++        assert osv["advisories"][0]["id"] == "GHSA-1234-5678"
++        assert osv["advisories"][0]["affected"][0]["ranges"][0]["events"] == [{"fixed": "3"}]
++        assert osv["advisories"][0]["queried_purl"] == "pkg:pypi/requests@2.28.0"
++        assert osv["unmatched_advisories"] == []
+ 
+     @patch("src.controllers.osv_client.OSVClient.query_by_purl")
+     def test_scan_without_matches_reports_zero_vulnerabilities(
+-- 
+2.53.0
+
