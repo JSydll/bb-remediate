@@ -7,7 +7,8 @@ workspaces.
 
 import logging
 import subprocess
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
 
@@ -15,6 +16,23 @@ from bb_remediate.diagnostics import skip_in_dry_run, summarize
 
 if TYPE_CHECKING:
     from bb_remediate.workflow_config import WorkflowConfig
+
+
+COMMIT_FIELD_SEPARATOR = "\x1f"
+COMMIT_RECORD_SEPARATOR = "\x1e"
+COMMIT_LOG_FORMAT = (
+    f"%H{COMMIT_FIELD_SEPARATOR}%s{COMMIT_FIELD_SEPARATOR}%b{COMMIT_RECORD_SEPARATOR}"
+)
+
+
+@dataclass(frozen=True)
+class CommitInfo:
+    """A commit returned by repository history searches."""
+
+    oid: str
+    subject: str
+    body: str
+    paths: tuple[Path, ...]
 
 
 class GitClient:
@@ -184,6 +202,125 @@ class GitClient:
                 raise RuntimeError(f"Unable to identify commit patch {commit}")
             identities.append(parts[0])
         return identities[0] == identities[1]
+
+    def search_history(
+        self,
+        repo: Path,
+        base: str,
+        ref: str,
+        *,
+        paths: Sequence[Path] = (),
+        grep: Sequence[str] = (),
+        pickaxe: Sequence[str] = (),
+        name_status: bool = False,
+    ) -> list[CommitInfo]:
+        """Search Git history from a pinned revision to a selected reference.
+
+        Args:
+            repo: Repository worktree to search.
+            base: Pinned revision that starts the search range.
+            ref: Branch or commit where the search ends.
+            paths: Optional repository-relative pathspecs.
+            grep: Optional commit-message regular expressions.
+            pickaxe: Optional strings to find in added or removed diff content.
+            name_status: Include renames and additions/removals in Git log filtering.
+
+        Returns:
+            Matching non-merge commits ordered from oldest to newest.
+
+        Raises:
+            RuntimeError: If Git cannot inspect the repository or history.
+        """
+        args = self._get_history_search_args(
+            base,
+            ref,
+            paths=paths,
+            grep=grep,
+            pickaxe=pickaxe,
+            name_status=name_status,
+        )
+        result = self._run(repo, *args)
+        if result.returncode != 0:
+            raise RuntimeError(
+                f"Unable to search Git history in {repo}: {result.stderr.strip()}"
+            )
+        return self._parse_history_result(repo, result.stdout)
+
+    def _get_history_search_args(
+        self,
+        base: str,
+        ref: str,
+        *,
+        paths: Sequence[Path],
+        grep: Sequence[str],
+        pickaxe: Sequence[str],
+        name_status: bool,
+    ) -> tuple[str, ...]:
+        """Build the Git log arguments for a history search."""
+        args = [
+            "log",
+            "--reverse",
+            "--no-merges",
+            f"{base}..{ref}",
+        ]
+        if grep:
+            args.extend(("-i", "-E"))
+            args.extend(f"--grep={pattern}" for pattern in grep)
+        for pattern in pickaxe:
+            args.append(f"-S{pattern}")
+        if name_status:
+            args.extend(("-M", "--diff-filter=AR"))
+        args.append(f"--format={COMMIT_LOG_FORMAT}")
+        if paths:
+            args.append("--")
+            args.extend(path.as_posix() for path in paths)
+        return tuple(args)
+
+    def _parse_history_result(
+        self,
+        repo: Path,
+        output: str,
+    ) -> list[CommitInfo]:
+        """Parse Git log records and attach changed paths."""
+        commits = []
+        for record in output.split(COMMIT_RECORD_SEPARATOR):
+            if not record.strip():
+                continue
+            oid, subject, body = self._parse_commit_record(record)
+            commits.append(
+                CommitInfo(
+                    oid=oid,
+                    subject=subject,
+                    body=body,
+                    paths=self._changed_commit_paths(repo, oid),
+                )
+            )
+        return commits
+
+    @staticmethod
+    def _parse_commit_record(record: str) -> tuple[str, str, str]:
+        """Parse one formatted commit record."""
+        fields = record.strip("\n").split(COMMIT_FIELD_SEPARATOR, 2)
+        if len(fields) != 3:
+            raise RuntimeError("Invalid Git history search output")
+        return fields[0], fields[1], fields[2]
+
+    def _changed_commit_paths(self, repo: Path, oid: str) -> tuple[Path, ...]:
+        """Return the repository-relative paths changed by one commit."""
+        changed = self._run(
+            repo,
+            "diff-tree",
+            "--root",
+            "--no-commit-id",
+            "--name-only",
+            "-r",
+            "-M",
+            oid,
+            log_failure=False,
+        )
+        if changed.returncode != 0:
+            raise RuntimeError(f"Unable to inspect changed paths for {oid}")
+        return tuple(Path(path) for path in changed.stdout.splitlines() if path)
 
     def head_commit(
         self,
