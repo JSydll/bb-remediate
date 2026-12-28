@@ -4,6 +4,8 @@
 
 - Before running tests, activate the project virtual environment: `source .venv/bin/activate`, then run `pytest`.
 - Keep workflow logic deterministic; isolate Git, BitBake, AI tools, and other external integrations in adapters.
+- Keep the changeset as small as possible and make sure to understand the codebase enough to identify opportunities for reuse and to maintain consistency.
+- For each coherent change, create a separate commit, with an expressive title and a short summary of the purpose/goal of the change (the WHY).
 
 ## Design considerations
 
