@@ -81,7 +81,7 @@ def cherry_pick_case(
     config = PatcherConfig(
         upstream_layers={
             task.name: UpstreamLayerPatcherConfig(
-                writable=True, target_branch=target_branch
+                writable=True, downstream_branch=target_branch
             )
         }
     )

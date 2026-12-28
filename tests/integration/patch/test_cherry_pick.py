@@ -58,7 +58,12 @@ def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
     case.workflow.configure(
         patching={
             "layer_setup": {"type": "submodules"},
-            "upstream_layers": {"core": {"writable": True, "target_branch": "stable"}},
+            "upstream_layers": {
+                "core": {
+                    "writable": True,
+                    "downstream_branch": "stable",
+                }
+            },
         }
     )
     case.bitbake.get_recipe_source_and_version.return_value = (

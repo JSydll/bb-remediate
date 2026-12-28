@@ -205,7 +205,7 @@ class RevisionPatcher:
         self, task: LayerRemediationTask, workspace: Workspace
     ) -> RevisionPatchResult:
         settings = self.config.upstream_layers.get(task.name)
-        if not settings or not settings.writable or not settings.target_branch:
+        if not settings or not settings.writable or not settings.downstream_branch:
             reason = (
                 "Writable downstream repository and review target branch are required"
             )
