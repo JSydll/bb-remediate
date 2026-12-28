@@ -3,8 +3,9 @@
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from enum import Enum
+from math import ceil
 from pathlib import Path
-from typing import Literal
 
 from packaging.version import InvalidVersion, Version
 
@@ -15,6 +16,25 @@ from bb_remediate.adapters.layer_setup.manager import (
     LayerSetupManager,
 )
 from bb_remediate.workspace import Workspace
+
+MIN_LAYER_IMPACT_RANK = 0
+MAX_LAYER_IMPACT_RANK = 10
+GLOBAL_LAYER_IMPACT_RANK = MAX_LAYER_IMPACT_RANK
+
+
+class FixCandidateKind(str, Enum):
+    """Supported upstream fix candidate categories."""
+
+    VERSION_BUMP = "version_bump"
+    PATCH_ADDED = "patch_added"
+
+
+class FixCandidateConfidence(str, Enum):
+    """Confidence levels for deterministic upstream fix evidence."""
+
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
 
 
 @dataclass(frozen=True)
@@ -50,9 +70,33 @@ class FixCandidate:
     commit: str
     target_version: str
     paths: tuple[Path, ...]
-    kind: Literal["version_bump", "patch_added"]
+    kind: FixCandidateKind
     signals: tuple[str, ...]
-    confidence: Literal["high", "medium", "low"]
+    confidence: FixCandidateConfidence
+
+
+@dataclass(frozen=True)
+class LayerImpact:
+    """Summarize deterministic effects of updating a layer.
+
+    Attributes:
+        commit_count: Number of non-merge commits between base and tip.
+        changed_paths: Repository-relative paths changed by the update.
+        deployed_recipe_count: Number of product recipes considered.
+        changed_deployed_recipes: Deployed recipes touched by the update.
+        global_impact_paths: Paths that affect more than one recipe.
+        compatibility_changes: Layer-series or dependency compatibility
+            assignment changes.
+        impact_rank: Relative impact from zero to ten.
+    """
+
+    commit_count: int
+    changed_paths: tuple[Path, ...]
+    deployed_recipe_count: int
+    changed_deployed_recipes: tuple[str, ...]
+    global_impact_paths: tuple[Path, ...]
+    compatibility_changes: tuple[str, ...]
+    impact_rank: int
 
 
 @dataclass
@@ -461,13 +505,14 @@ class LayerHistory:
                     commit=item.commit.oid,
                     target_version=target_version,
                     paths=item.commit.paths,
-                    kind="patch_added",
+                    kind=FixCandidateKind.PATCH_ADDED,
                     signals=tuple(sorted(item.signals)),
                     confidence=self._get_candidate_confidence(item.signals),
                 )
             )
         if version_bumps:
-            candidates.append(version_bumps[0])
+            earliest_version_bump = next(iter(version_bumps))
+            candidates.append(earliest_version_bump)
         return sorted(
             candidates,
             key=lambda candidate: next(
@@ -486,6 +531,81 @@ class LayerHistory:
     ) -> bool:
         target = Version(target_version)
         return (item.version_bump or target > Version(base_version)) and target >= fixed
+
+    def get_impact(
+        self,
+        workspace: Workspace,
+        layer: str,
+        deployed_recipes: Sequence[str],
+        *,
+        upstream_branch: str | None = None,
+    ) -> LayerImpact:
+        """Calculate deterministic impact facts for a layer-tip update.
+
+        Args:
+            workspace: Prepared workspace containing the layer checkout.
+            layer: Exact BitBake layer name.
+            deployed_recipes: Recipe names deployed by the product.
+            upstream_branch: Optional workflow-configured upstream branch.
+
+        Returns:
+            Stable facts describing the update's recipe and global impact.
+        """
+        tracked = self.get_tracked_tip(workspace, layer, upstream_branch)
+        repository = tracked.repository
+        commit_count = len(
+            self.git.search_history(
+                repository.repo_path,
+                tracked.base,
+                tracked.tip,
+            )
+        )
+        changed_paths = tuple(
+            sorted(
+                self.git.list_changed_files(
+                    repository.repo_path,
+                    tracked.base,
+                    tracked.tip,
+                ),
+                key=Path.as_posix,
+            )
+        )
+        recipes = tuple(
+            sorted(
+                set(deployed_recipes),
+                key=str.casefold,
+            )
+        )
+        changed_recipes = tuple(
+            recipe
+            for recipe in recipes
+            if any(self._path_touches_recipe(path, recipe) for path in changed_paths)
+        )
+        global_paths = tuple(
+            path for path in changed_paths if self._is_global_impact_path(path)
+        )
+        compatibility_changes = self._get_compatibility_changes(
+            repository.repo_path,
+            tracked.base,
+            tracked.tip,
+            changed_paths,
+        )
+        if global_paths:
+            impact_rank = GLOBAL_LAYER_IMPACT_RANK
+        elif recipes:
+            changed_recipe_share = len(changed_recipes) / len(recipes)
+            impact_rank = ceil(MAX_LAYER_IMPACT_RANK * changed_recipe_share)
+        else:
+            impact_rank = MIN_LAYER_IMPACT_RANK
+        return LayerImpact(
+            commit_count=commit_count,
+            changed_paths=changed_paths,
+            deployed_recipe_count=len(recipes),
+            changed_deployed_recipes=changed_recipes,
+            global_impact_paths=global_paths,
+            compatibility_changes=compatibility_changes,
+            impact_rank=impact_rank,
+        )
 
     def _get_resolved_repository(
         self, workspace: Workspace, layer: str
@@ -508,10 +628,12 @@ class LayerHistory:
             tip = self.git.head_commit_at_ref(repo, f"origin/{branch}")
             if self.git.is_merged(repo, base, tip):
                 candidates.append(branch)
-        if len(candidates) != 1:
+        expected_candidate_count = 1
+        if len(candidates) != expected_candidate_count:
             reason = "ambiguous" if candidates else "missing"
             raise RuntimeError(f"Layer {layer} has {reason} upstream branch selection")
-        return candidates[0]
+        unique_candidate = next(iter(candidates))
+        return unique_candidate
 
     def _get_recipe_location(
         self,
@@ -543,7 +665,8 @@ class LayerHistory:
         if not recipe_files:
             all_files = self.git.list_files_at_ref(repo, reference, Path("."))
             recipe_files = self._get_matching_recipe_files(recipe, all_files)
-            if len({path.parent for path in recipe_files}) != 1:
+            expected_parent_count = 1
+            if len({path.parent for path in recipe_files}) != expected_parent_count:
                 return None
         versions = self._get_versions_from_recipe_paths(recipe, recipe_files)
         if not versions:
@@ -666,19 +789,20 @@ class LayerHistory:
             tracked.repository.repo_path, tracked.base, item.commit.oid
         ):
             return None
-        confidence: Literal["high", "medium", "low"]
-        if any(
+        supported_by_finding_signal = any(
             signal.startswith(("message:", "diff:", "patch-name:"))
             for signal in item.signals
-        ):
-            confidence = "high"
-        else:
-            confidence = "medium"
+        )
+        confidence = (
+            FixCandidateConfidence.HIGH
+            if supported_by_finding_signal
+            else FixCandidateConfidence.MEDIUM
+        )
         return FixCandidate(
             commit=item.commit.oid,
             target_version=target_version,
             paths=paths,
-            kind="version_bump",
+            kind=FixCandidateKind.VERSION_BUMP,
             signals=tuple(sorted(item.signals)),
             confidence=confidence,
         )
@@ -686,11 +810,81 @@ class LayerHistory:
     @staticmethod
     def _get_candidate_confidence(
         signals: set[str],
-    ) -> Literal["high", "medium", "low"]:
-        if any(signal.startswith(("diff:", "patch-name:")) for signal in signals):
-            return "high"
-        if any(signal.startswith("message:") for signal in signals):
-            return "high"
-        if any(signal.startswith("layer-message:") for signal in signals):
-            return "low"
-        return "low"
+    ) -> FixCandidateConfidence:
+        supported_by_finding_signal = any(
+            signal.startswith(("message:", "diff:", "patch-name:"))
+            for signal in signals
+        )
+        return (
+            FixCandidateConfidence.HIGH
+            if supported_by_finding_signal
+            else FixCandidateConfidence.LOW
+        )
+
+    @staticmethod
+    def _path_touches_recipe(path: Path, recipe: str) -> bool:
+        if recipe in path.parts:
+            return True
+        stem = path.name
+        for suffix in (".bbappend", ".bbclass", ".bb", ".inc"):
+            if stem.endswith(suffix):
+                stem = stem.removesuffix(suffix)
+                break
+        return stem == recipe or stem.startswith(f"{recipe}_")
+
+    @staticmethod
+    def _is_global_impact_path(path: Path) -> bool:
+        if any(part in {"classes", "conf", "lib", "wic"} for part in path.parts):
+            return True
+        if path.suffix == ".bbclass":
+            return True
+        in_recipe_dir = any(
+            part == "recipes" or part.startswith("recipes-") for part in path.parts
+        )
+        return path.suffix == ".inc" and not in_recipe_dir
+
+    def _get_compatibility_changes(
+        self,
+        repo: Path,
+        base: str,
+        tip: str,
+        changed_paths: Sequence[Path],
+    ) -> tuple[str, ...]:
+        layer_configs = sorted(
+            (
+                path
+                for path in changed_paths
+                if path.parts[-2:] == ("conf", "layer.conf")
+            ),
+            key=Path.as_posix,
+        )
+        changes = []
+        for path in layer_configs:
+            base_values = self._get_compatibility_assignments(
+                self.git.read_file_at_ref(repo, base, path)
+            )
+            tip_values = self._get_compatibility_assignments(
+                self.git.read_file_at_ref(repo, tip, path)
+            )
+            for name in sorted(base_values.keys() | tip_values.keys()):
+                old = base_values.get(name)
+                new = tip_values.get(name)
+                if old != new:
+                    changes.append(
+                        f"{path.as_posix()}:{name}: "
+                        f"{old if old is not None else '<unset>'} -> "
+                        f"{new if new is not None else '<unset>'}"
+                    )
+        return tuple(changes)
+
+    @staticmethod
+    def _get_compatibility_assignments(content: str) -> dict[str, str]:
+        assignments = {}
+        expression = re.compile(
+            r"^\s*(LAYERSERIES_COMPAT_[A-Za-z0-9_+.-]+|"
+            r"LAYERDEPENDS_[A-Za-z0-9_+.-]+)\s*(?:\??\+?=)\s*(.*?)\s*$",
+            re.MULTILINE,
+        )
+        for match in expression.finditer(content):
+            assignments[match.group(1)] = match.group(2).strip()
+        return assignments

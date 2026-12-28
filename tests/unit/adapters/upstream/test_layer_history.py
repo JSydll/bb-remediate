@@ -12,7 +12,12 @@ from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
     LayerSetupManager,
 )
-from bb_remediate.adapters.upstream.layer_history import LayerHistory, TrackedTip
+from bb_remediate.adapters.upstream.layer_history import (
+    FixCandidateConfidence,
+    FixCandidateKind,
+    LayerHistory,
+    TrackedTip,
+)
 from bb_remediate.workspace import Workspace
 
 
@@ -223,8 +228,8 @@ def test_find_fix_candidates_returns_earliest_valid_version_bump(
     assert len(candidates) == 1
     assert candidates[0].commit == "b" * 40
     assert candidates[0].target_version == "8.1"
-    assert candidates[0].kind == "version_bump"
-    assert candidates[0].confidence == "high"
+    assert candidates[0].kind is FixCandidateKind.VERSION_BUMP
+    assert candidates[0].confidence is FixCandidateConfidence.HIGH
     assert candidates[0].signals == (
         "diff:CVE-2025-1000",
         "message:CVE-2025-1000",
@@ -277,10 +282,10 @@ def test_find_fix_candidates_retains_patch_only_evidence(
     )
 
     assert len(candidates) == 1
-    assert candidates[0].kind == "patch_added"
+    assert candidates[0].kind is FixCandidateKind.PATCH_ADDED
     assert candidates[0].target_version == "8.0"
     assert candidates[0].paths == patch.paths
-    assert candidates[0].confidence == "high"
+    assert candidates[0].confidence is FixCandidateConfidence.HIGH
     git.list_changed_files.assert_not_called()
 
 
@@ -323,3 +328,109 @@ def test_find_fix_candidates_rejects_nonlocal_version_bump(
         )
         == []
     )
+
+
+def test_impact_reports_global_paths_and_compatibility_changes(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "b" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    commits = [
+        CommitInfo("1" * 40, "one", "", ()),
+        CommitInfo("2" * 40, "two", "", ()),
+        CommitInfo("3" * 40, "three", "", ()),
+    ]
+    changed = [
+        Path("meta-example/recipes/curl/curl_8.1.bb"),
+        Path("meta-example/classes/network.bbclass"),
+        Path("meta-example/conf/layer.conf"),
+        Path("README"),
+    ]
+    git.search_history.return_value = commits
+    git.list_changed_files.return_value = changed
+    git.read_file_at_ref.side_effect = [
+        'LAYERSERIES_COMPAT_meta-example = "mickledore"\n',
+        (
+            'LAYERSERIES_COMPAT_meta-example = "scarthgap"\n'
+            'LAYERDEPENDS_meta-example = "core"\n'
+        ),
+    ]
+
+    impact = history.get_impact(
+        workspace,
+        "meta-example",
+        ["zlib", "curl", "openssl"],
+        upstream_branch="scarthgap",
+    )
+
+    assert impact.commit_count == 3
+    assert impact.changed_paths == tuple(sorted(changed, key=Path.as_posix))
+    assert impact.deployed_recipe_count == 3
+    assert impact.changed_deployed_recipes == ("curl",)
+    assert impact.global_impact_paths == (
+        Path("meta-example/classes/network.bbclass"),
+        Path("meta-example/conf/layer.conf"),
+    )
+    assert impact.compatibility_changes == (
+        ('meta-example/conf/layer.conf:LAYERDEPENDS_meta-example: <unset> -> "core"'),
+        (
+            "meta-example/conf/layer.conf:LAYERSERIES_COMPAT_meta-example: "
+            '"mickledore" -> "scarthgap"'
+        ),
+    )
+    assert impact.impact_rank == 10
+
+
+def test_impact_rank_tracks_changed_deployed_recipe_share(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "b" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    git.search_history.return_value = []
+    git.list_changed_files.return_value = [
+        Path("meta-example/recipes/curl/curl.inc"),
+        Path("meta-example/recipes/openssl/openssl_3.0.bb"),
+    ]
+
+    impact = history.get_impact(
+        workspace,
+        "meta-example",
+        ["curl", "openssl", "zlib", "libssh"],
+    )
+
+    assert impact.changed_deployed_recipes == ("curl", "openssl")
+    assert impact.global_impact_paths == ()
+    assert impact.compatibility_changes == ()
+    assert impact.impact_rank == 5
+
+
+def test_impact_ignores_recipe_local_include_files_for_global_risk(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "b" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    git.search_history.return_value = []
+    git.list_changed_files.return_value = [Path("meta-example/recipes/curl/common.inc")]
+
+    impact = history.get_impact(workspace, "meta-example", [])
+
+    assert impact.global_impact_paths == ()
+    assert impact.impact_rank == 0
