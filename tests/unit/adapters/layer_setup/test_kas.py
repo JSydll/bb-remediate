@@ -74,6 +74,21 @@ def test_kas_synchronizes_to_declared_revision(
     assert git(layer, "rev-parse", "HEAD") == first
 
 
+def test_kas_reports_declared_tracked_branch(
+    kas_setup: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, _, _ = kas_setup
+    text = config.read_text(encoding="utf-8").replace(
+        "    url:",
+        "    branch: scarthgap\n    url:",
+    )
+    config.write_text(text, encoding="utf-8")
+
+    assert KasConfig(GitClient(), config, layer.parent).get_tracked_branch(
+        product, layer
+    ) == "scarthgap"
+
+
 def test_kas_synchronize_rejects_dirty_layer(
     kas_setup: tuple[Path, Path, Path, str, str],
 ) -> None:

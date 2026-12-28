@@ -135,6 +135,18 @@ def test_submodule_requires_gitmodules_definition(
         SubmoduleConfig(GitClient()).get_declared_revision(product, repo)
 
 
+def test_submodule_reports_declared_tracked_branch(
+    submodule: tuple[Path, Path, str, str],
+) -> None:
+    product, repo, _, _ = submodule
+    gitmodules = product / ".gitmodules"
+    lines = gitmodules.read_text(encoding="utf-8").splitlines()
+    lines.insert(2, "\tbranch = scarthgap")
+    gitmodules.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    assert SubmoduleConfig(GitClient()).get_tracked_branch(product, repo) == "scarthgap"
+
+
 def _downstream_manager(
     product: Path, repo: Path
 ) -> tuple[DownstreamLayerManager, Workspace]:

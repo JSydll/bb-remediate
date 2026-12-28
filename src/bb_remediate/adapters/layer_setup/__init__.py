@@ -104,6 +104,19 @@ class LayerSetup(ABC):
         ...
 
     @abstractmethod
+    def get_tracked_branch(self, product_root: Path, repo: Path) -> str | None:
+        """Return the upstream branch tracked by the setup, if declared.
+
+        Args:
+            product_root: Root directory of the product setup.
+            repo: Root directory of the layer repository.
+
+        Returns:
+            Declared branch name, or ``None`` when the setup does not track one.
+        """
+        ...
+
+    @abstractmethod
     def get_remote_url(self, product_root: Path, repo: Path) -> str:
         """Return the unique remote declared for the layer repository.
 

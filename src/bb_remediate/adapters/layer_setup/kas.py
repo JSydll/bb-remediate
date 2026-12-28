@@ -62,6 +62,25 @@ class KasConfig(LayerSetup):
             raise RuntimeError("Kas repository has no explicit commit")
         return revision
 
+    def get_tracked_branch(self, product_root: Path, repo: Path) -> str | None:
+        """Return the branch declared for a kas repository, if present.
+
+        Args:
+            product_root: Root of the repository containing the kas file.
+            repo: Root of the layer repository.
+
+        Returns:
+            The declared branch name, or ``None`` when no branch is declared.
+        """
+        root = product_root.resolve()
+        repo = repo.resolve()
+        self._validate_worktree_roots(root, repo)
+        files = self._load_files(root, self.config_path, ())
+        repos, _, _ = self._merge_files(files)
+        _, entry = self._find_repo_entry(repos, repo)
+        branch = entry.get("branch")
+        return branch if isinstance(branch, str) and branch else None
+
     def get_remote_url(self, product_root: Path, repo: Path) -> str:
         """Return the effective remote declared for the layer repository.
 
