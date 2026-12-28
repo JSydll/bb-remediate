@@ -84,9 +84,10 @@ def test_kas_reports_declared_tracked_branch(
     )
     config.write_text(text, encoding="utf-8")
 
-    assert KasConfig(GitClient(), config, layer.parent).get_tracked_branch(
-        product, layer
-    ) == "scarthgap"
+    assert (
+        KasConfig(GitClient(), config, layer.parent).get_tracked_branch(product, layer)
+        == "scarthgap"
+    )
 
 
 def test_kas_synchronize_rejects_dirty_layer(

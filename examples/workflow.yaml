@@ -35,5 +35,5 @@ patching:
   upstream_layers:
     meta-networking:
       writable: true
-      target_branch: wrynose
+      downstream_branch: wrynose
       enabled: [recipe_version_update_cherrypick]

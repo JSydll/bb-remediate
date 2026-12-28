@@ -119,7 +119,9 @@ class RecipeCherryPickStrategy:
         if (
             settings
             and settings.writable
-            and (not settings.target_branch or not settings.target_branch.strip())
+            and (
+                not settings.downstream_branch or not settings.downstream_branch.strip()
+            )
         ):
             return StrategyEvaluation(
                 unavailable_reasons=(
@@ -138,7 +140,10 @@ class RecipeCherryPickStrategy:
         if not self.config.is_writable(task.name):
             raise RuntimeError(f"Layer {task.name} is not configured as writable")
         layer_config = self.config.upstream_layers[task.name]
-        if not layer_config.target_branch or not layer_config.target_branch.strip():
+        if (
+            not layer_config.downstream_branch
+            or not layer_config.downstream_branch.strip()
+        ):
             raise RuntimeError(f"Layer {task.name} requires a review target branch")
         repository = self.resolver.resolve(workspace, task.name)
         root = workspace.root.resolve()
@@ -301,7 +306,7 @@ class RecipeCherryPickStrategy:
             raise RuntimeError("Product feature branch is required")
         if self.git.current_branch(workspace.root) != task.feature_branch:
             raise RuntimeError("Product feature branch is not checked out")
-        target_branch = self.config.upstream_layers[task.name].target_branch
+        target_branch = self.config.upstream_layers[task.name].downstream_branch
         if not target_branch:
             raise RuntimeError("Layer review target branch is required")
         if self.load_downstream_pull_request(task, workspace) is not None:
@@ -492,7 +497,7 @@ class RecipeCherryPickStrategy:
         if not task.feature_branch:
             raise RuntimeError("Product feature branch is required")
         settings = self.config.upstream_layers.get(task.name)
-        if not settings or not settings.writable or not settings.target_branch:
+        if not settings or not settings.writable or not settings.downstream_branch:
             raise RuntimeError("Writable downstream repository and target are required")
         records = [
             (package.name, finding, record)
@@ -536,7 +541,7 @@ class RecipeCherryPickStrategy:
                 self.git.get_origin_url(workspace.root),
                 task.feature_branch,
                 task.name,
-                settings.target_branch,
+                settings.downstream_branch,
                 action.recipe,
                 action.upstream_commit,
                 action.target_version,
@@ -614,7 +619,7 @@ class RecipeCherryPickStrategy:
             raise RuntimeError("Ambiguous downstream pull-request history")
         identifier = matches[0][0] if matches else ""
         pr = self.pr_backend.get_pull_request(repo, identifier) if identifier else None
-        target = self.config.upstream_layers[layer].target_branch
+        target = self.config.upstream_layers[layer].downstream_branch
         if not target:
             raise RuntimeError("Downstream target branch is required")
         if pr and (

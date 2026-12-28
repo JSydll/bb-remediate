@@ -33,7 +33,8 @@ patching:
   upstream_layers:
     meta-oe:
       writable: true
-      target_branch: stable
+      downstream_branch: stable
+      upstream_branch: scarthgap
       enabled: [layer_revision_update]
 """,
         encoding="utf-8",
@@ -48,7 +49,8 @@ patching:
     assert not config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK, "meta-oe")
     assert config.is_enabled(PatcherStrategy.RECIPE_CHERRY_PICK, "meta-networking")
     assert config.is_writable("meta-oe")
-    assert config.upstream_layers["meta-oe"].target_branch == "stable"
+    assert config.upstream_layers["meta-oe"].downstream_branch == "stable"
+    assert config.upstream_layers["meta-oe"].upstream_branch == "scarthgap"
     assert not config.is_writable("meta-networking")
 
 

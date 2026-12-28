@@ -187,7 +187,12 @@ def _enable_cherry_pick(
     case.workflow.configure(
         patching={
             "layer_setup": {"type": "submodules"},
-            "upstream_layers": {"core": {"writable": True, "target_branch": "stable"}},
+            "upstream_layers": {
+                "core": {
+                    "writable": True,
+                    "downstream_branch": "stable",
+                }
+            },
         }
     )
     case.bitbake.get_recipe_source_and_version.return_value = (

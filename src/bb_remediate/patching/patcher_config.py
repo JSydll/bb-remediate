@@ -35,7 +35,8 @@ class UpstreamLayerPatcherConfig:
 
     enabled: frozenset[PatcherStrategy] | None = None
     writable: bool = False
-    target_branch: str | None = None
+    downstream_branch: str | None = None
+    upstream_branch: str | None = None
 
     def __post_init__(self) -> None:
         """Normalize and validate per-layer strategy identifiers."""
@@ -248,7 +249,8 @@ def parse_patcher_config(value: dict[str, Any]) -> PatcherConfig:
         upstream_layers[layer] = UpstreamLayerPatcherConfig(
             enabled=enabled,
             writable=settings.get("writable", False),
-            target_branch=settings.get("target_branch"),
+            downstream_branch=settings.get("downstream_branch"),
+            upstream_branch=settings.get("upstream_branch"),
         )
     return PatcherConfig(
         strategies=strategy_settings,
