@@ -498,6 +498,55 @@ class GitClient:
             raise RuntimeError(f"No unique submodule URL for {path}")
         return urls[0]
 
+    def get_submodule_branch(self, workspace: Path, path: Path) -> str | None:
+        """Return the optional branch declared for a submodule path.
+
+        Args:
+            workspace: Superproject worktree.
+            path: Repository-relative submodule path.
+
+        Returns:
+            The unique declared branch, or ``None`` when no branch is declared.
+
+        Raises:
+            RuntimeError: If the submodule definition is missing or ambiguous.
+        """
+        result = self._run(
+            workspace,
+            "config",
+            "--null",
+            "--file",
+            ".gitmodules",
+            "--get-regexp",
+            r"^submodule\..*\.path$",
+            log_failure=False,
+        )
+        if result.returncode:
+            raise RuntimeError(f"No submodule definition for {path}")
+        names = []
+        for record in result.stdout.split("\0"):
+            key, separator, value = record.partition("\n")
+            if separator and value == str(path):
+                names.append(key.removesuffix(".path"))
+        if len(names) != 1:
+            raise RuntimeError(f"Ambiguous submodule definition for {path}")
+        branch = self._run(
+            workspace,
+            "config",
+            "--null",
+            "--file",
+            ".gitmodules",
+            "--get-all",
+            f"{names[0]}.branch",
+            log_failure=False,
+        )
+        values = [value for value in branch.stdout.split("\0") if value]
+        if branch.returncode:
+            return None
+        if len(values) != 1:
+            raise RuntimeError(f"Ambiguous submodule branch for {path}")
+        return values[0]
+
     @skip_in_dry_run(None)
     def stage_submodule(self, workspace: Path, path: Path) -> None:
         """Stage a submodule gitlink without staging unrelated paths.

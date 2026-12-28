@@ -50,6 +50,18 @@ class BitbakeSetupConfig(LayerSetup):
             raise RuntimeError("bitbake-setup source has no revision")
         return revision
 
+    def get_tracked_branch(self, product_root: Path, repo: Path) -> str | None:
+        """Return no tracked branch for a bitbake-setup source.
+
+        Args:
+            product_root: Root of the repository containing the JSON file.
+            repo: Root of the layer repository.
+
+        Returns:
+            Always ``None`` because bitbake-setup pins revisions, not branches.
+        """
+        return None
+
     def validate_base(self, product_root: Path, repo: Path) -> str:
         """Verify that clean worktrees match the source declaration.
 

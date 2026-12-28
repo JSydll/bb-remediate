@@ -77,6 +77,19 @@ def test_bitbake_setup_synchronizes_to_declared_revision(
     assert git(layer, "rev-parse", "HEAD") == first
 
 
+def test_bitbake_setup_has_no_tracked_branch(
+    setup_files: tuple[Path, Path, Path, str, str],
+) -> None:
+    product, layer, config, _, _ = setup_files
+
+    assert (
+        BitbakeSetupConfig(GitClient(), config, layer.parent).get_tracked_branch(
+            product, layer
+        )
+        is None
+    )
+
+
 def test_bitbake_setup_resolves_embedded_source_overrides(
     setup_files: tuple[Path, Path, Path, str, str],
 ) -> None:
