@@ -6,13 +6,13 @@ from unittest.mock import Mock, call
 import pytest
 
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
-from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.git_client import CommitInfo, GitClient
 from bb_remediate.adapters.layer_setup import LayerSetup
 from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
     LayerSetupManager,
 )
-from bb_remediate.adapters.upstream.layer_history import LayerHistory
+from bb_remediate.adapters.upstream.layer_history import LayerHistory, TrackedTip
 from bb_remediate.workspace import Workspace
 
 
@@ -46,7 +46,7 @@ def test_configured_branch_takes_precedence_and_requires_ancestry(
     git.head_commit_at_ref.return_value = "b" * 40
     git.is_merged.return_value = True
 
-    tracked = history.tracked_tip(workspace, "meta-example", "scarthgap")
+    tracked = history.get_tracked_tip(workspace, "meta-example", "scarthgap")
 
     assert tracked.branch == "scarthgap"
     assert tracked.base == "a" * 40
@@ -65,7 +65,7 @@ def test_setup_branch_is_used_when_configuration_is_absent(
     git.head_commit_at_ref.return_value = "b" * 40
     git.is_merged.return_value = True
 
-    tracked = history.tracked_tip(workspace, "meta-example")
+    tracked = history.get_tracked_tip(workspace, "meta-example")
 
     assert tracked.branch == "styhead"
     git.list_remote_branches.assert_not_called()
@@ -79,7 +79,7 @@ def test_unique_remote_branch_is_inferred(
     git.head_commit_at_ref.side_effect = ["1" * 40, "2" * 40, "3" * 40, "2" * 40]
     git.is_merged.side_effect = [False, True, False, True]
 
-    tracked = history.tracked_tip(workspace, "meta-example")
+    tracked = history.get_tracked_tip(workspace, "meta-example")
 
     assert tracked.branch == "next"
     assert tracked.tip == "2" * 40
@@ -91,7 +91,9 @@ def test_unique_remote_branch_is_inferred(
     ]
 
 
-@pytest.mark.parametrize("branches, merges", [(["main"], [False]), (["a", "b"], [True, True])])
+@pytest.mark.parametrize(
+    "branches, merges", [(["main"], [False]), (["a", "b"], [True, True])]
+)
 def test_unresolved_heuristic_requires_manual_branch_selection(
     history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
     branches: list[str],
@@ -105,7 +107,7 @@ def test_unresolved_heuristic_requires_manual_branch_selection(
     git.is_merged.side_effect = merges
 
     with pytest.raises(RuntimeError, match="upstream branch selection"):
-        history.tracked_tip(workspace, "meta-example")
+        history.get_tracked_tip(workspace, "meta-example")
 
 
 def test_selected_branch_must_contain_pinned_revision(
@@ -116,7 +118,7 @@ def test_selected_branch_must_contain_pinned_revision(
     git.is_merged.return_value = False
 
     with pytest.raises(RuntimeError, match="is not an ancestor"):
-        history.tracked_tip(workspace, "meta-example", "main")
+        history.get_tracked_tip(workspace, "meta-example", "main")
 
 
 def test_rejects_setup_origin_mismatch(
@@ -126,4 +128,198 @@ def test_rejects_setup_origin_mismatch(
     git.origin_matches.return_value = False
 
     with pytest.raises(RuntimeError, match="origin does not match"):
-        history.tracked_tip(workspace, "meta-example", "main")
+        history.get_tracked_tip(workspace, "meta-example", "main")
+
+
+def test_recipe_helpers_resolve_directory_and_version_at_tip(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, _ = history_context
+    source = repo / "meta-example" / "recipes" / "curl" / "curl_8.0.bb"
+    source.parent.mkdir(parents=True)
+    history.bitbake.get_recipe_source_and_version.return_value = (source, "8.0")
+    git.list_files_at_ref.return_value = [Path("meta-example/recipes/curl/curl_8.1.bb")]
+
+    recipe_dir = Path("meta-example/recipes/curl")
+    assert history.get_recipe_dir(workspace, "meta-example", "curl") == recipe_dir
+    assert (
+        history.get_recipe_version_at(workspace, "meta-example", "curl", "b" * 40)
+        == "8.1"
+    )
+    git.list_files_at_ref.assert_called_with(repo, "b" * 40, recipe_dir)
+
+
+def test_recipe_version_follows_unique_moved_directory(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, _ = history_context
+    source = repo / "meta-example" / "recipes-old" / "curl" / "curl_8.0.bb"
+    source.parent.mkdir(parents=True)
+    history.bitbake.get_recipe_source_and_version.return_value = (source, "8.0")
+    git.list_files_at_ref.side_effect = [
+        [],
+        [
+            Path("meta-example/recipes-network/curl/curl_8.1.bb"),
+            Path("meta-example/recipes-network/other/other_1.0.bb"),
+        ],
+    ]
+
+    assert (
+        history.get_recipe_version_at(workspace, "meta-example", "curl", "b" * 40)
+        == "8.1"
+    )
+
+
+def test_find_fix_candidates_returns_earliest_valid_version_bump(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    directory = Path("meta-example/recipes/curl")
+    source = repo / directory / "curl_8.0.bb"
+    source.parent.mkdir(parents=True)
+    history.bitbake.get_recipe_source_and_version.return_value = (source, "8.0")
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "f" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    first = CommitInfo(
+        "b" * 40,
+        "curl: fix CVE-2025-1000",
+        "",
+        (directory / "curl_8.1.bb",),
+    )
+    later = CommitInfo(
+        "c" * 40,
+        "curl: upgrade 8.2",
+        "",
+        (directory / "curl_8.2.bb",),
+    )
+    git.search_history.side_effect = [
+        [first],
+        [first],
+        [first],
+        [],
+        [first, later],
+    ]
+    git.list_changed_files.side_effect = [
+        [directory / "curl_8.1.bb"],
+        [directory / "curl_8.2.bb"],
+    ]
+    git.is_merged.return_value = True
+    git.list_files_at_ref.return_value = [directory / "curl_8.2.bb"]
+
+    candidates = history.find_fix_candidates(
+        workspace,
+        "meta-example",
+        "curl",
+        "CVE-2025-1000",
+        "8.1",
+        upstream_branch="scarthgap",
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].commit == "b" * 40
+    assert candidates[0].target_version == "8.1"
+    assert candidates[0].kind == "version_bump"
+    assert candidates[0].confidence == "high"
+    assert candidates[0].signals == (
+        "diff:CVE-2025-1000",
+        "message:CVE-2025-1000",
+        "version:8.1>=8.1",
+    )
+    history.get_tracked_tip.assert_called_once_with(
+        workspace, "meta-example", "scarthgap"
+    )
+
+
+def test_find_fix_candidates_retains_patch_only_evidence(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    directory = Path("meta-example/recipes/curl")
+    source = repo / directory / "curl_8.0.bb"
+    source.parent.mkdir(parents=True)
+    history.bitbake.get_recipe_source_and_version.return_value = (source, "8.0")
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "f" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    patch = CommitInfo(
+        "b" * 40,
+        "curl: backport CVE-2025-1000",
+        "",
+        (directory / "files" / "CVE-2025-1000.patch",),
+    )
+    git.search_history.side_effect = [
+        [patch],
+        [patch],
+        [],
+        [patch],
+        [],
+    ]
+    git.list_files_at_ref.side_effect = [
+        [directory / "curl_8.0.bb"],
+        [directory / "curl_8.0.bb"],
+    ]
+
+    candidates = history.find_fix_candidates(
+        workspace,
+        "meta-example",
+        "curl",
+        "CVE-2025-1000",
+        "8.1",
+    )
+
+    assert len(candidates) == 1
+    assert candidates[0].kind == "patch_added"
+    assert candidates[0].target_version == "8.0"
+    assert candidates[0].paths == patch.paths
+    assert candidates[0].confidence == "high"
+    git.list_changed_files.assert_not_called()
+
+
+def test_find_fix_candidates_rejects_nonlocal_version_bump(
+    history_context: tuple[LayerHistory, Workspace, Path, Mock, Mock],
+) -> None:
+    history, workspace, repo, git, setup = history_context
+    directory = Path("meta-example/recipes/curl")
+    source = repo / directory / "curl_8.0.bb"
+    source.parent.mkdir(parents=True)
+    history.bitbake.get_recipe_source_and_version.return_value = (source, "8.0")
+    tracked = TrackedTip(
+        LayerRepository(repo / "meta-example", repo, setup),
+        "main",
+        "a" * 40,
+        "f" * 40,
+    )
+    history.get_tracked_tip = Mock(return_value=tracked)
+    bump = CommitInfo(
+        "b" * 40,
+        "curl: upgrade",
+        "",
+        (directory / "curl_8.1.bb",),
+    )
+    git.search_history.side_effect = [[], [], [], [], [bump]]
+    git.list_changed_files.return_value = [
+        directory / "curl_8.1.bb",
+        Path("conf/layer.conf"),
+    ]
+    git.is_merged.return_value = True
+    git.list_files_at_ref.return_value = [directory / "curl_8.1.bb"]
+
+    assert (
+        history.find_fix_candidates(
+            workspace,
+            "meta-example",
+            "curl",
+            "CVE-2025-1000",
+            "8.1",
+        )
+        == []
+    )

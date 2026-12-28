@@ -1,10 +1,15 @@
 """Inspect upstream history for one BitBake layer."""
 
+import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
+
+from packaging.version import InvalidVersion, Version
 
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
-from bb_remediate.adapters.git_client import GitClient
+from bb_remediate.adapters.git_client import CommitInfo, GitClient
 from bb_remediate.adapters.layer_setup.manager import (
     LayerRepository,
     LayerSetupManager,
@@ -29,6 +34,36 @@ class TrackedTip:
     tip: str
 
 
+@dataclass(frozen=True)
+class FixCandidate:
+    """Describe one upstream commit supported by deterministic evidence.
+
+    Attributes:
+        commit: Full Git object ID of the candidate commit.
+        target_version: Recipe version after applying the commit.
+        paths: Repository-relative paths changed by the commit.
+        kind: Whether the change updates a recipe version or only adds a patch.
+        signals: Stable descriptions of the evidence that grouped this commit.
+        confidence: Confidence used for later advisory review.
+    """
+
+    commit: str
+    target_version: str
+    paths: tuple[Path, ...]
+    kind: Literal["version_bump", "patch_added"]
+    signals: tuple[str, ...]
+    confidence: Literal["high", "medium", "low"]
+
+
+@dataclass
+class _CandidateEvidence:
+    commit: CommitInfo
+    order: int
+    signals: set[str]
+    target_versions: set[str]
+    version_bump: bool = False
+
+
 class LayerHistory:
     """Inspect read-only upstream facts for product layers."""
 
@@ -49,7 +84,7 @@ class LayerHistory:
         self.resolver = resolver
         self.bitbake = bitbake
 
-    def tracked_tip(
+    def get_tracked_tip(
         self,
         workspace: Workspace,
         layer: str,
@@ -73,7 +108,7 @@ class LayerHistory:
             RuntimeError: If repository safety, origin, branch selection, or
                 ancestry validation fails.
         """
-        repository = self._resolved_repository(workspace, layer)
+        repository = self._get_resolved_repository(workspace, layer)
         root = workspace.root.resolve()
         repo = repository.repo_path
         base = repository.setup.validate_base(root, repo)
@@ -96,7 +131,363 @@ class LayerHistory:
             )
         return TrackedTip(repository, branch, base, tip)
 
-    def _resolved_repository(
+    def get_recipe_dir(
+        self,
+        workspace: Workspace,
+        layer: str,
+        recipe: str,
+    ) -> Path:
+        """Return the repository-relative directory containing a recipe.
+
+        Args:
+            workspace: Prepared workspace containing the layer checkout.
+            layer: Exact BitBake layer name.
+            recipe: BitBake recipe name.
+
+        Returns:
+            Recipe directory relative to the containing Git repository.
+
+        Raises:
+            RuntimeError: If BitBake does not resolve the recipe to this layer
+                or the source file is outside its repository.
+        """
+        repository = self._get_resolved_repository(workspace, layer)
+        directory, _ = self._get_recipe_location(workspace, repository, recipe)
+        return directory
+
+    def get_recipe_version_at(
+        self,
+        workspace: Workspace,
+        layer: str,
+        recipe: str,
+        reference: str,
+    ) -> str | None:
+        """Read the highest available recipe version from a Git reference.
+
+        A moved recipe is resolved by its unique recipe filename in the
+        referenced tree. Version values may come from BitBake recipe filenames
+        or literal ``PV`` assignments.
+
+        Args:
+            workspace: Prepared workspace containing the layer checkout.
+            layer: Exact BitBake layer name.
+            recipe: BitBake recipe name.
+            reference: Branch, tag, or commit to inspect.
+
+        Returns:
+            The highest resolvable version, or ``None`` if the recipe,
+            version, or unique moved directory is unavailable.
+        """
+        repository = self._get_resolved_repository(workspace, layer)
+        directory, _ = self._get_recipe_location(workspace, repository, recipe)
+        return self._get_recipe_version_in_repository(
+            repository.repo_path, directory, recipe, reference
+        )
+
+    def find_fix_candidates(
+        self,
+        workspace: Workspace,
+        layer: str,
+        recipe: str,
+        vulnerability_id: str,
+        first_fixed_version: str,
+        *,
+        aliases: Sequence[str] = (),
+        summary: str = "",
+        upstream_branch: str | None = None,
+    ) -> list[FixCandidate]:
+        """Find deterministic upstream fix commits for one recipe finding.
+
+        Message, diff-content, patch-name, and version-change signals are
+        grouped by commit. The branch tip's recipe version is inspected
+        separately so callers can assess full-layer coverage. Patch-only
+        evidence is retained, while only the earliest valid in-range version
+        bump is returned as cherry-pickable.
+
+        Args:
+            workspace: Prepared workspace containing the layer checkout.
+            layer: Exact BitBake layer name.
+            recipe: Recipe affected by the finding.
+            vulnerability_id: Primary vulnerability identifier.
+            first_fixed_version: Minimum fixed package version.
+            aliases: Additional identifiers associated with the finding.
+            summary: Finding summary that may contain CVE or GHSA aliases.
+            upstream_branch: Optional workflow-configured upstream branch.
+
+        Returns:
+            Earliest valid version bump plus patch-only evidence, ordered by
+            repository history.
+
+        Raises:
+            RuntimeError: If the fixed version is invalid or the layer history
+                cannot be inspected safely.
+        """
+        tracked = self.get_tracked_tip(workspace, layer, upstream_branch)
+        repository = tracked.repository
+        directory, base_version = self._get_recipe_location(
+            workspace, repository, recipe
+        )
+        identifiers = self._get_finding_identifiers(
+            vulnerability_id, aliases=aliases, summary=summary
+        )
+        fixed = self._parse_version(first_fixed_version, "fixed")
+        evidence = self._collect_fix_evidence(
+            repository.repo_path,
+            tracked,
+            directory,
+            recipe,
+            identifiers,
+            fixed,
+            first_fixed_version,
+        )
+        return self._build_fix_candidates(
+            tracked,
+            directory,
+            recipe,
+            base_version,
+            fixed,
+            evidence,
+        )
+
+    def _collect_fix_evidence(
+        self,
+        repo: Path,
+        tracked: TrackedTip,
+        directory: Path,
+        recipe: str,
+        identifiers: tuple[str, ...],
+        fixed: Version,
+        first_fixed_version: str,
+    ) -> dict[str, _CandidateEvidence]:
+        evidence: dict[str, _CandidateEvidence] = {}
+        self._collect_message_evidence(
+            repo,
+            tracked,
+            directory,
+            identifiers,
+            evidence,
+        )
+        self._collect_identifier_evidence(
+            repo,
+            tracked,
+            directory,
+            identifiers,
+            evidence,
+        )
+        self._collect_version_evidence(
+            repo,
+            tracked,
+            directory,
+            recipe,
+            fixed,
+            first_fixed_version,
+            evidence,
+        )
+        return evidence
+
+    def _collect_message_evidence(
+        self,
+        repo: Path,
+        tracked: TrackedTip,
+        directory: Path,
+        identifiers: Sequence[str],
+        evidence: dict[str, _CandidateEvidence],
+    ) -> None:
+        scoped_messages = self.git.search_history(
+            repo,
+            tracked.base,
+            tracked.tip,
+            paths=(directory,),
+            grep=identifiers,
+        )
+        scoped_oids = {commit.oid for commit in scoped_messages}
+        for commit in scoped_messages:
+            for identifier in identifiers:
+                if self._commit_mentions(commit, identifier):
+                    self._add_candidate_evidence(
+                        evidence, commit, f"message:{identifier}"
+                    )
+
+        layer_messages = self.git.search_history(
+            repo,
+            tracked.base,
+            tracked.tip,
+            grep=identifiers,
+        )
+        for commit in layer_messages:
+            if commit.oid not in scoped_oids:
+                for identifier in identifiers:
+                    if self._commit_mentions(commit, identifier):
+                        self._add_candidate_evidence(
+                            evidence, commit, f"layer-message:{identifier}"
+                        )
+
+    def _collect_identifier_evidence(
+        self,
+        repo: Path,
+        tracked: TrackedTip,
+        directory: Path,
+        identifiers: Sequence[str],
+        evidence: dict[str, _CandidateEvidence],
+    ) -> None:
+        for identifier in identifiers:
+            for commit in self.git.search_history(
+                repo,
+                tracked.base,
+                tracked.tip,
+                paths=(directory,),
+                pickaxe=(identifier,),
+            ):
+                self._add_candidate_evidence(evidence, commit, f"diff:{identifier}")
+            patch_path = Path(f":(glob){directory.as_posix()}/**/*{identifier}*")
+            for commit in self.git.search_history(
+                repo,
+                tracked.base,
+                tracked.tip,
+                paths=(patch_path,),
+            ):
+                self._add_candidate_evidence(
+                    evidence, commit, f"patch-name:{identifier}"
+                )
+
+    def _collect_version_evidence(
+        self,
+        repo: Path,
+        tracked: TrackedTip,
+        directory: Path,
+        recipe: str,
+        fixed: Version,
+        first_fixed_version: str,
+        evidence: dict[str, _CandidateEvidence],
+    ) -> None:
+        history = self.git.search_history(
+            repo,
+            tracked.base,
+            tracked.tip,
+            paths=(directory,),
+            name_status=True,
+        )
+        for commit in history:
+            matching_recipe_files = set(
+                self._get_matching_recipe_files(recipe, commit.paths)
+            )
+            changed_recipe_files = [
+                path
+                for path in commit.paths
+                if path.parent == directory and path in matching_recipe_files
+            ]
+            if not changed_recipe_files:
+                continue
+            target_versions = self._get_versions_from_recipe_paths(
+                recipe, changed_recipe_files
+            )
+            if not target_versions:
+                target_versions = {
+                    version
+                    for path in changed_recipe_files
+                    if path.suffix == ".bb"
+                    for version in self._get_literal_pv_versions(
+                        self.git.read_file_at_ref(repo, commit.oid, path)
+                    )
+                }
+            for target in sorted(target_versions):
+                try:
+                    target_value = Version(target)
+                except InvalidVersion:
+                    continue
+                if target_value >= fixed:
+                    self._add_candidate_evidence(
+                        evidence,
+                        commit,
+                        f"version:{target}>={first_fixed_version}",
+                        target_version=target,
+                        version_bump=True,
+                    )
+
+    @staticmethod
+    def _add_candidate_evidence(
+        evidence: dict[str, _CandidateEvidence],
+        commit: CommitInfo,
+        signal: str,
+        *,
+        target_version: str | None = None,
+        version_bump: bool = False,
+    ) -> None:
+        item = evidence.setdefault(
+            commit.oid,
+            _CandidateEvidence(
+                commit,
+                len(evidence),
+                set(),
+                set(),
+            ),
+        )
+        item.signals.add(signal)
+        if target_version is not None:
+            item.target_versions.add(target_version)
+        item.version_bump = item.version_bump or version_bump
+
+    def _build_fix_candidates(
+        self,
+        tracked: TrackedTip,
+        directory: Path,
+        recipe: str,
+        base_version: str,
+        fixed: Version,
+        evidence: dict[str, _CandidateEvidence],
+    ) -> list[FixCandidate]:
+        candidates: list[FixCandidate] = []
+        version_bumps: list[FixCandidate] = []
+        for item in sorted(evidence.values(), key=lambda value: value.order):
+            targets = self._get_candidate_targets(
+                tracked.repository.repo_path,
+                directory,
+                recipe,
+                base_version,
+                item,
+            )
+            if not targets:
+                continue
+            target_version = max(targets, key=Version)
+            if self._is_version_bump(item, target_version, base_version, fixed):
+                candidate = self._get_validated_version_bump(
+                    tracked, directory, item, target_version
+                )
+                if candidate is not None:
+                    version_bumps.append(candidate)
+                continue
+            candidates.append(
+                FixCandidate(
+                    commit=item.commit.oid,
+                    target_version=target_version,
+                    paths=item.commit.paths,
+                    kind="patch_added",
+                    signals=tuple(sorted(item.signals)),
+                    confidence=self._get_candidate_confidence(item.signals),
+                )
+            )
+        if version_bumps:
+            candidates.append(version_bumps[0])
+        return sorted(
+            candidates,
+            key=lambda candidate: next(
+                item.order
+                for item in evidence.values()
+                if item.commit.oid == candidate.commit
+            ),
+        )
+
+    @staticmethod
+    def _is_version_bump(
+        item: _CandidateEvidence,
+        target_version: str,
+        base_version: str,
+        fixed: Version,
+    ) -> bool:
+        target = Version(target_version)
+        return (item.version_bump or target > Version(base_version)) and target >= fixed
+
+    def _get_resolved_repository(
         self, workspace: Workspace, layer: str
     ) -> LayerRepository:
         repository = self.resolver.resolve(workspace, layer)
@@ -119,8 +510,187 @@ class LayerHistory:
                 candidates.append(branch)
         if len(candidates) != 1:
             reason = "ambiguous" if candidates else "missing"
-            raise RuntimeError(
-                f"Layer {layer} has {reason} upstream branch selection"
-            )
+            raise RuntimeError(f"Layer {layer} has {reason} upstream branch selection")
         return candidates[0]
 
+    def _get_recipe_location(
+        self,
+        workspace: Workspace,
+        repository: LayerRepository,
+        recipe: str,
+    ) -> tuple[Path, str]:
+        source, version = self.bitbake.get_recipe_source_and_version(
+            workspace, repository.layer_path, recipe
+        )
+        try:
+            source = source.resolve()
+            relative = source.relative_to(repository.repo_path.resolve())
+        except ValueError as exc:
+            raise RuntimeError(
+                f"Recipe {recipe} source is outside its upstream repository"
+            ) from exc
+        return relative.parent, version
+
+    def _get_recipe_version_in_repository(
+        self,
+        repo: Path,
+        directory: Path,
+        recipe: str,
+        reference: str,
+    ) -> str | None:
+        files = self.git.list_files_at_ref(repo, reference, directory)
+        recipe_files = self._get_matching_recipe_files(recipe, files)
+        if not recipe_files:
+            all_files = self.git.list_files_at_ref(repo, reference, Path("."))
+            recipe_files = self._get_matching_recipe_files(recipe, all_files)
+            if len({path.parent for path in recipe_files}) != 1:
+                return None
+        versions = self._get_versions_from_recipe_paths(recipe, recipe_files)
+        if not versions:
+            contents = []
+            for path in recipe_files:
+                if path.suffix == ".bb":
+                    contents.append(self.git.read_file_at_ref(repo, reference, path))
+            versions = {
+                version
+                for content in contents
+                for version in self._get_literal_pv_versions(content)
+            }
+        if not versions:
+            return None
+        return max(versions, key=Version)
+
+    @staticmethod
+    def _get_matching_recipe_files(recipe: str, paths: Sequence[Path]) -> list[Path]:
+        expression = re.compile(rf"^{re.escape(recipe)}(?:_[^/]+)?\.(?:bb|inc)$")
+        return [path for path in paths if expression.fullmatch(path.name)]
+
+    @staticmethod
+    def _get_versions_from_recipe_paths(recipe: str, paths: Sequence[Path]) -> set[str]:
+        expression = re.compile(rf"^{re.escape(recipe)}_([^/]+)\.(?:bb|inc)$")
+        versions = set()
+        for path in paths:
+            match = expression.fullmatch(path.name)
+            if match is None:
+                continue
+            version = match.group(1)
+            try:
+                Version(version)
+            except InvalidVersion:
+                continue
+            versions.add(version)
+        return versions
+
+    @staticmethod
+    def _get_literal_pv_versions(content: str) -> set[str]:
+        versions = set()
+        for line in content.splitlines():
+            match = re.match(r'^\s*PV\s*[:+?]?=\s*["\']?([^"\'\s]+)', line)
+            if match is None:
+                continue
+            version = match.group(1)
+            try:
+                Version(version)
+            except InvalidVersion:
+                continue
+            versions.add(version)
+        return versions
+
+    @staticmethod
+    def _commit_mentions(commit: CommitInfo, identifier: str) -> bool:
+        return identifier.casefold() in (f"{commit.subject}\n{commit.body}".casefold())
+
+    @staticmethod
+    def _get_finding_identifiers(
+        vulnerability_id: str,
+        *,
+        aliases: Sequence[str],
+        summary: str,
+    ) -> tuple[str, ...]:
+        identifiers = [vulnerability_id, *aliases]
+        identifiers.extend(
+            match.group(0).upper()
+            for match in re.finditer(
+                r"\b(?:CVE-\d{4}-\d{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\b",
+                summary,
+                flags=re.IGNORECASE,
+            )
+        )
+        return tuple(
+            dict.fromkeys(value.strip() for value in identifiers if value.strip())
+        )
+
+    @staticmethod
+    def _parse_version(value: str, source: str) -> Version:
+        try:
+            return Version(value)
+        except InvalidVersion as exc:
+            raise RuntimeError(f"Invalid {source} recipe version {value!r}") from exc
+
+    def _get_candidate_targets(
+        self,
+        repo: Path,
+        directory: Path,
+        recipe: str,
+        base_version: str,
+        item: _CandidateEvidence,
+    ) -> set[str]:
+        targets = set(item.target_versions)
+        if not targets:
+            version = self._get_recipe_version_in_repository(
+                repo, directory, recipe, item.commit.oid
+            )
+            targets.add(version or base_version)
+        parsed = set()
+        for target in targets:
+            try:
+                Version(target)
+            except InvalidVersion:
+                continue
+            parsed.add(target)
+        return parsed
+
+    def _get_validated_version_bump(
+        self,
+        tracked: TrackedTip,
+        directory: Path,
+        item: _CandidateEvidence,
+        target_version: str,
+    ) -> FixCandidate | None:
+        paths = tuple(
+            self.git.list_changed_files(tracked.repository.repo_path, item.commit.oid)
+        )
+        if not paths or not all(path.is_relative_to(directory) for path in paths):
+            return None
+        if not self.git.is_merged(
+            tracked.repository.repo_path, tracked.base, item.commit.oid
+        ):
+            return None
+        confidence: Literal["high", "medium", "low"]
+        if any(
+            signal.startswith(("message:", "diff:", "patch-name:"))
+            for signal in item.signals
+        ):
+            confidence = "high"
+        else:
+            confidence = "medium"
+        return FixCandidate(
+            commit=item.commit.oid,
+            target_version=target_version,
+            paths=paths,
+            kind="version_bump",
+            signals=tuple(sorted(item.signals)),
+            confidence=confidence,
+        )
+
+    @staticmethod
+    def _get_candidate_confidence(
+        signals: set[str],
+    ) -> Literal["high", "medium", "low"]:
+        if any(signal.startswith(("diff:", "patch-name:")) for signal in signals):
+            return "high"
+        if any(signal.startswith("message:") for signal in signals):
+            return "high"
+        if any(signal.startswith("layer-message:") for signal in signals):
+            return "low"
+        return "low"
