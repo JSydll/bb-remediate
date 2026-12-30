@@ -191,6 +191,7 @@ def _enable_cherry_pick(
                 "core": {
                     "writable": True,
                     "downstream_branch": "stable",
+                    "upstream_branch": "main",
                 }
             },
         }

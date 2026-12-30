@@ -21,7 +21,7 @@ from bb_remediate.workspace import Workspace
         ("missing", "incomplete approved evidence"),
         ("mismatched", "Commit changes do not match"),
         ("unsafe", "Reviewed paths must be unique files in the recipe directory"),
-        ("unadvertised", "not an advertised downstream branch or tag tip"),
+        ("off_branch", "not on the tracked upstream branch"),
     ],
 )
 def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
@@ -52,9 +52,7 @@ def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
     _git(root, "add", "remediation-records")
     _git(root, "commit", "-qm", "Approve recipe cherry-pick")
     _git(root, "push", "-q", "origin", "main")
-    if invalid == "unadvertised":
-        (case.source / "demo.bb").write_text("version 3.0\n", encoding="utf-8")
-        _git(case.source, "commit", "-qam", "Move advertised tip")
+    upstream_branch = "stable" if invalid == "off_branch" else "main"
     case.workflow.configure(
         patching={
             "layer_setup": {"type": "submodules"},
@@ -62,6 +60,7 @@ def test_invalid_recipe_cherry_pick_evidence_never_publishes_layer_branch(
                 "core": {
                     "writable": True,
                     "downstream_branch": "stable",
+                    "upstream_branch": upstream_branch,
                 }
             },
         }
