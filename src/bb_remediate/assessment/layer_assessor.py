@@ -6,10 +6,6 @@ from importlib.resources.abc import Traversable
 from packaging.version import InvalidVersion, Version
 
 from bb_remediate import TEMPLATES_PATH
-from bb_remediate.assessment.layer_advisor_agent import (
-    AdvisorVerdict,
-    LayerAdvisorAgent,
-)
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
     FixCandidateConfidence,
@@ -17,6 +13,10 @@ from bb_remediate.adapters.upstream.layer_history import (
     LayerHistory,
     LayerImpact,
     TrackedTip,
+)
+from bb_remediate.assessment.layer_advisor_agent import (
+    AdvisorVerdict,
+    LayerAdvisorAgent,
 )
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,

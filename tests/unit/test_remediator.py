@@ -387,7 +387,7 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     assessment_engine.assess_packages.side_effect = lambda _tasks: (
         events.append("assess-packages") or True
     )
-    assessment_engine.assess_layers.side_effect = lambda _tasks: (
+    assessment_engine.assess_layers.side_effect = lambda _tasks, _getter: (
         events.append("assess-layers") or True
     )
 
@@ -405,6 +405,10 @@ def test_assess_reviews_layer_before_package_proposals(tmp_path: Path) -> None:
     pr_backend.create_pull_request.side_effect = create_pull_request
 
     assert remediator.assess()
+    workspace_manager.enable_layer_synchronization.assert_called_once_with()
+    assessment_engine.assess_layers.assert_called_once_with(
+        [layer_task], workspace_manager.get_workspace
+    )
     workspace_manager.create_layer_assessment_branch.assert_called_once_with(
         layer_task, tmp_path
     )

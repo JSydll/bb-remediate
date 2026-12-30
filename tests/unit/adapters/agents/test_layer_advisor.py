@@ -5,10 +5,6 @@ from pathlib import Path
 from unittest.mock import Mock
 
 from bb_remediate.adapters.agents import AgentCLI
-from bb_remediate.assessment.layer_advisor_agent import (
-    AdvisorVerdict,
-    LayerAdvisorAgent,
-)
 from bb_remediate.adapters.agents.result import AgentCLIResult
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
@@ -16,6 +12,10 @@ from bb_remediate.adapters.upstream.layer_history import (
     FixCandidateKind,
     LayerImpact,
     TrackedTip,
+)
+from bb_remediate.assessment.layer_advisor_agent import (
+    AdvisorVerdict,
+    LayerAdvisorAgent,
 )
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.workflow_config import WorkflowConfig

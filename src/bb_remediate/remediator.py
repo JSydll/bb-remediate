@@ -284,9 +284,17 @@ class Remediator:
             return False
 
         layer_tasks = self.task_factory.create_layer_tasks(tasks)
-        if layer_tasks and not self.assessment_engine.assess_layers(layer_tasks):
-            self.logger.error("One or more layer assessments failed")
-            return False
+        if layer_tasks:
+            try:
+                self.workspace_manager.enable_layer_synchronization()
+            except (OSError, RuntimeError) as error:
+                self.logger.error("Unable to synchronize layer checkouts: %s", error)
+                return False
+            if not self.assessment_engine.assess_layers(
+                layer_tasks, self.workspace_manager.get_workspace
+            ):
+                self.logger.error("One or more layer assessments failed")
+                return False
 
         for task in layer_tasks:
             workspace = self.workspace_manager.get_workspace(task)

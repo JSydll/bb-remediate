@@ -3,11 +3,6 @@
 from pathlib import Path
 from unittest.mock import Mock
 
-from bb_remediate.assessment.layer_advisor_agent import (
-    AdvisorVerdict,
-    LayerAdvisorAgent,
-    CandidateAdvice,
-)
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
     FixCandidateConfidence,
@@ -15,6 +10,11 @@ from bb_remediate.adapters.upstream.layer_history import (
     LayerHistory,
     LayerImpact,
     TrackedTip,
+)
+from bb_remediate.assessment.layer_advisor_agent import (
+    AdvisorVerdict,
+    CandidateAdvice,
+    LayerAdvisorAgent,
 )
 from bb_remediate.assessment.layer_assessor import LayerAssessor
 from bb_remediate.assessment.remediation_records import RemediationRecord
