@@ -16,11 +16,14 @@ from bb_remediate.adapters.bitbake.devtool import Devtool
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import create_pullrequest_backend
+from bb_remediate.adapters.upstream.layer_history import LayerHistory
 from bb_remediate.adapters.vulnscout.agent import VulnScoutAgent
 from bb_remediate.adapters.yocto_security_tools.oe_patcher import (
     OpenEmbeddedPatcher,
 )
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
+from bb_remediate.assessment.layer_advisor_agent import LayerAdvisorAgent
+from bb_remediate.assessment.layer_assessor import LayerAssessor
 from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.patching.layer_revision_update_strategy import (
     LayerRevisionUpdateStrategy,
@@ -48,9 +51,21 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
     workspace_manager = WorkspaceManager(git, config, layer_manager)
 
     agent_cli = create_agent_cli(config)
+    layer_history = LayerHistory(git, layer_manager, bitbake)
+    layer_advisor = (
+        LayerAdvisorAgent(agent_cli, config)
+        if config.agent_config.model is not None
+        else None
+    )
+    layer_assessor = LayerAssessor(
+        layer_history,
+        config.patcher_config,
+        advisor=layer_advisor,
+    )
     assessment_engine = AssessmentEngine(
         VulnScoutAgent(config),
         config,
+        layer_assessor=layer_assessor,
     )
     pullrequest_backend = create_pullrequest_backend(config)
     recipe_version_update_cherrypick = RecipeCherryPickStrategy(

@@ -10,6 +10,7 @@ import yaml
 
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
+from bb_remediate.assessment.layer_assessor import LayerAssessor
 from bb_remediate.assessment.remediation_records import (
     LayerRemediationRecord,
     RemediationRecord,
@@ -19,6 +20,7 @@ from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.patching.patcher_config import PatcherStrategy
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
 
 
 def make_config(tmp_path: Path, *, max_workers: int) -> WorkflowConfig:
@@ -31,6 +33,19 @@ def make_config(tmp_path: Path, *, max_workers: int) -> WorkflowConfig:
         product_name="test-product",
         product_variant="test-variant",
         max_workers=max_workers,
+    )
+
+
+def make_engine(
+    assessment_agent: object,
+    config: WorkflowConfig,
+    *,
+    layer_assessor: LayerAssessor | Mock | None = None,
+) -> AssessmentEngine:
+    return AssessmentEngine(
+        assessment_agent,
+        config,
+        layer_assessor=layer_assessor or Mock(spec=LayerAssessor),
     )
 
 
@@ -78,7 +93,7 @@ def test_assess_packages_runs_separate_tasks_concurrently(tmp_path: Path) -> Non
                 completed.append(task.name)
             return True
 
-    engine = AssessmentEngine(ConcurrentAgent(), make_config(tmp_path, max_workers=2))
+    engine = make_engine(ConcurrentAgent(), make_config(tmp_path, max_workers=2))
 
     assert engine.assess_packages([make_task("package-a"), make_task("package-b")])
     assert set(completed) == {"package-a", "package-b"}
@@ -89,7 +104,7 @@ def test_assess_packages_returns_true_for_no_tasks(tmp_path: Path) -> None:
         def assess(self, _task: PackageRemediationTask) -> bool:
             pytest.fail("agent should not be called for an empty task list")
 
-    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+    engine = make_engine(Agent(), make_config(tmp_path, max_workers=1))
 
     assert engine.assess_packages([])
 
@@ -108,7 +123,7 @@ def test_assess_packages_skips_fully_assessed_recreated_task(
         current_version="1.0",
         records={record.vulnerability_id: record},
     )
-    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+    engine = make_engine(Agent(), make_config(tmp_path, max_workers=1))
 
     assert engine.assess_packages([task])
     assert task.records["CVE-2024-1000"] is record
@@ -135,7 +150,7 @@ def test_assess_packages_only_submits_unassessed_findings(
             pending_task.records["CVE-2024-2000"].assessment_status = "affected"
             return True
 
-    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+    engine = make_engine(Agent(), make_config(tmp_path, max_workers=1))
 
     assert engine.assess_packages([task])
     assert task.records["CVE-2024-1000"] is assessed
@@ -152,7 +167,52 @@ def test_assessment_engine_requires_positive_worker_limit(
             return True
 
     with pytest.raises(ValueError, match="positive integer"):
-        AssessmentEngine(Agent(), make_config(tmp_path, max_workers=0))
+        make_engine(Agent(), make_config(tmp_path, max_workers=0))
+
+
+def test_assess_layers_runs_tasks_concurrently(tmp_path: Path) -> None:
+    barrier = Barrier(2)
+    assessor = Mock(spec=LayerAssessor)
+
+    def assess(_task: LayerRemediationTask, _workspace: object) -> bool:
+        barrier.wait(timeout=2)
+        return True
+
+    assessor.assess.side_effect = assess
+    tasks = [
+        LayerRemediationTask(name="meta-one"),
+        LayerRemediationTask(name="meta-two"),
+    ]
+    workspaces = {task.name: Mock(spec=Workspace) for task in tasks}
+    engine = make_engine(
+        None,
+        make_config(tmp_path, max_workers=2),
+        layer_assessor=assessor,
+    )
+
+    assert engine.assess_layers(tasks, lambda task: workspaces[task.name])
+    assert assessor.assess.call_count == 2
+
+
+def test_assess_layers_skips_manual_resolution_but_not_hard_errors(
+    tmp_path: Path,
+) -> None:
+    task = LayerRemediationTask(name="meta-example")
+    assessor = Mock(spec=LayerAssessor)
+    assessor.assess.side_effect = [
+        RuntimeError("ambiguous branch"),
+        OSError("storage unavailable"),
+    ]
+    engine = make_engine(
+        None,
+        make_config(tmp_path, max_workers=1),
+        layer_assessor=assessor,
+    )
+    get_workspace = Mock(return_value=Mock(spec=Workspace))
+
+    assert engine.assess_layers([task], get_workspace)
+    assert task.remediation_record is None
+    assert not engine.assess_layers([task], get_workspace)
 
 
 def test_persist_package_records_writes_yaml_in_external_branch_workspace(
@@ -170,7 +230,7 @@ def test_persist_package_records_writes_yaml_in_external_branch_workspace(
         def assess(self, _task: PackageRemediationTask) -> bool:
             return True
 
-    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+    engine = make_engine(Agent(), make_config(tmp_path, max_workers=1))
 
     paths = engine.persist_package_records(task, workspace)
 
@@ -199,7 +259,7 @@ def test_reassessment_updates_existing_record_preserving_other_fields(
     config.workspace_roots = [workspace]
     if absolute_directory:
         config.remediation_records_dir = workspace / "remediation-records"
-    engine = AssessmentEngine(None, config)
+    engine = make_engine(None, config)
     paths = engine.persist_package_records(task, workspace)
     assert paths
     old_path = paths[0]
@@ -240,7 +300,7 @@ def test_reassessment_rejects_changed_records(tmp_path: Path, condition: str) ->
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     task = make_task("package-a")
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
     paths = engine.persist_package_records(task, workspace)
     assert paths
     path = workspace / paths[0]
@@ -281,7 +341,7 @@ def test_strategy_reassessment_updates_only_approved_record(tmp_path: Path) -> N
     workspace.mkdir()
     task = make_task("package-a")
     task.records["CVE-2024-1000"].strategy = PatcherStrategy.UPSTREAM_PATCH_BACKPORT
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
     paths = engine.persist_package_records(task, workspace)
     assert paths
     record = task.records["CVE-2024-1000"]
@@ -337,7 +397,7 @@ def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
         def assess(self, _task: PackageRemediationTask) -> bool:
             return True
 
-    engine = AssessmentEngine(Agent(), make_config(tmp_path, max_workers=1))
+    engine = make_engine(Agent(), make_config(tmp_path, max_workers=1))
 
     paths = engine.persist_layer_record(task, workspace)
 
@@ -353,7 +413,7 @@ def test_persist_layer_record_rejects_missing_assessment(tmp_path: Path) -> None
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     task = LayerRemediationTask(name="meta-product")
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
 
     assert engine.persist_layer_record(task, workspace) is None
 
@@ -373,7 +433,7 @@ def make_layer_record(layer: str = "meta-product") -> LayerRemediationRecord:
 def test_persistence_allows_same_identity_updates(tmp_path: Path, kind: str) -> None:
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
     if kind == "package":
         task = make_task("package-a")
         persist = lambda: engine.persist_package_records(task, workspace)
@@ -492,7 +552,7 @@ def test_duplicate_batch_destination_is_rejected_before_writing(tmp_path: Path) 
 def test_generated_filenames_do_not_overwrite_other_identities(
     tmp_path: Path, collision: str
 ) -> None:
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
     first = make_record("CVE-1", None, recipe="layer-meta")
     first_task = PackageRemediationTask(
         name=first.recipe,
@@ -526,7 +586,7 @@ def test_generated_filenames_do_not_overwrite_other_identities(
 def test_task_record_identity_mismatch_fails_closed(
     tmp_path: Path, mismatch: str
 ) -> None:
-    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+    engine = make_engine(None, make_config(tmp_path, max_workers=1))
     if mismatch == "layer_task":
         task = LayerRemediationTask(
             name="other", package_tasks=[], remediation_record=make_layer_record()

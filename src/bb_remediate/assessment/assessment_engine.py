@@ -5,6 +5,7 @@ into the task workspace for review and commit.
 """
 
 import logging
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -12,6 +13,7 @@ from urllib.parse import quote
 
 from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.assessment import AssessmentAgent
+from bb_remediate.assessment.layer_assessor import LayerAssessor
 from bb_remediate.assessment.remediation_records import (
     RemediationRecord,
     load_record_payload,
@@ -23,6 +25,7 @@ from bb_remediate.diagnostics import traced
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workspace import Workspace
 
 
 @traced
@@ -32,19 +35,25 @@ class AssessmentEngine:
     Args:
         assessment_agent: Agent for package findings.
         config: Product paths, record location, and concurrency settings.
+        layer_assessor: Collaborator for deterministic layer evidence.
 
     Package and layer proposals are added to the supplied tasks. Persisted
     records are written beneath the configured remediation-records directory.
     """
 
     def __init__(
-        self, assessment_agent: AssessmentAgent, config: WorkflowConfig
+        self,
+        assessment_agent: AssessmentAgent,
+        config: WorkflowConfig,
+        *,
+        layer_assessor: LayerAssessor,
     ) -> None:
         """Create an assessment coordinator.
 
         Args:
             assessment_agent: Agent for package findings.
             config: Product context and concurrency settings.
+            layer_assessor: Collaborator for deterministic layer evidence.
 
         Raises:
             ValueError: If ``max_workers`` is not positive.
@@ -53,6 +62,7 @@ class AssessmentEngine:
             raise ValueError("max_workers must be a positive integer")
         self.assessment_agent = assessment_agent
         self.config = config
+        self.layer_assessor = layer_assessor
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def persist_package_records(
@@ -275,12 +285,46 @@ class AssessmentEngine:
         task.records.update(pending_task.records)
         return succeeded
 
-    def assess_layers(self, tasks: list[LayerRemediationTask]) -> bool:
+    def assess_layers(
+        self,
+        tasks: list[LayerRemediationTask],
+        get_workspace: Callable[[LayerRemediationTask], Workspace],
+    ) -> bool:
         """Assess proposed shared layer revision updates.
 
         Args:
             tasks: Layer remediation tasks containing candidate revisions.
+            get_workspace: Resolver for each task's prepared workspace.
 
         Returns:
             ``True`` if all layer assessments succeed, otherwise ``False``.
         """
+        if not tasks:
+            return True
+        with ThreadPoolExecutor(max_workers=self.config.max_workers) as executor:
+            results = list(
+                executor.map(
+                    lambda task: self._assess_layer(task, get_workspace(task)),
+                    tasks,
+                )
+            )
+        return all(results)
+
+    def _assess_layer(
+        self,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+    ) -> bool:
+        try:
+            return self.layer_assessor.assess(task, workspace)
+        except (RuntimeError, ValueError) as error:
+            task.remediation_record = None
+            self.logger.warning(
+                "Skipping layer %s for manual resolution: %s",
+                task.name,
+                error,
+            )
+            return True
+        except (OSError, TypeError) as error:
+            self.logger.error("Unable to assess layer %s: %s", task.name, error)
+            return False

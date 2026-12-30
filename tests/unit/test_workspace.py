@@ -12,6 +12,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import PullRequestBackend
 from bb_remediate.assessment.assessment_engine import AssessmentEngine
+from bb_remediate.assessment.layer_assessor import LayerAssessor
 from bb_remediate.assessment.remediation_records import RemediationRecord
 from bb_remediate.patching import RemediationRecordChange
 from bb_remediate.patching.package_upgrade_strategy import PackageUpgradeAction
@@ -251,7 +252,7 @@ def test_dirty_patch_publishes_only_reassessment(
     config.state_dir = tmp_path / "state"
     config.remediation_records_dir = repository / "remediation-records"
     manager = WorkspaceManager(GitClient(), config)
-    engine = AssessmentEngine(None, config)
+    engine = AssessmentEngine(None, config, layer_assessor=Mock(spec=LayerAssessor))
     record = RemediationRecord(
         "CVE-1",
         "curl",
@@ -380,7 +381,7 @@ def test_remote_review_recovery_and_gating(
     config = make_config(repository)
     config.state_dir = tmp_path / "state"
     manager = WorkspaceManager(GitClient(), config)
-    engine = AssessmentEngine(None, config)
+    engine = AssessmentEngine(None, config, layer_assessor=Mock(spec=LayerAssessor))
     record = RemediationRecord(
         "CVE-1",
         "curl",
