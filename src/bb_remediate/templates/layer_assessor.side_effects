@@ -3,3 +3,4 @@
 Global-impact paths: {global_paths}.
 Compatibility changes: {compatibility_changes}.
 Impact rank: {impact_rank}.
+{advisor_summary}

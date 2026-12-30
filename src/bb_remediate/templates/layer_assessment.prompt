@@ -1,0 +1,22 @@
+Review deterministic upstream evidence for layer {layer}. You are advisory only.
+
+Operation: {operation}
+Base revision: {base_revision}
+Tracked tip: {tip_revision}
+Recipe: {recipe}
+Vulnerability: {vulnerability_id}
+Summary: {summary}
+Existing candidate commit: {candidate_commit}
+Target version: {target_version}
+Candidate paths: {candidate_paths}
+Deterministic signals: {signals}
+Impact facts: {impact_facts}
+Product context:
+{product_context}
+
+Inspect only the existing Git history in this layer repository. Do not edit files.
+For operation `candidate`, assess only the existing candidate commit and reply with
+exactly one JSON object containing string fields `verdict`, `evidence`, and `risks`.
+`verdict` must be one of: fixes, partial, unrelated, unknown. Do not add a commit ID.
+For operation `impact`, reply with exactly one JSON object containing a string field
+`summary` and no other fields.

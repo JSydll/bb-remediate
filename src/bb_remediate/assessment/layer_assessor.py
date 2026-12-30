@@ -1,13 +1,18 @@
 """Reconcile upstream layer evidence with package remediation strategies."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources.abc import Traversable
 
 from packaging.version import InvalidVersion, Version
 
 from bb_remediate import TEMPLATES_PATH
+from bb_remediate.assessment.layer_advisor_agent import (
+    AdvisorVerdict,
+    LayerAdvisorAgent,
+)
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
+    FixCandidateConfidence,
     FixCandidateKind,
     LayerHistory,
     LayerImpact,
@@ -35,6 +40,7 @@ class _FixContext:
     candidates: tuple[FixCandidate, ...]
     tip_version: str | None
     tip_covers_finding: bool
+    advisor_notes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -46,15 +52,22 @@ class _LayerAssessmentResult:
 class LayerAssessor:
     """Reconcile deterministic upstream history with layer task strategies."""
 
-    def __init__(self, history: LayerHistory, config: PatcherConfig) -> None:
+    def __init__(
+        self,
+        history: LayerHistory,
+        config: PatcherConfig,
+        advisor: LayerAdvisorAgent | None = None,
+    ) -> None:
         """Configure the upstream evidence and strategy adapters.
 
         Args:
             history: Read-only layer history inspection adapter.
             config: Patcher availability and per-layer configuration.
+            advisor: Optional read-only advisory layer for ambiguous evidence.
         """
         self.history = history
         self.config = config
+        self.advisor = advisor
 
     def assess(self, task: LayerRemediationTask, workspace: Workspace) -> bool:
         """Apply available upstream evidence to every revision-eligible finding.
@@ -72,6 +85,7 @@ class LayerAssessor:
             ValueError: If a fixed or resolved recipe version is invalid.
         """
         assessment = self._find_fixes(task, workspace)
+        assessment = self._advise_fixes(workspace, assessment)
         self._apply_strategies(task, assessment.fixes)
         deployed_recipes = tuple(
             sorted({package.name for package in task.package_tasks})
@@ -86,7 +100,19 @@ class LayerAssessor:
             deployed_recipes,
             upstream_branch=upstream_branch,
         )
-        task.remediation_record = self._build_record(task, assessment, impact)
+        impact_summary = (
+            self.advisor.summarize_impact(
+                workspace,
+                assessment.tracked,
+                task.name,
+                impact,
+            )
+            if self.advisor is not None
+            else None
+        )
+        task.remediation_record = self._build_record(
+            task, assessment, impact, impact_summary
+        )
         return True
 
     def _find_fixes(
@@ -143,6 +169,7 @@ class LayerAssessor:
         task: LayerRemediationTask,
         assessment: _LayerAssessmentResult,
         impact: LayerImpact,
+        impact_summary: str | None = None,
     ) -> LayerRemediationRecord:
         covered = sorted(
             {
@@ -216,6 +243,11 @@ class LayerAssessor:
                     else "none"
                 ),
                 "impact_rank": str(impact.impact_rank),
+                "advisor_summary": (
+                    f"Advisor impact summary: {impact_summary}"
+                    if impact_summary
+                    else ""
+                ),
             },
         )
         return LayerRemediationRecord(
@@ -226,6 +258,59 @@ class LayerAssessor:
             side_effects=side_effects,
             affected_vulnerabilities=covered,
         )
+
+    def _advise_fixes(
+        self,
+        workspace: Workspace,
+        assessment: _LayerAssessmentResult,
+    ) -> _LayerAssessmentResult:
+        if self.advisor is None:
+            return assessment
+        updated = dict(assessment.fixes)
+        for key, fix in assessment.fixes.items():
+            candidates = []
+            notes = list(fix.advisor_notes)
+            version_bumps = [
+                candidate
+                for candidate in fix.candidates
+                if candidate.kind is FixCandidateKind.VERSION_BUMP
+            ]
+            for candidate in fix.candidates:
+                if candidate.kind is not FixCandidateKind.VERSION_BUMP or (
+                    candidate.confidence is FixCandidateConfidence.HIGH
+                    and len(version_bumps) == 1
+                ):
+                    candidates.append(candidate)
+                    continue
+                advice = self.advisor.review_candidate(
+                    workspace,
+                    assessment.tracked,
+                    fix.record,
+                    candidate,
+                )
+                if advice is None:
+                    candidates.append(candidate)
+                    continue
+                note = (
+                    f"Advisor: {advice.verdict.value} for {advice.commit}; "
+                    f"{advice.evidence}"
+                )
+                if advice.risks:
+                    note += f" Risks: {advice.risks}"
+                notes.append(note)
+                if advice.verdict is AdvisorVerdict.UNRELATED:
+                    continue
+                candidates.append(
+                    replace(candidate, confidence=FixCandidateConfidence.LOW)
+                    if advice.verdict is not AdvisorVerdict.FIXES
+                    else candidate
+                )
+            updated[key] = replace(
+                fix,
+                candidates=tuple(candidates),
+                advisor_notes=tuple(notes),
+            )
+        return replace(assessment, fixes=updated)
 
     @staticmethod
     def _render_template(template_path: Traversable, values: dict[str, str]) -> str:
@@ -330,6 +415,7 @@ class LayerAssessor:
             )
         else:
             evidence.append("No upstream fix candidate was found.")
+        evidence.extend(fix.advisor_notes)
         evidence.append(
             f"Selected strategy: {strategy.value if strategy is not None else 'none'}."
         )
