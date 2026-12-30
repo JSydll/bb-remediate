@@ -1,0 +1,184 @@
+"""Tests for upstream evidence and package strategy reconciliation."""
+
+from pathlib import Path
+from unittest.mock import Mock
+
+from bb_remediate.adapters.upstream.layer_history import (
+    FixCandidate,
+    FixCandidateConfidence,
+    FixCandidateKind,
+    LayerHistory,
+    TrackedTip,
+)
+from bb_remediate.assessment.layer_assessor import LayerAssessor
+from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.patching.patcher_config import (
+    PatcherConfig,
+    PatcherStrategy,
+    UpstreamLayerPatcherConfig,
+)
+from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
+from bb_remediate.workspace import Workspace
+
+
+def _task(
+    *,
+    strategy: PatcherStrategy = PatcherStrategy.RECIPE_CHERRY_PICK,
+) -> tuple[LayerRemediationTask, RemediationRecord]:
+    record = RemediationRecord(
+        vulnerability_id="CVE-2025-1000",
+        recipe="curl",
+        layer="meta-example",
+        current_version="8.0",
+        first_fixed_version="8.1",
+        summary="CVE in curl",
+        affected_sources=[],
+        recommendation_rationale="Initial rationale.",
+        threat_model_context="",
+        strategy=strategy,
+        severity="HIGH",
+        assessment_status="affected",
+    )
+    return (
+        LayerRemediationTask(
+            name="meta-example",
+            package_tasks=[
+                PackageRemediationTask(
+                    name="curl",
+                    layer="meta-example",
+                    current_version="8.0",
+                    records={record.vulnerability_id: record},
+                )
+            ],
+        ),
+        record,
+    )
+
+
+def _history() -> tuple[Mock, TrackedTip]:
+    history = Mock(spec=LayerHistory)
+    tracked = TrackedTip(
+        repository=Mock(),
+        branch="scarthgap",
+        base="a" * 40,
+        tip="b" * 40,
+    )
+    history.get_tracked_tip.return_value = tracked
+    return history, tracked
+
+
+def test_selects_cherry_pick_and_populates_reviewed_fields(
+    tmp_path: Path,
+) -> None:
+    task, record = _task()
+    history, _ = _history()
+    candidate = FixCandidate(
+        commit="c" * 40,
+        target_version="8.1",
+        paths=(Path("recipes/curl/curl_8.1.bb"),),
+        kind=FixCandidateKind.VERSION_BUMP,
+        signals=("message:CVE-2025-1000",),
+        confidence=FixCandidateConfidence.HIGH,
+    )
+    history.find_fix_candidates.return_value = [candidate]
+    history.get_recipe_version_at.return_value = "8.1"
+    config = PatcherConfig(
+        upstream_layers={
+            task.name: UpstreamLayerPatcherConfig(
+                writable=True,
+                upstream_branch="scarthgap",
+            )
+        }
+    )
+    workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+
+    assert LayerAssessor(history, config).assess(task, workspace)
+
+    assert record.strategy is PatcherStrategy.RECIPE_CHERRY_PICK
+    assert record.cherry_pick_commit == candidate.commit
+    assert record.cherry_pick_target_version == "8.1"
+    assert record.cherry_pick_paths == ["recipes/curl/curl_8.1.bb"]
+    assert "Cherry-pick candidate" in record.recommendation_rationale
+
+
+def test_selects_layer_update_when_tip_covers_finding(
+    tmp_path: Path,
+) -> None:
+    task, record = _task(strategy=PatcherStrategy.LAYER_REVISION_UPDATE)
+    record.cherry_pick_commit = "old"
+    record.cherry_pick_paths = ["old.bb"]
+    record.cherry_pick_target_version = "8.0"
+    history, _ = _history()
+    history.find_fix_candidates.return_value = []
+    history.get_recipe_version_at.return_value = "8.2"
+    config = PatcherConfig(
+        upstream_layers={
+            task.name: UpstreamLayerPatcherConfig(
+                upstream_branch="scarthgap",
+            )
+        }
+    )
+
+    assert LayerAssessor(history, config).assess(
+        task, Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+    )
+
+    assert record.strategy is PatcherStrategy.LAYER_REVISION_UPDATE
+    assert record.cherry_pick_commit is None
+    assert record.cherry_pick_paths is None
+    assert record.cherry_pick_target_version is None
+    assert "covered=true" in record.recommendation_rationale
+
+
+def test_falls_through_to_package_upgrade_for_patch_only_evidence(
+    tmp_path: Path,
+) -> None:
+    task, record = _task()
+    history, _ = _history()
+    history.find_fix_candidates.return_value = [
+        FixCandidate(
+            commit="c" * 40,
+            target_version="8.0",
+            paths=(Path("recipes/curl/files/CVE-2025-1000.patch"),),
+            kind=FixCandidateKind.PATCH_ADDED,
+            signals=("patch-name:CVE-2025-1000",),
+            confidence=FixCandidateConfidence.HIGH,
+        )
+    ]
+    history.get_recipe_version_at.return_value = "8.0"
+    config = PatcherConfig(
+        upstream_layers={
+            task.name: UpstreamLayerPatcherConfig(
+                writable=True,
+                upstream_branch="scarthgap",
+            )
+        }
+    )
+
+    assert LayerAssessor(history, config).assess(
+        task, Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+    )
+
+    assert record.strategy is PatcherStrategy.PACKAGE_UPGRADE
+    assert "Patch evidence without a cherry-pickable version bump" in (
+        record.recommendation_rationale
+    )
+
+
+def test_has_no_strategy_when_package_upgrade_is_disabled(
+    tmp_path: Path,
+) -> None:
+    task, record = _task()
+    history, _ = _history()
+    history.find_fix_candidates.return_value = []
+    history.get_recipe_version_at.return_value = "8.0"
+    config = PatcherConfig(
+        strategies=frozenset(),
+    )
+
+    assert LayerAssessor(history, config).assess(
+        task, Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+    )
+
+    assert record.strategy is None
+    assert "Selected strategy: none" in record.recommendation_rationale
