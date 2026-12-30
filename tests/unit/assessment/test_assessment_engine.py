@@ -349,6 +349,15 @@ def test_persist_layer_record_writes_candidate_revision(tmp_path: Path) -> None:
     assert task.remediation_record.source_path == paths[0]
 
 
+def test_persist_layer_record_rejects_missing_assessment(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = LayerRemediationTask(name="meta-product")
+    engine = AssessmentEngine(None, make_config(tmp_path, max_workers=1))
+
+    assert engine.persist_layer_record(task, workspace) is None
+
+
 def make_layer_record(layer: str = "meta-product") -> LayerRemediationRecord:
     return LayerRemediationRecord(
         layer=layer,

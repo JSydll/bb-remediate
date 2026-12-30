@@ -209,12 +209,15 @@ class AssessmentEngine:
             workspace: Root of the checked-out task workspace.
 
         Returns:
-            The workspace-relative path of the written record, an empty list
-            if the task has no proposal, or ``None`` if it cannot be persisted.
+            The workspace-relative path of the written record, or ``None`` if
+            the proposal is missing or cannot be persisted.
         """
         record = task.remediation_record
         if record is None:
-            return []
+            self.logger.error(
+                "Missing layer record for %s; resolve manually", task.name
+            )
+            return None
         if record.layer != task.name:
             self.logger.error(
                 "Mismatched layer record for %s; resolve manually", task.name

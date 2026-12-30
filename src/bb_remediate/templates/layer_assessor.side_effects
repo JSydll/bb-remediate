@@ -1,0 +1,5 @@
+{commit_count} non-merge commits across {changed_path_count} changed paths.
+{changed_deployed_recipe_count} of {deployed_recipe_count} deployed recipes change{changed_recipe_details}
+Global-impact paths: {global_paths}.
+Compatibility changes: {compatibility_changes}.
+Impact rank: {impact_rank}.
