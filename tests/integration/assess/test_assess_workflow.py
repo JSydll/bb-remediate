@@ -3,11 +3,22 @@
 Validate input and workspace safeguards before changes reach a remote.
 """
 
+from pathlib import Path
+
 import pytest
 import yaml
 from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
+from helpers.fake_layer_history import FakeLayerHistory, FakeLayerSetupManager
 
+from bb_remediate import cli
+from bb_remediate.adapters.upstream.layer_history import (
+    FixCandidate,
+    FixCandidateConfidence,
+    FixCandidateKind,
+    LayerImpact,
+)
 from bb_remediate.assessment.remediation_records import package_record_from_payload
+from bb_remediate.patching.patcher_config import PatcherStrategy
 
 ASSESSMENT_PREFIX = "bb-remediate/assessment/"
 ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"
@@ -26,6 +37,50 @@ def _two_recipes(workflow: WorkflowEnv) -> None:
             "alpha": ("1.0", ["CVE-2025-1001"]),
             "beta": ("2.0", ["CVE-2025-1002", "CVE-2025-1003"]),
         }
+    )
+
+
+def _enable_layer_assessment(
+    workflow: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+    history: FakeLayerHistory,
+) -> FakeLayerSetupManager:
+    manager = FakeLayerSetupManager()
+    monkeypatch.setattr(cli, "LayerSetupManager", lambda *_args: manager)
+    monkeypatch.setattr(cli, "LayerHistory", lambda *_args: history)
+    workflow.configure(
+        patching={
+            "upstream_layers": {
+                "core": {
+                    "writable": True,
+                    "upstream_branch": "main",
+                }
+            }
+        }
+    )
+    return manager
+
+
+def _assert_layer_and_package_records(
+    workflow: WorkflowEnv,
+) -> tuple[dict[str, object], dict[str, object]]:
+    layer_branch = next(
+        pull_request.source_branch
+        for pull_request in workflow.pull_requests.created
+        if pull_request.title.startswith("Layer assessment proposal")
+    )
+    package_branch = next(
+        pull_request.source_branch
+        for pull_request in workflow.pull_requests.created
+        if pull_request.title == f"Assessment proposal for {RECIPE}"
+    )
+    layer_tree = workflow.git.remote_tree(layer_branch)
+    package_tree = workflow.git.remote_tree(package_branch)
+    return (
+        yaml.safe_load(layer_tree["remediation-records/layer-core.yaml"]),
+        yaml.safe_load(
+            package_tree[f"remediation-records/{RECIPE}-{VULNERABILITY}.yaml"]
+        ),
     )
 
 
@@ -184,6 +239,104 @@ def test_assess_fails_when_pull_request_cannot_be_opened(
     assert workflow.run("assess") == 1
 
     assert workflow.pull_requests.created == []
+
+
+@pytest.mark.case(id="ASSESS-LAYER-CHERRY-PICK")
+def test_assess_discovers_cherry_pick_and_publishes_layer_audit(
+    workflow: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A reviewed version bump populates package and layer assessment records."""
+    workflow.assessor.strategy = PatcherStrategy.RECIPE_CHERRY_PICK
+    candidate = FixCandidate(
+        commit="c" * 40,
+        target_version="9.9",
+        paths=(Path("recipes/demo/demo_9.9.bb"),),
+        kind=FixCandidateKind.VERSION_BUMP,
+        signals=("message:CVE-2025-0001",),
+        confidence=FixCandidateConfidence.HIGH,
+    )
+    history = FakeLayerHistory(
+        workflow.workspace,
+        versions={RECIPE: "9.9"},
+        candidates={RECIPE: [candidate]},
+        impact=LayerImpact(
+            1,
+            (Path("recipes/demo/demo_9.9.bb"),),
+            1,
+            (RECIPE,),
+            (),
+            (),
+            10,
+        ),
+    )
+    manager = _enable_layer_assessment(workflow, monkeypatch, history)
+
+    assert workflow.run("assess") == 0
+
+    layer, package = _assert_layer_and_package_records(workflow)
+    assert package["strategy"] == "recipe_version_update_cherrypick"
+    assert package["cherry_pick_commit"] == candidate.commit
+    assert package["cherry_pick_paths"] == ["recipes/demo/demo_9.9.bb"]
+    assert layer["affected_vulnerabilities"] == [VULNERABILITY]
+    assert "1 of 1 deployed recipes change" in layer["side_effects"]
+    assert manager.synchronized
+    assert {pr.title for pr in workflow.pull_requests.created} == {
+        f"Assessment proposal for {RECIPE}",
+        "Layer assessment proposal for core",
+    }
+
+
+@pytest.mark.case(id="ASSESS-LAYER-REVISION")
+def test_assess_recommends_layer_revision_for_tip_coverage(
+    workflow: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fixing tip selects a layer update when no cherry-pick exists."""
+    workflow.assessor.strategy = PatcherStrategy.LAYER_REVISION_UPDATE
+    history = FakeLayerHistory(
+        workflow.workspace,
+        versions={RECIPE: "9.9"},
+        impact=LayerImpact(
+            2,
+            (Path("recipes/demo/demo.inc"), Path("classes/common.bbclass")),
+            1,
+            (RECIPE,),
+            (Path("classes/common.bbclass"),),
+            (),
+            10,
+        ),
+    )
+    _enable_layer_assessment(workflow, monkeypatch, history)
+
+    assert workflow.run("assess") == 0
+
+    layer, package = _assert_layer_and_package_records(workflow)
+    assert package["strategy"] == "layer_revision_update"
+    assert layer["affected_vulnerabilities"] == [VULNERABILITY]
+    assert "classes/common.bbclass" in layer["side_effects"]
+
+
+@pytest.mark.case(id="ASSESS-LAYER-NO-FIX")
+def test_assess_persists_no_fix_layer_audit(
+    workflow: WorkflowEnv,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No upstream fix falls through while retaining an empty-coverage audit."""
+    workflow.assessor.strategy = PatcherStrategy.RECIPE_CHERRY_PICK
+    history = FakeLayerHistory(
+        workflow.workspace,
+        versions={RECIPE: "8.0"},
+        impact=LayerImpact(3, (Path("README"),), 1, (), (), (), 0),
+    )
+    _enable_layer_assessment(workflow, monkeypatch, history)
+
+    assert workflow.run("assess") == 0
+
+    layer, package = _assert_layer_and_package_records(workflow)
+    assert package["strategy"] == "package_upgrade"
+    assert layer["affected_vulnerabilities"] == []
+    assert "full layer revision update is not recommended" in layer["rationale"]
 
 
 @pytest.mark.known_gap
