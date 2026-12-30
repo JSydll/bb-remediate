@@ -1,0 +1,2 @@
+Upstream branch {branch}: {current_revision} -> {recommended_revision}.
+{change_status}{finding_rationales}{coverage_rationale}

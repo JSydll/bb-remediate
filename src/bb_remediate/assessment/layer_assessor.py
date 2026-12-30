@@ -1,15 +1,22 @@
 """Reconcile upstream layer evidence with package remediation strategies."""
 
 from dataclasses import dataclass
+from importlib.resources.abc import Traversable
 
 from packaging.version import InvalidVersion, Version
 
+from bb_remediate import TEMPLATES_PATH
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
     FixCandidateKind,
     LayerHistory,
+    LayerImpact,
+    TrackedTip,
 )
-from bb_remediate.assessment.remediation_records import RemediationRecord
+from bb_remediate.assessment.remediation_records import (
+    LayerRemediationRecord,
+    RemediationRecord,
+)
 from bb_remediate.patching.patcher_config import (
     PatcherConfig,
     PatcherStrategy,
@@ -18,13 +25,22 @@ from bb_remediate.patching.patcher_config import (
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
 
+_RATIONALE_TEMPLATE = TEMPLATES_PATH.joinpath("layer_assessor.rationale")
+_SIDE_EFFECTS_TEMPLATE = TEMPLATES_PATH.joinpath("layer_assessor.side_effects")
+
 
 @dataclass(frozen=True)
-class _FixCandidateCollection:
+class _FixContext:
     record: RemediationRecord
     candidates: tuple[FixCandidate, ...]
     tip_version: str | None
     tip_covers_finding: bool
+
+
+@dataclass(frozen=True)
+class _LayerAssessmentResult:
+    tracked: TrackedTip
+    fixes: dict[tuple[str, str], _FixContext]
 
 
 class LayerAssessor:
@@ -55,19 +71,33 @@ class LayerAssessor:
                 be inspected.
             ValueError: If a fixed or resolved recipe version is invalid.
         """
-        fixes = self._find_fixes(task, workspace)
-        self._apply_strategies(task, fixes)
+        assessment = self._find_fixes(task, workspace)
+        self._apply_strategies(task, assessment.fixes)
+        deployed_recipes = tuple(
+            sorted({package.name for package in task.package_tasks})
+        )
+        layer_config = self.config.upstream_layers.get(task.name)
+        upstream_branch = (
+            layer_config.upstream_branch if layer_config is not None else None
+        )
+        impact = self.history.get_impact(
+            workspace,
+            task.name,
+            deployed_recipes,
+            upstream_branch=upstream_branch,
+        )
+        task.remediation_record = self._build_record(task, assessment, impact)
         return True
 
     def _find_fixes(
         self, task: LayerRemediationTask, workspace: Workspace
-    ) -> dict[tuple[str, str], _FixCandidateCollection]:
+    ) -> _LayerAssessmentResult:
         layer_config = self.config.upstream_layers.get(task.name)
         upstream_branch = (
             layer_config.upstream_branch if layer_config is not None else None
         )
         tracked = self.history.get_tracked_tip(workspace, task.name, upstream_branch)
-        fixes: dict[tuple[str, str], _FixCandidateCollection] = {}
+        fixes: dict[tuple[str, str], _FixContext] = {}
         for package in task.package_tasks:
             for vulnerability_id, record in package.get_revision_records().items():
                 key = (package.name, vulnerability_id)
@@ -100,18 +130,111 @@ class LayerAssessor:
                     record.first_fixed_version,
                     package.name,
                 )
-                fixes[key] = _FixCandidateCollection(
+                fixes[key] = _FixContext(
                     record,
                     candidates,
                     tip_version,
                     tip_covers_finding,
                 )
-        return fixes
+        return _LayerAssessmentResult(tracked, fixes)
+
+    @staticmethod
+    def _build_record(
+        task: LayerRemediationTask,
+        assessment: _LayerAssessmentResult,
+        impact: LayerImpact,
+    ) -> LayerRemediationRecord:
+        covered = sorted(
+            {
+                vulnerability_id
+                for (_, vulnerability_id), fix in assessment.fixes.items()
+                if fix.tip_covers_finding
+            }
+        )
+        finding_rationales = []
+        for (recipe, vulnerability_id), fix in sorted(assessment.fixes.items()):
+            finding_rationales.append(
+                LayerAssessor._get_strategy_rationale(
+                    recipe,
+                    vulnerability_id,
+                    LayerAssessor._get_cherry_pick_candidate(fix.candidates),
+                    fix,
+                    fix.record.strategy,
+                )
+            )
+        if covered:
+            coverage_rationale = (
+                f"The tracked tip covers {len(covered)} of "
+                f"{len(assessment.fixes)} revision-eligible findings."
+            )
+        else:
+            coverage_rationale = (
+                "The tracked tip does not cover a finding; a full layer revision "
+                "update is not recommended."
+            )
+        change_status = (
+            "No upstream change is available beyond the product pin.\n"
+            if assessment.tracked.base == assessment.tracked.tip
+            else ""
+        )
+        rationale = LayerAssessor._render_template(
+            _RATIONALE_TEMPLATE,
+            {
+                "branch": assessment.tracked.branch,
+                "current_revision": assessment.tracked.base,
+                "recommended_revision": assessment.tracked.tip,
+                "change_status": change_status,
+                "finding_rationales": (
+                    "\n".join(finding_rationales) + "\n" if finding_rationales else ""
+                ),
+                "coverage_rationale": coverage_rationale,
+            },
+        )
+        changed_recipe_details = (
+            ": " + ", ".join(impact.changed_deployed_recipes)
+            if impact.changed_deployed_recipes
+            else "."
+        )
+        side_effects = LayerAssessor._render_template(
+            _SIDE_EFFECTS_TEMPLATE,
+            {
+                "commit_count": str(impact.commit_count),
+                "changed_path_count": str(len(impact.changed_paths)),
+                "changed_deployed_recipe_count": str(
+                    len(impact.changed_deployed_recipes)
+                ),
+                "deployed_recipe_count": str(impact.deployed_recipe_count),
+                "changed_recipe_details": changed_recipe_details,
+                "global_paths": (
+                    ", ".join(path.as_posix() for path in impact.global_impact_paths)
+                    if impact.global_impact_paths
+                    else "none"
+                ),
+                "compatibility_changes": (
+                    "; ".join(impact.compatibility_changes)
+                    if impact.compatibility_changes
+                    else "none"
+                ),
+                "impact_rank": str(impact.impact_rank),
+            },
+        )
+        return LayerRemediationRecord(
+            layer=task.name,
+            current_revision=assessment.tracked.base,
+            recommended_revision=assessment.tracked.tip,
+            rationale=rationale,
+            side_effects=side_effects,
+            affected_vulnerabilities=covered,
+        )
+
+    @staticmethod
+    def _render_template(template_path: Traversable, values: dict[str, str]) -> str:
+        return template_path.read_text(encoding="utf-8").format_map(values).rstrip("\n")
 
     def _apply_strategies(
         self,
         task: LayerRemediationTask,
-        fixes: dict[tuple[str, str], _FixCandidateCollection],
+        fixes: dict[tuple[str, str], _FixContext],
     ) -> None:
         for (recipe, vulnerability_id), fix in fixes.items():
             candidate = self._get_cherry_pick_candidate(fix.candidates)
@@ -181,7 +304,7 @@ class LayerAssessor:
         recipe: str,
         vulnerability_id: str,
         candidate: FixCandidate | None,
-        fix: _FixCandidateCollection,
+        fix: _FixContext,
         strategy: PatcherStrategy | None,
     ) -> str:
         evidence = [
