@@ -137,6 +137,32 @@ class RecipeCherryPickStrategy:
     def _evaluate(
         self, task: LayerRemediationTask, workspace: Workspace
     ) -> StrategyEvaluation:
+        repository, base = self._get_evaluation_prerequisites(task, workspace)
+        upstream_branch = self._get_upstream_branch(task, workspace, repository)
+        if upstream_branch is None:
+            return StrategyEvaluation(
+                unavailable_reasons=(
+                    f"Layer {task.name} requires an upstream branch for recipe review",
+                ),
+                requires_manual_resolution=True,
+            )
+        self._validate_reviewed_records(task)
+        grouped, reasons = self._group_reviewed_candidates(task)
+        candidates = self._evaluate_grouped_candidates(
+            workspace,
+            repository,
+            base,
+            upstream_branch,
+            grouped,
+            reasons,
+        )
+        return StrategyEvaluation(tuple(candidates), tuple(reasons))
+
+    def _get_evaluation_prerequisites(
+        self,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+    ) -> tuple[LayerRepository, str]:
         if not self.config.is_writable(task.name):
             raise RuntimeError(f"Layer {task.name} is not configured as writable")
         layer_config = self.config.upstream_layers[task.name]
@@ -150,10 +176,28 @@ class RecipeCherryPickStrategy:
         repo = repository.repo_path
         if not repo.is_relative_to(root):
             raise RuntimeError("Layer repository must be isolated inside the workspace")
-        repository.setup.validate_base(root, repo)
+        base = repository.setup.validate_base(root, repo)
         url = repository.setup.get_remote_url(root, repo)
         if not self.git.origin_matches(repo, url):
             raise RuntimeError("Layer origin does not match the product setup")
+        return repository, base
+
+    def _get_upstream_branch(
+        self,
+        task: LayerRemediationTask,
+        workspace: Workspace,
+        repository: LayerRepository,
+    ) -> str | None:
+        layer_config = self.config.upstream_layers[task.name]
+        branch = layer_config.upstream_branch or repository.setup.get_tracked_branch(
+            workspace.root.resolve(), repository.repo_path
+        )
+        if branch is None or not branch.strip():
+            return None
+        return branch
+
+    @staticmethod
+    def _validate_reviewed_records(task: LayerRemediationTask) -> None:
         records = {}
         for package in task.package_tasks:
             for record in package.records.values():
@@ -163,6 +207,13 @@ class RecipeCherryPickStrategy:
                         "Conflicting reviewed records for one recipe finding"
                     )
                 records[key] = record
+
+    def _group_reviewed_candidates(
+        self, task: LayerRemediationTask
+    ) -> tuple[
+        dict[tuple[str, str, str, tuple[str, ...]], set[tuple[str, str]]],
+        list[str],
+    ]:
         grouped: dict[tuple[str, str, str, tuple[str, ...]], set[tuple[str, str]]] = {}
         reasons = []
         for package in task.package_tasks:
@@ -190,11 +241,29 @@ class RecipeCherryPickStrategy:
                     paths,
                 )
                 grouped.setdefault(key, set()).add((package.name, vulnerability))
+        return grouped, reasons
+
+    def _evaluate_grouped_candidates(
+        self,
+        workspace: Workspace,
+        repository: LayerRepository,
+        base: str,
+        upstream_branch: str,
+        grouped: dict[tuple[str, str, str, tuple[str, ...]], set[tuple[str, str]]],
+        reasons: list[str],
+    ) -> list[RevisionCandidate]:
         candidates = []
         for (recipe, commit, version, paths), coverage in grouped.items():
             try:
                 self._validate_candidate(
-                    workspace, repository.layer_path, repo, url, recipe, commit, paths
+                    workspace,
+                    repository.layer_path,
+                    repository.repo_path,
+                    base,
+                    upstream_branch,
+                    recipe,
+                    commit,
+                    paths,
                 )
             except (RuntimeError, ValueError, TypeError, OSError) as exc:
                 reasons.append(f"{recipe}: {exc}")
@@ -208,32 +277,29 @@ class RecipeCherryPickStrategy:
                     evidence=("Reviewed upstream commit and changed paths",),
                 )
             )
-        return StrategyEvaluation(tuple(candidates), tuple(reasons))
+        return candidates
 
     def _validate_candidate(
         self,
         workspace: Workspace,
         layer: Path,
         repo: Path,
-        url: str,
+        base: str,
+        upstream_branch: str,
         recipe: str,
         commit: str,
         paths: tuple[str, ...],
     ) -> None:
         if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", commit):
             raise RuntimeError("Reviewed commit must be a full Git object ID")
-        ref = find_advertised_ref(self.git, repo, url, commit)
-        if ref is None:
-            raise RuntimeError(
-                "Reviewed commit is not an advertised downstream branch or tag tip"
-            )
-        if not self.git.fetch_ref(repo, ref, update_tracking=False):
-            raise RuntimeError("Unable to fetch layer remote ref")
+        if not self.git.fetch_ref(repo, upstream_branch):
+            raise RuntimeError(f"Unable to fetch upstream branch {upstream_branch}")
+        upstream_tip = f"origin/{upstream_branch}"
+        if not self.git.is_merged(repo, base, commit):
+            raise RuntimeError("Reviewed commit does not descend from the product base")
+        if not self.git.is_merged(repo, commit, upstream_tip):
+            raise RuntimeError("Reviewed commit is not on the tracked upstream branch")
         self._validate_recipe_paths(workspace, layer, repo, recipe, commit, paths)
-        if find_advertised_ref(self.git, repo, url, commit) is None:
-            raise RuntimeError(
-                "Reviewed commit is no longer advertised by the downstream repository"
-            )
 
     def _validate_recipe_paths(
         self,

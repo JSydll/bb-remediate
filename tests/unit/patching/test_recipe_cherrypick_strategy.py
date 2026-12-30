@@ -78,10 +78,13 @@ def cherry_pick_case(
     resolver = LayerSetupManager(client, layers, LayerSetupConfig())
     target_branch = "stable"
     git(workspace.root.parent / "source", "branch", target_branch, base)
+    upstream_branch = git(workspace.root.parent / "source", "branch", "--show-current")
     config = PatcherConfig(
         upstream_layers={
             task.name: UpstreamLayerPatcherConfig(
-                writable=True, downstream_branch=target_branch
+                writable=True,
+                downstream_branch=target_branch,
+                upstream_branch=upstream_branch,
             )
         }
     )
@@ -175,6 +178,52 @@ def test_recipe_commit_requires_reviewed_exact_paths(
     evaluation = strategy.evaluate(task, workspace)
     assert not evaluation.candidates
     assert "do not match" in evaluation.unavailable_reasons[0]
+
+
+def test_recipe_commit_may_precede_the_tracked_upstream_tip(
+    cherry_pick_case: tuple[
+        Workspace,
+        Path,
+        LayerRemediationTask,
+        RecipeCherryPickStrategy,
+        Mock,
+        RemediationRecord,
+    ],
+) -> None:
+    workspace, _, task, strategy, _, record = cherry_pick_case
+    source = workspace.root.parent / "source"
+    git(source, "commit", "--allow-empty", "-qm", "later upstream work")
+    assert git(source, "rev-parse", "HEAD") != record.cherry_pick_commit
+
+    evaluation = strategy.evaluate(task, workspace)
+
+    assert evaluation.candidates
+    assert evaluation.candidates[0].action.upstream_commit == record.cherry_pick_commit
+
+
+def test_recipe_commit_must_belong_to_the_tracked_upstream_branch(
+    cherry_pick_case: tuple[
+        Workspace,
+        Path,
+        LayerRemediationTask,
+        RecipeCherryPickStrategy,
+        Mock,
+        RemediationRecord,
+    ],
+) -> None:
+    workspace, _, task, strategy, _, _ = cherry_pick_case
+    source = workspace.root.parent / "source"
+    layer_config = strategy.config.upstream_layers[task.name]
+    git(source, "branch", "base-only", git(source, "rev-parse", "HEAD^"))
+    strategy.config = replace(
+        strategy.config,
+        upstream_layers={task.name: replace(layer_config, upstream_branch="base-only")},
+    )
+
+    evaluation = strategy.evaluate(task, workspace)
+
+    assert not evaluation.candidates
+    assert "not on the tracked upstream branch" in evaluation.unavailable_reasons[0]
 
 
 @pytest.mark.parametrize(
