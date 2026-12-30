@@ -12,6 +12,7 @@ from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup import find_advertised_ref
 from bb_remediate.adapters.layer_setup.manager import LayerRepository, LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import PullRequest, PullRequestBackend
+from bb_remediate.adapters.upstream.layer_history import LayerHistory
 from bb_remediate.diagnostics import traced
 from bb_remediate.patching.downstream_layer import (
     DownstreamLayerChange,
@@ -76,6 +77,7 @@ class RecipeCherryPickStrategy:
         bitbake: Bitbake,
         config: PatcherConfig,
         pr_backend: PullRequestBackend,
+        history: LayerHistory | None = None,
     ) -> None:
         """Configure collaborators used to validate and publish recipe commits.
 
@@ -85,12 +87,14 @@ class RecipeCherryPickStrategy:
             bitbake: Recipe version and build validation.
             config: Layer-specific patching settings.
             pr_backend: Pull-request operations for the layer review.
+            history: Optional upstream history adapter.
         """
         self.git = git
         self.resolver = resolver
         self.bitbake = bitbake
         self.config = config
         self.pr_backend = pr_backend
+        self.history = history or LayerHistory(git, resolver, bitbake)
         self.downstream = DownstreamLayerManager(git, resolver, config)
 
     @property
@@ -138,14 +142,7 @@ class RecipeCherryPickStrategy:
         self, task: LayerRemediationTask, workspace: Workspace
     ) -> StrategyEvaluation:
         repository, base = self._get_evaluation_prerequisites(task, workspace)
-        upstream_branch = self._get_upstream_branch(task, workspace, repository)
-        if upstream_branch is None:
-            return StrategyEvaluation(
-                unavailable_reasons=(
-                    f"Layer {task.name} requires an upstream branch for recipe review",
-                ),
-                requires_manual_resolution=True,
-            )
+        upstream_branch = self._get_upstream_branch(task, workspace, repository, base)
         self._validate_reviewed_records(task)
         grouped, reasons = self._group_reviewed_candidates(task)
         candidates = self._evaluate_grouped_candidates(
@@ -187,14 +184,15 @@ class RecipeCherryPickStrategy:
         task: LayerRemediationTask,
         workspace: Workspace,
         repository: LayerRepository,
-    ) -> str | None:
+        base: str,
+    ) -> str:
         layer_config = self.config.upstream_layers[task.name]
-        branch = layer_config.upstream_branch or repository.setup.get_tracked_branch(
-            workspace.root.resolve(), repository.repo_path
+        tracked = self.history.get_tracked_tip(
+            workspace, task.name, layer_config.upstream_branch
         )
-        if branch is None or not branch.strip():
-            return None
-        return branch
+        if tracked.repository.repo_path != repository.repo_path or tracked.base != base:
+            raise RuntimeError("Tracked upstream history does not match the layer base")
+        return tracked.branch
 
     @staticmethod
     def _validate_reviewed_records(task: LayerRemediationTask) -> None:
