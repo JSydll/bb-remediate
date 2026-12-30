@@ -3,6 +3,11 @@
 from pathlib import Path
 from unittest.mock import Mock
 
+from bb_remediate.assessment.layer_advisor_agent import (
+    AdvisorVerdict,
+    LayerAdvisorAgent,
+    CandidateAdvice,
+)
 from bb_remediate.adapters.upstream.layer_history import (
     FixCandidate,
     FixCandidateConfidence,
@@ -232,3 +237,47 @@ def test_builds_no_upstream_change_record(tmp_path: Path) -> None:
     assert task.remediation_record is not None
     assert task.remediation_record.affected_vulnerabilities == []
     assert "No upstream change is available" in task.remediation_record.rationale
+
+
+def test_advisor_can_only_downgrade_or_remove_existing_candidates(
+    tmp_path: Path,
+) -> None:
+    task, record = _task()
+    history, tracked = _history()
+    candidate = FixCandidate(
+        commit="c" * 40,
+        target_version="8.1",
+        paths=(Path("recipes/curl/curl_8.1.bb"),),
+        kind=FixCandidateKind.VERSION_BUMP,
+        signals=("version:8.1>=8.1",),
+        confidence=FixCandidateConfidence.MEDIUM,
+    )
+    history.find_fix_candidates.return_value = [candidate]
+    history.get_recipe_version_at.return_value = "8.0"
+    advisor = Mock(spec=LayerAdvisorAgent)
+    advisor.review_candidate.return_value = CandidateAdvice(
+        candidate.commit,
+        AdvisorVerdict.UNRELATED,
+        "Commit only updates unrelated metadata.",
+        "",
+    )
+    advisor.summarize_impact.return_value = "Validate downstream compatibility."
+    config = PatcherConfig(
+        upstream_layers={
+            task.name: UpstreamLayerPatcherConfig(
+                writable=True,
+                upstream_branch="scarthgap",
+            )
+        }
+    )
+    workspace = Workspace(tmp_path, tmp_path, tmp_path / "state", {})
+
+    LayerAssessor(history, config, advisor).assess(task, workspace)
+
+    assert record.strategy is PatcherStrategy.PACKAGE_UPGRADE
+    assert record.cherry_pick_commit is None
+    advisor.review_candidate.assert_called_once_with(
+        workspace, tracked, record, candidate
+    )
+    assert task.remediation_record is not None
+    assert "Advisor impact summary" in task.remediation_record.side_effects
