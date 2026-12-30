@@ -41,7 +41,7 @@ that depend on skipped writes may fail in a dry run.
 
 Parallelism is set by two settings:
 
-- `max_workers`: concurrent VulnScout workers during `assess`.
+- `max_workers`: concurrent package and layer assessment tasks during `assess`.
 - `workspace_roots`: one prepared checkout with BitBake environment per
   entry. The first is used for staging and image builds; further entries run
   patch tasks in parallel. Provide as many as your disk and CPU allow, and
@@ -79,13 +79,13 @@ A YAML file validated against `schema/workflow_config.yaml`. See
 | `bitbake_init_script`, `bitbake_build_dir` | Build environment setup | required / – |
 | `build_sbom_path` | SBOM path inside the build dir (package upgrades) | – |
 | `state_dir` | Workflow state | `.bb-remediate` |
-| `max_workers` | Concurrent VulnScout workers | `1` |
+| `max_workers` | Concurrent package and layer assessment tasks | `1` |
 | `agent_config` | `provider`, `model`, `base_url`, `credential_env` | OpenAI, `OPENAI_API_KEY` |
 | `agent_cli` | `codex` or `aider` | `codex` |
 | `pullrequest_backend` | PR adapter | `github` |
 | `templates_dir` | Override PR/commit/prompt templates | bundled |
 | `patching.strategies` | Enabled strategies | all |
-| `patching.upstream_layers.<layer>` | Per-layer `enabled`, `writable`, and review `target_branch` settings | – |
+| `patching.upstream_layers.<layer>` | Per-layer `enabled`, `writable`, `downstream_branch`, and `upstream_branch` settings | – |
 | `patching.layer_setup.type` | Layer setup selection: `auto`, `submodules`, `kas` or `bitbake-setup` | `auto` |
 | `patching.layer_setup.path` | Setup configuration file for `kas` or `bitbake-setup` | – |
 | `patching.layer_setup.work_dir` | Base directory for source repository paths | See [layer setup](#layer-setup) |
@@ -117,6 +117,11 @@ patching:
     type: kas
     path: config/kas.yml
     work_dir: sources
+  upstream_layers:
+    meta-networking:
+      writable: true
+      downstream_branch: wrynose-stable
+      upstream_branch: wrynose
 ```
 
 Kas includes are supported when they refer to tracked files within the product
@@ -138,6 +143,13 @@ after relevant branch changes, rebases and staging merges; missing commits must
 be available locally or advertised by the declared origin. Unsupported setups
 or unsafe worktrees stop the workflow.
 
+During `assess`, the tracked source history is selected per layer. An explicit
+`upstream_branch` is used as-is; otherwise the layer setup's declared branch is
+used, then the tool heuristically accepts exactly one remote branch containing
+the product pin. The selected tip must descend from the pin. `upstream_branch`
+selects source history, while `downstream_branch` names the writable review
+destination and is unrelated to it.
+
 ### Strategies
 
 `patching.strategies` controls global strategy availability. A layer's
@@ -150,8 +162,12 @@ Initial selection is deterministic and honors the enabled list:
 - No known fix: `upstream_patch_backport` → `custom_patch`
 
 `recipe_version_update_cherrypick` requires `writable: true` and an explicit
-`target_branch` for a layer whose existing setup points to a writable destination.
-Its approved package record must specify `cherry_pick_commit` (a full commit ID advertised as a branch or tag tip), `cherry_pick_target_version`, and the exact repository-relative `cherry_pick_paths` changed by that commit.
+`downstream_branch` for a layer whose existing setup points to a writable destination.
+Its approved package record must specify `cherry_pick_commit` (a full commit ID),
+`cherry_pick_target_version`, and the exact repository-relative
+`cherry_pick_paths` changed by that commit. The commit may be behind the
+tracked upstream tip, but the product pin must be its ancestor and the commit
+must be contained by the selected upstream branch.
 Paths must be within the recipe's directory. The tool verifies the version and
 build before publishing the layer branch and opening its PR. The ordered product
 PR is opened as a draft while the downstream PR is open. After the downstream
@@ -173,6 +189,19 @@ Reviewers can always change the fixed version (including adding one found manual
 If an approved strategy fails, the next enabled strategy is proposed in a new assessment PR; it is not run until approved.
 Once revision options are exhausted, the order continues with upstream backport and then custom patch.
 If none remains, the failure requires manual resolution.
+
+Layer assessment is deterministic first: message, diff, patch-name and version
+signals are grouped by commit; tip versions determine full-layer coverage; and
+changed deployed recipes, global paths, compatibility assignments and impact
+rank are recorded. If an AI model is configured, the coding agent may
+review ambiguous existing candidates and summarize impact in read-only mode.
+It cannot add a commit ID, and invocation or parsing failures fall back to the
+deterministic assessment.
+
+`assess` publishes the package proposal and a layer audit proposal on
+independent branches. The layer record is written even when only a cherry-pick
+or package upgrade is selected, when coverage is partial, or when no upstream
+fix is found. Merge each assessment PR independently to approve its record.
 
 A record update edits the existing record in a new assessment PR. The affected
 package and layer wait for review; unrelated packages can continue. Before

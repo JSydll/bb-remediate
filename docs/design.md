@@ -18,7 +18,9 @@ flowchart LR
 
 1. **Assessment:** one task per package with unhandled findings. VulnScout
    assesses each CVE; the result is a remediation record on an assessment
-   branch. Layer revision recommendations get a separate layer assessment.
+   branch. Findings with fixed versions are then grouped by upstream layer.
+   A read-only history pass produces deterministic fix candidates, strategy
+   reconciliation and a separate layer audit record.
 2. **Patching:** tasks are rebuilt from approved records and Git state, layer
    revisions first, then prioritized packages. Each task runs in an isolated
    workspace on a feature branch.
@@ -73,13 +75,21 @@ Rules:
 Both stages parallelize across packages, never within one, and in both cases
 the unit of isolation is a private working environment.
 
-### Assessment: VulnScout workers
+### Assessment: VulnScout and layer workers
 
 A bounded pool of containerized VulnScout workers (`max_workers`). Each
 package leases one worker and its CVEs run serially in one invocation.
 Workers have a private cache and SQLite DB, are never shared, and return to
-the pool on success or failure. Assessments are independent, so no ordering
-is needed.
+the pool on success or failure. Layer histories are assessed concurrently with
+the same worker limit after package assessment completes.
+
+Layer assessment synchronizes every active external checkout to its validated
+product pin. It searches `base..tip` using CVE/alias message, diff, patch-name
+and version-bump evidence. Tip version and deterministic impact facts cover
+full-layer updates. A candidate is cherry-pickable only when the pinned
+revision is its ancestor and it is contained by the selected upstream branch.
+The optional agent advisor can annotate or downgrade that evidence, but cannot
+introduce commit IDs.
 
 ### Patching: workspaces
 
@@ -114,7 +124,7 @@ Considerations:
 | `cli`, `remediator` | Entry points and orchestration of both stages |
 | `workflow_config` | Typed config loaded from schema-validated YAML |
 | `tasks` | Package and layer task models and factories (visitor-based) |
-| `assessment` | `AssessmentEngine`, remediation record persistence |
+| `assessment` | `AssessmentEngine`, `LayerAssessor`, remediation record persistence |
 | `patching` | `PatchEngine`, scheduler, revision and code patchers, strategies |
 | `workspace`, `workspace_manager` | Isolated workspaces, branches, staging, cleanup |
 | `adapters` | Git, BitBake, devtool, VulnScout, Yocto Security Tools, AI agents, PR backend |
@@ -128,7 +138,8 @@ composition root.
 | --- | --- |
 | `vulnscout` | Containerized VulnScout; pool of workers, one private cache/DB each |
 | `yocto_security_tools` | Upstream patch search/backport behind an abstract patcher |
-| `agents` | `codex` / `aider` CLIs behind one interface |
+| `agents` | `codex` / `aider` CLIs, optional read-only layer evidence advisor |
+| `upstream` | Read-only tracked-tip, recipe fix-candidate and layer-impact inspection |
 | `pullrequest_backend` | PR creation (`github` via `gh`) |
 | `git_client`, `bitbake`, `bitbake_devtool` | Subprocess wrappers |
 
@@ -171,6 +182,12 @@ model context, strategy, severity, assessment status
 
 A finding is pending while it is in the SBOM; merged records are the source of
 truth for completed work.
+
+Every layer task with revision-eligible findings also gets one YAML file
+validated by `schema/remediation.layer-record.yaml`. It records the product
+pin, tracked tip, rationale, deterministic side effects and covered findings.
+The record is retained even for partial or no-fix outcomes, so the independent
+layer assessment PR documents why a full revision was or was not recommended.
 
 ## State and recovery
 
