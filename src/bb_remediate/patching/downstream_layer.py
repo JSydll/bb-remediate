@@ -60,7 +60,7 @@ class DownstreamLayerChange:
             for path in changed
         ):
             raise RuntimeError("Cherry-pick changes files outside the approved scope")
-        if not self.git.cherry_pick(repo, commit):
+        if not self.git.cherry_pick(repo, commit, record_origin=True):
             raise RuntimeError("Layer cherry-pick failed; inspect the layer repository")
         revision = self.git.head_commit(repo)
         if revision == self.base_revision or not self.git.is_clean(repo):

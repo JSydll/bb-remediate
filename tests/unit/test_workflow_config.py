@@ -63,7 +63,7 @@ def test_example_config_loads(repository_root: Path) -> None:
 
     assert config.image_name == "product-image"
     assert config.max_workers == 2
-    assert config.agent_cli is AgentCLIType.CODEX
+    assert config.agent_cli is AgentCLIType.COPILOT
     assert config.upstream_backport_trust is True
 
 

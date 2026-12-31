@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from bb_remediate import cli
+from bb_remediate.adapters.agents import AgentCLIType
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 
 
@@ -100,6 +101,7 @@ def test_remediator_configures_upstream_patcher_trust(
         product_name="test-product",
         product_variant="test-variant",
         agent_config=AgentConfig(provider="openai", model="test-model"),
+        agent_cli=AgentCLIType.CODEX,
         upstream_backport_trust=False,
     )
 

@@ -111,6 +111,8 @@ class WorkflowConfig:
         max_workers: Subprocess concurrency limit.
         agent_config: Shared provider settings for assessment and patching tools.
         agent_cli: Coding-agent CLI implementation selected for AI patchers.
+        upstream_backport_trust: Auto-confirm agentic patching trust mode.
+            Generated patches still require the workflow's downstream review gates.
         patcher_config: Strategy availability and per-layer writability
             configuration.
         dry_run: Runtime-only switch (not read from YAML) that replaces
@@ -137,7 +139,7 @@ class WorkflowConfig:
     templates_dir: Path | None = None
     max_workers: int = 1
     agent_config: AgentConfig = field(default_factory=AgentConfig)
-    agent_cli: AgentCLIType = AgentCLIType.CODEX
+    agent_cli: AgentCLIType = AgentCLIType.COPILOT
     upstream_backport_trust: bool = True
     pullrequest_backend: PullRequestBackendType = PullRequestBackendType.GITHUB
     patcher_config: PatcherConfig = field(default_factory=PatcherConfig)

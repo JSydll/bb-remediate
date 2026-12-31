@@ -3,8 +3,12 @@
 ## Prerequisites
 
 - Yocto build environment with a prior build that produced an SPDX SBOM
-- Python >= 3.10, `git`, `docker`
-- OpenAI-compatible LLM endpoint and its API key in the environment
+- Python >= 3.11, `git`, `docker`
+- One supported headless AI configuration described below
+- For OpenAI: `codex` or `aider` (untested) with direct API access
+- For Copilot: GitHub Copilot CLI `1.0.129`, with a fine-grained PAT whose
+  account is Copilot-entitled and whose **Copilot Requests** permission is
+  enabled; classic PATs are unsupported
 - `gh` CLI authenticated for the repository (GitHub backend)
 - Product context file (threat model, product description) in the product layer
 
@@ -81,7 +85,8 @@ A YAML file validated against `schema/workflow_config.yaml`. See
 | `state_dir` | Workflow state | `.bb-remediate` |
 | `max_workers` | Concurrent package and layer assessment tasks | `1` |
 | `agent_config` | `provider`, `model`, `base_url`, `credential_env` | OpenAI, `OPENAI_API_KEY` |
-| `agent_cli` | `codex` or `aider` | `codex` |
+| `agent_cli` | `codex`, `aider` or `copilot` | `copilot` |
+| `upstream_backport_trust` | Auto-confirm cve-agent trust mode | `true` |
 | `pullrequest_backend` | PR adapter | `github` |
 | `templates_dir` | Override PR/commit/prompt templates | bundled |
 | `patching.strategies` | Enabled strategies | all |
@@ -93,6 +98,59 @@ A YAML file validated against `schema/workflow_config.yaml`. See
 !!! note
     Credentials are read from the environment variable named by
     `credential_env`; never put keys into the YAML.
+
+### Headless AI configuration
+
+The same `agent_config` is used by VulnScout assessment, coding-agent
+patching, and Yocto Security Tools backporting. Select one complete
+configuration whose model is enabled for every component:
+
+```yaml
+# GitHub Copilot: inject a provisioned fine-grained PAT as COPILOT_TOKEN.
+agent_config:
+  provider: github
+  model: gpt-6.1-terra
+  credential_env: COPILOT_TOKEN
+agent_cli: copilot
+upstream_backport_trust: true
+```
+
+```yaml
+# Direct OpenAI: inject the API key as OPENAI_API_KEY.
+agent_config:
+  provider: openai
+  model: gpt-6.1-terra
+  base_url: https://api.openai.com/v1
+  credential_env: OPENAI_API_KEY
+agent_cli: codex
+upstream_backport_trust: true
+```
+
+These provider/CLI pairs are explicit: use `github` with `copilot`, and direct
+`openai` with `codex` (or `aider` where separately enabled). Local Aider
+endpoints remain supported. Direct OpenAI accepts only the canonical HTTPS API
+root shown above; custom remote endpoints require the adapters' existing
+provider-specific opt-in.
+
+Inject secrets through the CI secret store or an already provisioned
+environment. Do not put a token in YAML, process arguments, shell history, or
+logs. Copilot authentication uses the token from `COPILOT_GITHUB_TOKEN` in the
+child process and does not invoke a browser login. Provisioning the PAT may
+still require prior human or administrator approval. Confirm both account
+entitlement and model availability before enabling a model in production.
+
+!!! warning
+    `upstream_backport_trust` defaults to `true`. It supplies only cve-agent's
+    exact `Continue in trust mode?` confirmation and suppresses the human
+    review **inside cve-agent**. Set it to `false` to retain that interactive
+    review; unattended execution then fails if no terminal is available.
+    Trust mode does not approve VulnScout suggestions, skip assessment record
+    review, skip build or image verification, authorize a merge, or replace
+    release review.
+
+VulnScout AI results remain suggestions until the generated assessment record
+has passed the normal review and merge gates. Patches generated in trust mode
+must still be reviewed before release.
 
 ### Layer setup
 

@@ -18,11 +18,19 @@ state_dir: .bb-remediate
 max_workers: 2
 
 agent_config:
-  provider: openai
-  model: gpt-6-luna
-  base_url: https://api.openai.com/v1
-  credential_env: OPENAI_API_KEY
-agent_cli: codex
+  provider: github
+  model: gpt-6.1-terra
+  credential_env: COPILOT_TOKEN
+agent_cli: copilot
+
+# Alternative headless direct OpenAI configuration:
+# agent_config:
+#   provider: openai
+#   model: gpt-6.1-terra
+#   base_url: https://api.openai.com/v1
+#   credential_env: OPENAI_API_KEY
+# agent_cli: codex
+# upstream_backport_trust: true
 
 pullrequest_backend: github
 
