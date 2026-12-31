@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from bb_remediate.adapters.agents import resolve_working_directory
@@ -27,6 +29,229 @@ _CONFLICTING_AUTH_ENV = (
 )
 
 
+@dataclass(frozen=True)
+class CopilotPermissions:
+    """Bound the tools and directories available to one Copilot run."""
+
+    available_tools: tuple[str, ...]
+    allow_tools: tuple[str, ...] = ()
+    deny_tools: tuple[str, ...] = ()
+    allowed_directories: tuple[Path, ...] = ()
+
+    @classmethod
+    def read_only(cls) -> CopilotPermissions:
+        """Return permissions for a model response without write or shell access."""
+        return cls(
+            available_tools=("read",),
+            allow_tools=("read",),
+            deny_tools=("write", "shell"),
+        )
+
+    @classmethod
+    def workspace_write(cls) -> CopilotPermissions:
+        """Return the general coding-adapter workspace permissions."""
+        return cls(
+            available_tools=("read", "write", "shell"),
+            allow_tools=("write", "shell"),
+        )
+
+
+@dataclass
+class CopilotRunner:
+    """Run the pinned Copilot CLI with isolated state and sanitized auth."""
+
+    model: str
+    credential_env: str
+    executable: str = "copilot"
+    extra_environment: Mapping[str, str] = field(default_factory=dict)
+
+    def find_executable(self, environ: Mapping[str, str]) -> str:
+        """Return the configured executable from an effective environment."""
+        executable = shutil.which(self.executable, path=environ.get("PATH"))
+        if executable is None:
+            raise OSError(f"Copilot executable not found on PATH: {self.executable}")
+        return executable
+
+    def check_version(
+        self,
+        environ: Mapping[str, str],
+        *,
+        cwd: Path,
+        state_dir: Path | None = None,
+    ) -> None:
+        """Require the reviewed Copilot CLI version before invocation.
+
+        Args:
+            environ: Effective process environment containing credentials.
+            cwd: Process working directory.
+            state_dir: Optional parent for isolated CLI state.
+
+        Raises:
+            OSError: If Copilot cannot be started.
+            RuntimeError: If the version cannot be confirmed.
+        """
+        executable = self.find_executable(environ)
+        with self._state_directory(state_dir, prefix="copilot-version-") as isolated:
+            result = subprocess.run(
+                [executable, "--version"],
+                cwd=cwd,
+                env=self._environment(environ, isolated),
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        output = f"{result.stdout}\n{result.stderr}"
+        if result.returncode != 0:
+            raise RuntimeError("Unable to determine Copilot CLI version")
+        match = re.search(r"GitHub Copilot CLI (\d+\.\d+\.\d+)", output)
+        if match is None or match.group(1) != COPILOT_CLI_VERSION:
+            actual = match.group(1) if match else "unknown"
+            raise RuntimeError(
+                f"Copilot CLI {COPILOT_CLI_VERSION} is required; found {actual}"
+            )
+
+    def is_pinned_version(self, executable: str) -> bool:
+        """Return whether an executable is exactly the reviewed CLI version."""
+        try:
+            result = subprocess.run(
+                [executable, "--version"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        output = f"{result.stdout}\n{result.stderr}"
+        match = re.search(r"GitHub Copilot CLI (\d+\.\d+\.\d+)", output)
+        return bool(match and match.group(1) == COPILOT_CLI_VERSION)
+
+    def run(
+        self,
+        prompt: str,
+        environ: Mapping[str, str],
+        *,
+        cwd: Path,
+        permissions: CopilotPermissions,
+        timeout: float,
+        state_dir: Path | None = None,
+        output_prefix: str = "copilot-",
+    ) -> subprocess.CompletedProcess[str]:
+        """Run Copilot once with isolated state and a piped prompt.
+
+        Args:
+            prompt: Sensitive instruction sent only through standard input.
+            environ: Effective process environment containing credentials.
+            cwd: Process working directory.
+            permissions: Tool and directory permissions for this invocation.
+            timeout: Process deadline in seconds.
+            state_dir: Optional parent for isolated CLI state.
+            output_prefix: Prefix used for the temporary state directory.
+
+        Returns:
+            The completed Copilot process.
+        """
+        executable = self.find_executable(environ)
+        with self._state_directory(state_dir, prefix=output_prefix) as isolated:
+            command = self._command(executable, isolated / "logs", permissions)
+            return subprocess.run(
+                command,
+                cwd=cwd,
+                env=self._environment(environ, isolated),
+                input=prompt,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+
+    def _command(
+        self,
+        executable: str,
+        log_dir: Path,
+        permissions: CopilotPermissions,
+    ) -> list[str]:
+        log_dir.mkdir(mode=0o700)
+        command = [
+            executable,
+            "--model",
+            self.model,
+            "--no-ask-user",
+            "--no-auto-update",
+            "--no-color",
+            "--no-custom-instructions",
+            "--no-experimental",
+            "--disable-builtin-mcps",
+            "--disable-client-telemetry",
+            "--disallow-temp-dir",
+            "--sync-session=off",
+            "--sandbox",
+            "--log-dir",
+            str(log_dir),
+            "--log-level",
+            "error",
+            "--secret-env-vars",
+            f"{self.credential_env},COPILOT_GITHUB_TOKEN",
+            "-s",
+            f"--available-tools={','.join(permissions.available_tools)}",
+        ]
+        for directory in permissions.allowed_directories:
+            command.extend(["--add-dir", str(directory)])
+        for tool in permissions.allow_tools:
+            command.append(f"--allow-tool={tool}")
+        for tool in permissions.deny_tools:
+            command.append(f"--deny-tool={tool}")
+        return command
+
+    def _environment(
+        self,
+        environ: Mapping[str, str],
+        isolated: Path,
+    ) -> dict[str, str]:
+        env = dict(environ)
+        credential = environ.get(self.credential_env)
+        if not credential:
+            raise RuntimeError(
+                f"AI credential environment variable {self.credential_env} is unset"
+            )
+        for name in _CONFLICTING_AUTH_ENV:
+            env.pop(name, None)
+        if self.credential_env not in _CONFLICTING_AUTH_ENV:
+            env.pop(self.credential_env, None)
+        for name in (
+            "COPILOT_ALLOW_ALL",
+            "COPILOT_ALLOW_PROCESS_SPAWN",
+            "COPILOT_PROVIDERS_CONFIG",
+            "COPILOT_PROVIDER_API_KEY",
+            "COPILOT_PROVIDER_API_KEY_COMMAND",
+            "GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS",
+        ):
+            env.pop(name, None)
+        env["COPILOT_GITHUB_TOKEN"] = credential
+        home_dir = isolated / "home"
+        cache_dir = isolated / "cache"
+        home_dir.mkdir(mode=0o700)
+        cache_dir.mkdir(mode=0o700)
+        env["COPILOT_HOME"] = str(home_dir)
+        env["COPILOT_CACHE_HOME"] = str(cache_dir)
+        env["COPILOT_DISABLE_LOGIN_SHELL_ENV"] = "1"
+        env.update(self.extra_environment)
+        return env
+
+    @staticmethod
+    @contextmanager
+    def _state_directory(
+        state_dir: Path | None,
+        *,
+        prefix: str,
+    ):
+        if state_dir is not None:
+            state_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=prefix, dir=state_dir) as state_name:
+            yield Path(state_name)
+
+
 class CopilotCLI:
     """Run GitHub Copilot non-interactively with an isolated state directory."""
 
@@ -44,7 +269,9 @@ class CopilotCLI:
         if not config.model or not config.model.strip():
             raise ValueError("An AI model is required for CopilotCLI")
         if not config.credential_env or not config.credential_env.isidentifier():
-            raise ValueError("AI credential setting must be an environment variable name")
+            raise ValueError(
+                "AI credential setting must be an environment variable name"
+            )
         if not executable:
             raise ValueError("Copilot executable must not be empty")
         if timeout <= 0:
@@ -52,6 +279,11 @@ class CopilotCLI:
         self.config = config
         self.executable = executable
         self.timeout = timeout
+        self.runner = CopilotRunner(
+            model=config.model or "",
+            credential_env=config.credential_env,
+            executable=executable,
+        )
 
     def verify_backend(self, workspace: Workspace) -> None:
         """Verify the pinned CLI and a bounded read-only model round trip.
@@ -64,14 +296,18 @@ class CopilotCLI:
             RuntimeError: If the version, authentication, or response is invalid.
             subprocess.TimeoutExpired: If verification exceeds its deadline.
         """
-        executable = self._executable(workspace)
-        self._verify_version(executable, workspace)
-        result = self._run(
+        self.runner.check_version(
+            workspace.env,
+            cwd=workspace.root,
+            state_dir=workspace.state_dir,
+        )
+        result = self.runner.run(
             _BACKEND_CHECK_PROMPT,
-            workspace,
-            executable=executable,
+            workspace.env,
+            cwd=workspace.root,
+            state_dir=workspace.state_dir,
             timeout=self.timeout,
-            read_only=True,
+            permissions=CopilotPermissions.read_only(),
         )
         if result.returncode != 0:
             details = result.stderr.strip() or f"exit status {result.returncode}"
@@ -108,166 +344,23 @@ class CopilotCLI:
         if deadline <= 0:
             raise ValueError("Copilot timeout must be positive")
         directory = resolve_working_directory(workspace, working_directory)
-        result = self._run(
+        result = self.runner.run(
             prompt,
-            workspace,
-            executable=self._executable(workspace),
+            workspace.env,
+            cwd=directory,
+            state_dir=workspace.state_dir,
             timeout=deadline,
-            read_only=read_only,
-            working_directory=directory,
+            permissions=(
+                CopilotPermissions.read_only()
+                if read_only
+                else CopilotPermissions.workspace_write()
+            ),
         )
         return AgentCLIResult(
             returncode=result.returncode,
             stdout=self._redact(result.stdout, workspace),
             stderr=self._redact(result.stderr, workspace),
         )
-
-    def _run(
-        self,
-        prompt: str,
-        workspace: Workspace,
-        *,
-        executable: str,
-        timeout: float,
-        read_only: bool,
-        working_directory: Path | None = None,
-    ) -> subprocess.CompletedProcess[str]:
-        directory = working_directory or workspace.root
-        workspace.state_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix="copilot-", dir=workspace.state_dir
-        ) as state_name:
-            state_dir = Path(state_name)
-            os.chmod(state_dir, 0o700)
-            home_dir = state_dir / "home"
-            cache_dir = state_dir / "cache"
-            log_dir = state_dir / "logs"
-            home_dir.mkdir(mode=0o700)
-            cache_dir.mkdir(mode=0o700)
-            log_dir.mkdir(mode=0o700)
-            command = self._command(executable, log_dir, read_only=read_only)
-            return subprocess.run(
-                command,
-                cwd=directory,
-                env=self._environment(workspace, home_dir, cache_dir),
-                input=prompt,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-
-    def _command(
-        self,
-        executable: str,
-        log_dir: Path,
-        *,
-        read_only: bool,
-    ) -> list[str]:
-        command = [
-            executable,
-            "--model",
-            self.config.model or "",
-            "--no-ask-user",
-            "--no-auto-update",
-            "--no-color",
-            "--no-custom-instructions",
-            "--no-experimental",
-            "--disable-builtin-mcps",
-            "--disable-client-telemetry",
-            "--disallow-temp-dir",
-            "--sync-session=off",
-            "--sandbox",
-            "--log-dir",
-            str(log_dir),
-            "--log-level",
-            "error",
-            "--secret-env-vars",
-            f"{self.config.credential_env},COPILOT_GITHUB_TOKEN",
-            "-s",
-        ]
-        if read_only:
-            command.extend(
-                [
-                    "--available-tools=read",
-                    "--allow-tool=read",
-                    "--deny-tool=write",
-                    "--deny-tool=shell",
-                ]
-            )
-        else:
-            command.extend(
-                [
-                    "--available-tools=read,write,shell",
-                    "--allow-tool=write",
-                    "--allow-tool=shell",
-                ]
-            )
-        return command
-
-    def _environment(
-        self,
-        workspace: Workspace,
-        home_dir: Path,
-        cache_dir: Path,
-    ) -> dict[str, str]:
-        env = dict(workspace.env)
-        credential = workspace.env.get(self.config.credential_env)
-        if not credential:
-            raise RuntimeError(
-                "AI credential environment variable "
-                f"{self.config.credential_env} is unset"
-            )
-        for name in _CONFLICTING_AUTH_ENV:
-            env.pop(name, None)
-        if self.config.credential_env not in _CONFLICTING_AUTH_ENV:
-            env.pop(self.config.credential_env, None)
-        for name in (
-            "COPILOT_ALLOW_ALL",
-            "COPILOT_ALLOW_PROCESS_SPAWN",
-            "COPILOT_PROVIDERS_CONFIG",
-            "COPILOT_PROVIDER_API_KEY",
-            "COPILOT_PROVIDER_API_KEY_COMMAND",
-            "GITHUB_COPILOT_PROMPT_MODE_EXTENSIONS",
-        ):
-            env.pop(name, None)
-        env["COPILOT_GITHUB_TOKEN"] = credential
-        env["COPILOT_HOME"] = str(home_dir)
-        env["COPILOT_CACHE_HOME"] = str(cache_dir)
-        env["COPILOT_DISABLE_LOGIN_SHELL_ENV"] = "1"
-        return env
-
-    def _executable(self, workspace: Workspace) -> str:
-        executable = shutil.which(self.executable, path=workspace.env.get("PATH"))
-        if executable is None:
-            raise OSError(f"Copilot executable not found on PATH: {self.executable}")
-        return executable
-
-    def _verify_version(self, executable: str, workspace: Workspace) -> None:
-        workspace.state_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(
-            prefix="copilot-version-", dir=workspace.state_dir
-        ) as state_name:
-            result = subprocess.run(
-                [executable, "--version"],
-                cwd=workspace.root,
-                env=self._environment(
-                    workspace, Path(state_name), Path(state_name) / "cache"
-                ),
-                capture_output=True,
-                text=True,
-                timeout=30,
-                check=False,
-            )
-        output = f"{result.stdout}\n{result.stderr}"
-        if result.returncode != 0:
-            raise RuntimeError("Unable to determine Copilot CLI version")
-        match = re.search(r"GitHub Copilot CLI (\d+\.\d+\.\d+)", output)
-        if match is None or match.group(1) != COPILOT_CLI_VERSION:
-            actual = match.group(1) if match else "unknown"
-            raise RuntimeError(
-                f"Copilot CLI {COPILOT_CLI_VERSION} is required; found {actual}"
-            )
 
     def _redact(self, value: str, workspace: Workspace) -> str:
         secret = workspace.env.get(self.config.credential_env)

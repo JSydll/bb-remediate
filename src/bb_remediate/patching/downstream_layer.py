@@ -84,7 +84,7 @@ class DownstreamLayerChange:
         repo = self.repository.repo_path
         self._validate_unmodified_branch()
         self._validate_paths(paths)
-        if not self.git.commit_paths(repo, paths, message):
+        if not self.git.commit(repo, message, paths=paths):
             raise RuntimeError("Unable to commit layer changes")
         revision = self.git.head_commit(repo)
         if revision == self.base_revision or not self.git.is_clean(repo):

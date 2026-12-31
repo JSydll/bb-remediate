@@ -558,30 +558,41 @@ class FakeGit:
         return True
 
     @_locked
-    def commit_paths(self, workspace: Path, paths: list[Path], message: str) -> bool:
-        """Commit the given paths; other changes make the commit fail."""
-        self._log("commit_paths", message)
+    def commit(
+        self,
+        workspace: Path,
+        message: str | None,
+        *,
+        paths: list[Path] | None = None,
+        all_changes: bool = False,
+        amend: bool = False,
+        env: object = None,
+    ) -> bool:
+        """Commit selected, all, or already-staged fake changes."""
+        del env
+        self._log("commit", message or "")
         clone = self._clone(workspace)
-        selected = {self._relative(clone, path) for path in paths}
-        if (
-            not selected
-            or self._injected("commit_paths")
-            or self._dirty_paths(clone) - selected
-        ):
+        if paths is not None and all_changes:
+            raise ValueError("Cannot commit selected paths and all changes together")
+        if not amend and message is None:
+            raise ValueError("A commit message is required")
+        if self._injected("commit"):
             return False
-        scanned = self._scan(clone.root)
-        tree = {p: c for p, c in self._head_tree(clone).items() if p not in selected}
-        tree.update({p: scanned[p] for p in selected if p in scanned})
-        return self._commit(clone, tree, message)
-
-    @_locked
-    def commit_all(self, workspace: Path, message: str, *, env: object = None) -> bool:
-        """Commit all changes; a clean workspace is a successful no-op."""
-        self._log("commit_all", message)
-        clone = self._clone(workspace)
-        if self._injected("commit_all"):
-            return False
-        return self._commit(clone, self._scan(clone.root), message)
+        if paths is not None:
+            selected = {self._relative(clone, path) for path in paths}
+            if not selected or self._dirty_paths(clone) - selected:
+                return False
+            scanned = self._scan(clone.root)
+            tree = {
+                path: contents
+                for path, contents in self._head_tree(clone).items()
+                if path not in selected
+            }
+            tree.update({path: scanned[path] for path in selected if path in scanned})
+        else:
+            tree = self._scan(clone.root)
+        effective_message = message or self.commits[clone.head].message
+        return self._commit(clone, tree, effective_message)
 
     def _commit(self, clone: _Clone, tree: Mapping[str, str], message: str) -> bool:
         if dict(tree) == dict(self._head_tree(clone)):

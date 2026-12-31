@@ -188,7 +188,7 @@ class WorkspaceManager:
         Returns:
             ``True`` if the commit was created or no changes needed committing.
         """
-        return self.git.commit_paths(workspace, paths, message)
+        return self.git.commit(workspace, message, paths=paths)
 
     def create_assessment_branch(
         self,
@@ -649,7 +649,7 @@ class WorkspaceManager:
                 "Task %s is not on its prepared branch %s", task.name, branch
             )
             return False
-        if not self.git.commit_all(source, f"Remediate {task.name}"):
+        if not self.git.commit(source, f"Remediate {task.name}", all_changes=True):
             self.logger.error("Unable to commit task changes for %s", task.name)
             return False
         if expected_remote_head is None and not only_if_absent:

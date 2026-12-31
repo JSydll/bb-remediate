@@ -16,6 +16,7 @@ max_workers: int(min=1, required=False)
 templates_dir: any(str(), null(), required=False)
 agent_config: include('agent_config', required=False)
 agent_cli: enum('codex', 'aider', 'copilot', required=False)
+upstream_backport_trust: bool(required=False)
 pullrequest_backend: enum('github', required=False)
 patching: include('patching', required=False)
 ---

@@ -71,10 +71,7 @@ def test_prepare_provisions_private_config_and_run_scoped_worker(
     assert stat.S_IMODE(runner.cache_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE(runner.config_file.stat().st_mode) == 0o600
     assert "AI_AUTH_CREDENTIALS='secret'\\''\\value'" in runner.config_file.read_text()
-    assert (
-        "AI_BASE_URL='https://api.openai.com/v1'"
-        in runner.config_file.read_text()
-    )
+    assert "AI_BASE_URL='https://api.openai.com/v1'" in runner.config_file.read_text()
     assert all(secret not in argument for call in calls for argument in call)
 
     command = calls[-1]

@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit
 
 import yamale
 import yaml
@@ -64,9 +64,6 @@ def direct_openai_url(config: AgentConfig) -> str:
         port = parsed.port
     except ValueError as error:
         raise ValueError("OpenAI base URL has an invalid port") from error
-    normalized = urlunsplit(
-        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", "")
-    )
     if (
         parsed.scheme.lower() != "https"
         or parsed.hostname != "api.openai.com"
@@ -75,7 +72,7 @@ def direct_openai_url(config: AgentConfig) -> str:
         or parsed.password is not None
         or parsed.query
         or parsed.fragment
-        or normalized.removesuffix(":443") != OPENAI_DEFAULT_BASE_URL
+        or parsed.path.rstrip("/") != "/v1"
     ):
         raise ValueError(
             f"Direct OpenAI base URL must normalize to {OPENAI_DEFAULT_BASE_URL}"
@@ -141,6 +138,7 @@ class WorkflowConfig:
     max_workers: int = 1
     agent_config: AgentConfig = field(default_factory=AgentConfig)
     agent_cli: AgentCLIType = AgentCLIType.CODEX
+    upstream_backport_trust: bool = True
     pullrequest_backend: PullRequestBackendType = PullRequestBackendType.GITHUB
     patcher_config: PatcherConfig = field(default_factory=PatcherConfig)
     dry_run: bool = False

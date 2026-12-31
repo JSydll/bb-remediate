@@ -72,7 +72,7 @@ def test_submodule_pin_stages_gitlink_and_commits(
     assert setup.validate_base(product, repo) == first
     git(repo, "checkout", "-q", "--detach", second)
     paths = setup.pin(product, repo, base_revision=first, target_revision=second)
-    assert client.commit_paths(product, paths, "Update layer")
+    assert client.commit(product, "Update layer", paths=paths)
     assert setup.get_declared_revision(product, repo) == second
 
 

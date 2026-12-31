@@ -84,7 +84,7 @@ def _create_remediator(config: WorkflowConfig) -> Remediator:
         config=config.patcher_config,
         workflow_config=config,
     )
-    upstream_patcher = OpenEmbeddedPatcher(config)
+    upstream_patcher = OpenEmbeddedPatcher(config, trust=config.upstream_backport_trust)
     code_patcher = CodePatcher(devtool, agent_cli, config, bitbake=bitbake, git=git)
     patch_engine = PatchEngine(
         revision_patcher,

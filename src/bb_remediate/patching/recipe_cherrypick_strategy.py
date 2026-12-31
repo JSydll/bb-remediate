@@ -535,8 +535,10 @@ class RecipeCherryPickStrategy:
         ):
             raise RuntimeError("Layer proposal changed after PR creation")
         paths = change.pin()
-        if not self.git.commit_paths(
-            workspace.root, paths, f"Pin {task.name} recipe update for {review.recipe}"
+        if not self.git.commit(
+            workspace.root,
+            f"Pin {task.name} recipe update for {review.recipe}",
+            paths=paths,
         ):
             raise RuntimeError("Unable to commit the product layer pin")
         return pull_request
@@ -993,7 +995,7 @@ class RecipeCherryPickStrategy:
             paths = repository.setup.pin(
                 root, repo, base_revision=current, target_revision=target
             )
-            if not self.git.commit_paths(
-                root, paths, f"Pin {task.name} downstream revision"
+            if not self.git.commit(
+                root, f"Pin {task.name} downstream revision", paths=paths
             ):
                 raise RuntimeError("Unable to commit the reviewed product pin")

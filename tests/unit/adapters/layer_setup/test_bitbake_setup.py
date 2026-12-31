@@ -61,7 +61,7 @@ def test_bitbake_setup_pins_source(
     assert setup.validate_base(product, layer) == first
     git(layer, "checkout", "-q", "--detach", second)
     paths = setup.pin(product, layer, base_revision=first, target_revision=second)
-    assert client.commit_paths(product, paths, "Update layer")
+    assert client.commit(product, "Update layer", paths=paths)
     assert setup.validate_base(product, layer) == second
     assert json.loads(config.read_text(encoding="utf-8"))["description"] == "retained"
 

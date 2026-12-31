@@ -121,7 +121,8 @@ class SubmoduleConfig(LayerSetup):
             raise RuntimeError(f"Submodule checkout is not clean at target for {path}")
         if not self.git.is_clean(product_root, allowed_paths=[path]):
             raise RuntimeError(f"Superproject has unrelated changes for {path}")
-        self.git.stage_submodule(product_root, path)
+        if not self.git.update_path(product_root, path, "add"):
+            raise RuntimeError(f"Unable to stage submodule gitlink {path}")
         if (
             self.git.submodule_revision(product_root, path, staged=True)
             != target_revision

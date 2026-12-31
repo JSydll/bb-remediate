@@ -43,14 +43,21 @@ class GitClient:
     exceptions.
     """
 
-    def __init__(self, config: "WorkflowConfig | None" = None) -> None:
+    def __init__(
+        self,
+        config: "WorkflowConfig | None" = None,
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> None:
         """Initialize the Git operations adapter and its instance logger.
 
         Args:
             config: Workflow settings; their ``dry_run`` flag makes
                 history-changing operations log instead of execute.
+            environment: Optional fixed environment for all Git commands.
         """
         self.config = config
+        self.environment = environment
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def _run(
@@ -64,7 +71,7 @@ class GitClient:
         result = subprocess.run(
             ["git", *args],
             cwd=workspace,
-            env=env,
+            env=env if env is not None else self.environment,
             capture_output=True,
             text=True,
             check=False,
@@ -547,19 +554,31 @@ class GitClient:
             raise RuntimeError(f"Ambiguous submodule branch for {path}")
         return values[0]
 
-    @skip_in_dry_run(None)
-    def stage_submodule(self, workspace: Path, path: Path) -> None:
-        """Stage a submodule gitlink without staging unrelated paths.
+    @skip_in_dry_run()
+    def update_path(
+        self,
+        workspace: Path,
+        path: Path,
+        action: Literal["add", "remove", "checkout-ours", "checkout-theirs"],
+    ) -> bool:
+        """Update one repository-relative path in the index or worktree.
 
         Args:
-            workspace: Superproject worktree.
-            path: Repository-relative submodule path.
+            workspace: Repository worktree.
+            path: Repository-relative path to update.
+            action: Supported index or conflict-resolution operation.
 
-        Raises:
-            RuntimeError: If staging fails.
+        Returns:
+            Whether the update succeeded.
         """
-        if not self._succeeded(workspace, ("add", "--", str(path))):
-            raise RuntimeError(f"Unable to stage submodule gitlink {path}")
+        if action == "add":
+            args = ("add", "--", path.as_posix())
+        elif action == "remove":
+            args = ("rm", "--", path.as_posix())
+        else:
+            side = action.removeprefix("checkout-")
+            args = ("checkout", f"--{side}", "--", path.as_posix())
+        return self._succeeded(workspace, args)
 
     def is_clean(
         self,
@@ -606,6 +625,78 @@ class GitClient:
         if allowed_paths is None:
             return not changed
         return changed <= {str(path) for path in allowed_paths}
+
+    def read_output(
+        self,
+        workspace: Path,
+        action: Literal["status", "diff", "log"],
+        *,
+        limit: int = 10,
+    ) -> str:
+        """Return bounded output for a read-only worktree inspection.
+
+        Args:
+            workspace: Repository worktree to inspect.
+            action: Bounded inspection to run.
+            limit: Maximum commit count for log output.
+
+        Returns:
+            Command output.
+
+        Raises:
+            RuntimeError: If Git cannot perform the inspection.
+        """
+        if action == "status":
+            args = ("status", "--porcelain=v1")
+        elif action == "diff":
+            args = ("diff", "--no-ext-diff", "--no-textconv")
+        else:
+            args = ("log", "--no-ext-diff", "-n", str(limit), "--oneline")
+        result = self._run(workspace, *args)
+        if result.returncode:
+            raise RuntimeError(f"Unable to inspect {action} in {workspace}")
+        return result.stdout
+
+    def cherry_pick_control(
+        self,
+        workspace: Path,
+        action: Literal["continue", "abort", "skip"],
+    ) -> bool:
+        """Control an active cherry-pick sequencer.
+
+        Args:
+            workspace: Repository worktree.
+            action: Sequencer action to run.
+
+        Returns:
+            Whether the action succeeded.
+        """
+        return self._succeeded(workspace, ("cherry-pick", f"--{action}"))
+
+    def git_path(self, workspace: Path, name: str) -> Path | None:
+        """Resolve a repository-internal path through Git.
+
+        Args:
+            workspace: Repository worktree.
+            name: Git path relative to the repository's Git directory.
+
+        Returns:
+            Resolved path, or ``None`` when Git cannot resolve it.
+        """
+        result = self._run(
+            workspace,
+            "rev-parse",
+            "--git-path",
+            name,
+            log_failure=False,
+        )
+        value = result.stdout.strip()
+        if result.returncode or not value:
+            return None
+        path = Path(value)
+        if not path.is_absolute():
+            path = workspace / path
+        return path.resolve()
 
     def head_commit_at_ref(self, workspace: Path, reference: str) -> str:
         """Resolve a Git reference to its commit hash.
@@ -862,98 +953,86 @@ class GitClient:
         return False
 
     @skip_in_dry_run()
-    def commit_paths(
+    def commit(
         self,
         workspace: Path,
-        paths: list[Path],
-        message: str,
-    ) -> bool:
-        """Commit selected paths while leaving unrelated changes untouched.
-
-        Args:
-            workspace: Repository path containing the changes.
-            paths: Repository-relative or absolute paths to commit.
-            message: Commit message to use.
-
-        Returns:
-            ``True`` if the commit was created or no selected staged changes
-            remained.
-        """
-        changes_are_allowed = self.is_clean(workspace, allowed_paths=paths)
-        if not paths or not changes_are_allowed:
-            self.logger.warning(
-                "Cannot commit selected paths in dirty workspace %s",
-                workspace,
-            )
-            return False
-
-        add_result = self._run(
-            workspace,
-            "add",
-            "--",
-            *(str(path) for path in paths),
-        )
-        if add_result.returncode != 0:
-            return False
-
-        staged = self._run(
-            workspace,
-            "diff",
-            "--cached",
-            "--quiet",
-            log_failure=False,
-        )
-        if staged.returncode == 0:
-            return True
-        if staged.returncode != 1:
-            self.logger.warning(
-                "Unable to inspect staged changes in %s: %s",
-                workspace,
-                staged.stderr.strip(),
-            )
-            return False
-        return self._succeeded(workspace, ("commit", "-m", message))
-
-    @skip_in_dry_run()
-    def commit_all(
-        self,
-        workspace: Path,
-        message: str,
+        message: str | None,
         *,
+        paths: Sequence[Path] | None = None,
+        all_changes: bool = False,
+        amend: bool = False,
         env: Mapping[str, str] | None = None,
     ) -> bool:
-        """Commit all task changes, preserving a clean workspace as a no-op.
+        """Commit staged, selected, or all worktree changes.
 
         Args:
             workspace: Repository path containing the changes.
-            message: Commit message to use.
+            message: Commit message, or ``None`` to preserve an amended
+                commit's message.
+            paths: Selected paths to stage; unrelated changes are rejected.
+                Omit to use the existing index.
+            all_changes: Stage all worktree changes before committing.
+            amend: Amend the current commit instead of creating one.
             env: Optional environment for Git commands.
 
         Returns:
-            ``True`` if the commit succeeded or no changes required committing.
+            Whether the commit succeeded or no regular commit was needed.
+
+        Raises:
+            ValueError: If commit options are incompatible or a new commit
+                has no message.
         """
-        if self.is_clean(workspace, env=env):
-            return True
-        if self._run(workspace, "add", "--all", env=env).returncode != 0:
-            return False
-        staged = self._run(
-            workspace,
-            "diff",
-            "--cached",
-            "--quiet",
-            log_failure=False,
-            env=env,
-        )
-        if staged.returncode == 0:
-            return True
-        if staged.returncode != 1:
-            self.logger.warning(
-                "Unable to inspect staged changes in %s: %s",
+        if paths is not None and all_changes:
+            raise ValueError("Cannot commit selected paths and all changes together")
+        if not amend and message is None:
+            raise ValueError("A commit message is required")
+        if paths is not None:
+            selected = list(paths)
+            if not selected or not self.is_clean(
+                workspace, allowed_paths=selected, env=env
+            ):
+                self.logger.warning(
+                    "Cannot commit selected paths in dirty workspace %s",
+                    workspace,
+                )
+                return False
+            if self._run(
+                workspace, "add", "--", *(str(path) for path in selected), env=env
+            ).returncode:
+                return False
+        elif all_changes:
+            if self.is_clean(workspace, env=env):
+                return True
+            if self._run(workspace, "add", "--all", env=env).returncode:
+                return False
+
+        if not amend:
+            staged = self._run(
                 workspace,
-                staged.stderr.strip(),
+                "diff",
+                "--cached",
+                "--quiet",
+                log_failure=False,
+                env=env,
             )
-            return False
-        return self._succeeded(workspace, ("commit", "-m", message), env=env)
+            if staged.returncode == 0:
+                return True
+            if staged.returncode != 1:
+                self.logger.warning(
+                    "Unable to inspect staged changes in %s: %s",
+                    workspace,
+                    staged.stderr.strip(),
+                )
+                return False
+
+        args = ["commit"]
+        if amend:
+            args.append("--amend")
+        if message is None:
+            args.append("--no-edit")
+        else:
+            args.extend(("-m", message))
+        return self._succeeded(workspace, tuple(args), env=env)
 
     @skip_in_dry_run()
     def push_branch(
@@ -1134,7 +1213,12 @@ class GitClient:
         return sorted(ref.removeprefix("refs/heads/") for ref in refs)
 
     def list_changed_files(
-        self, workspace: Path, base: str, reference: str | None = None
+        self,
+        workspace: Path,
+        base: str = "HEAD",
+        reference: str | None = None,
+        *,
+        staged: bool = False,
     ) -> list[Path]:
         """List changed paths since a merge base or in a single-parent commit.
 
@@ -1146,6 +1230,7 @@ class GitClient:
             base: Base reference, or the commit to inspect if ``reference`` is
                 omitted.
             reference: Branch or commit to compare with ``base``.
+            staged: List paths in the index instead of comparing references.
 
         Returns:
             Changed repository-relative paths.
@@ -1154,7 +1239,10 @@ class GitClient:
             RuntimeError: If Git cannot inspect the references or the commit
                 does not have exactly one parent.
         """
-        if reference is None:
+        if staged:
+            args = ("diff", "--cached", "--name-only", "-z", "--")
+            log_failure = True
+        elif reference is None:
             log_failure = False
             parents = self._run(
                 workspace,
@@ -1183,6 +1271,8 @@ class GitClient:
             args = ("diff", "--name-only", "-z", f"{base}...{reference}", "--")
         result = self._run(workspace, *args, log_failure=log_failure)
         if result.returncode != 0:
+            if staged:
+                raise RuntimeError(f"Unable to inspect staged paths in {workspace}")
             if reference is None:
                 raise RuntimeError("Unable to inspect layer commit paths")
             raise RuntimeError(f"Unable to compare {reference} with {base}")
