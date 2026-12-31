@@ -7,7 +7,7 @@ name = "bb_remediate"
 dynamic = ["version"]
 description = "A workflow-as-code implementation for automated vulnerability remediation in bitbake-based embedded Linux projects."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
     "PyYAML>=6.0",
@@ -15,11 +15,12 @@ dependencies = [
     "ruamel.yaml>=0.18,<0.19",
     "yamale>=6.0,<7",
     "spdx-python-model>=0.0.6,<1",
-    "yocto-security-tools>=1.3,<2",
+    "yocto-security-tools>=1.4,<1.5",
 ]
 
 [project.scripts]
 bb-remediate = "bb_remediate.cli:main"
+bb-remediate-sandboxed-git = "bb_remediate.adapters.yocto_security_tools.sandboxed_git:main"
 
 [project.optional-dependencies]
 test = [

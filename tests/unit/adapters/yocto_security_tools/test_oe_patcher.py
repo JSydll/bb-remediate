@@ -1,5 +1,6 @@
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -150,7 +151,7 @@ def test_agent_configures_backend_and_never_puts_credential_in_arguments(
         AgentConfig(
             provider="openai",
             model="test-model",
-            base_url="https://models.example/v1",
+            base_url="https://api.openai.com/v1",
             credential_env="TEST_AI_KEY",
         ),
         tmp_path / "cve-metadata.json",
@@ -166,11 +167,17 @@ def test_agent_configures_backend_and_never_puts_credential_in_arguments(
         "cve-agent",
         "--backend",
         "openai",
+        "--model",
+        "test-model",
         "--verify-backend",
+        "--openai-base-url",
+        "https://api.openai.com/v1",
+        "--openai-api-key-env",
+        "TEST_AI_KEY",
     ]
     assert verify_kwargs["env"]["CVE_AGENT_OPENAI_MODEL"] == "test-model"
     assert (
-        verify_kwargs["env"]["CVE_AGENT_OPENAI_BASE_URL"] == "https://models.example/v1"
+        verify_kwargs["env"]["CVE_AGENT_OPENAI_BASE_URL"] == "https://api.openai.com/v1"
     )
     assert verify_kwargs["env"]["CVE_AGENT_OPENAI_API_KEY_ENV"] == "TEST_AI_KEY"
     assert verify_kwargs["env"]["TEST_AI_KEY"] == secret
@@ -180,14 +187,16 @@ def test_agent_configures_backend_and_never_puts_credential_in_arguments(
         "cve-agent",
         "--backend",
         "openai",
+        "--model",
+        "test-model",
         "--cve-id",
         "CVE-2025-1234",
         "--cve-info",
         str(tmp_path / "cve-metadata.json"),
-        "--model",
-        "test-model",
         "--openai-base-url",
-        "https://models.example/v1",
+        "https://api.openai.com/v1",
+        "--openai-api-key-env",
+        "TEST_AI_KEY",
         "--meta-layer",
         str(tmp_path / "meta-product"),
         "--trust",
@@ -218,7 +227,18 @@ def test_agent_allows_keyless_loopback_endpoint(
 
     agent.verify_backend()
 
-    assert calls == [["cve-agent", "--backend", "openai", "--verify-backend"]]
+    assert calls == [
+        [
+            "cve-agent",
+            "--backend",
+            "openai",
+            "--model",
+            "local-model",
+            "--verify-backend",
+            "--openai-base-url",
+            "http://127.0.0.1:11434/v1",
+        ]
+    ]
 
 
 def test_agent_reports_backend_verification_failure(
@@ -314,7 +334,18 @@ def test_patcher_processes_findings_in_order_and_stops_on_failure(
 
     assert patcher.patch(task, workspace)
     commands = [command for command, _ in calls]
-    assert commands[0] == ["cve-agent", "--backend", "openai", "--verify-backend"]
+    assert commands[0] == [
+        "cve-agent",
+        "--backend",
+        "openai",
+        "--model",
+        "test-model",
+        "--verify-backend",
+        "--openai-base-url",
+        "https://api.openai.com/v1",
+        "--openai-api-key-env",
+        "TEST_AI_KEY",
+    ]
     assert all(
         kwargs["cwd"] == workspace.build_dir and kwargs["env"]["BBPATH"] == "/yocto"
         for _, kwargs in calls
@@ -330,7 +361,13 @@ def test_patcher_processes_findings_in_order_and_stops_on_failure(
         "cve-agent",
         "--backend",
         "openai",
+        "--model",
+        "test-model",
         "--verify-backend",
+        "--openai-base-url",
+        "https://api.openai.com/v1",
+        "--openai-api-key-env",
+        "TEST_AI_KEY",
     ]
     assert [
         command[command.index("--cve-id") + 1] for command in agent_commands[1:]
@@ -370,3 +407,154 @@ def test_patcher_stops_after_metadata_extraction_failure(
     )
 
     assert not patcher.patch(make_task(), workspace)
+
+
+def test_agent_rejects_custom_direct_openai_endpoint(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Direct OpenAI base URL"):
+        CveAgent(
+            AgentConfig(
+                provider="openai",
+                model="test-model",
+                base_url="https://models.example/v1",
+            ),
+            tmp_path / "metadata.json",
+            tmp_path / "meta-product",
+        )
+
+
+def test_agent_clears_competing_openai_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TEST_AI_KEY", "selected-secret")
+    monkeypatch.setenv("OPENAI_API_KEY", "stale-secret")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://stale.example/v1")
+    monkeypatch.setenv("CVE_AGENT_OPENAI_MODEL", "stale-model")
+    calls: list[dict[str, object]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append(kwargs)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.yocto_security_tools.oe_patcher.subprocess.run",
+        run,
+    )
+    agent = CveAgent(
+        AgentConfig(
+            provider="openai",
+            model="selected-model",
+            credential_env="TEST_AI_KEY",
+        ),
+        tmp_path / "metadata.json",
+        tmp_path / "meta-product",
+    )
+
+    agent.verify_backend()
+
+    env = calls[0]["env"]
+    assert isinstance(env, dict)
+    assert env["CVE_AGENT_OPENAI_MODEL"] == "selected-model"
+    assert env["CVE_AGENT_OPENAI_BASE_URL"] == "https://api.openai.com/v1"
+    assert env["CVE_AGENT_OPENAI_ALLOW_REMOTE"] == "true"
+    assert env["CVE_AGENT_OPENAI_API_KEY_ENV"] == "TEST_AI_KEY"
+    assert env["TEST_AI_KEY"] == "selected-secret"
+    assert "OPENAI_API_KEY" not in env
+    assert "OPENAI_BASE_URL" not in env
+    assert "stale-secret" not in env.values()
+
+
+def test_agent_uses_wrapper_and_selected_token_for_github(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace = make_workspace(tmp_path)
+    workspace = Workspace(
+        root=workspace.root,
+        build_dir=workspace.build_dir,
+        state_dir=workspace.state_dir,
+        env={
+            **workspace.env,
+            "COPILOT_TOKEN": "selected-secret",
+            "GH_TOKEN": "stale-secret",
+            "COPILOT_MODEL": "stale-model",
+        },
+    )
+    calls: list[tuple[list[str], dict[str, object]]] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    agent = CveAgent(
+        AgentConfig(
+            provider="github",
+            model="copilot-model",
+            credential_env="COPILOT_TOKEN",
+        ),
+        tmp_path / "metadata.json",
+        tmp_path / "meta-product",
+        trust=True,
+    )
+    monkeypatch.setattr(
+        Workspace,
+        "run",
+        lambda self, command, **kwargs: run(command, **kwargs),
+    )
+    assert agent.patch("CVE-2025-1234", workspace)
+
+    command, kwargs = calls[0]
+    assert command[:3] == [
+        sys.executable,
+        "-m",
+        "bb_remediate.adapters.yocto_security_tools.cve_agent_entrypoint",
+    ]
+    assert command[command.index("--backend") + 1] == "github"
+    assert command[command.index("--model") + 1] == "copilot-model"
+    assert command[-1] == "--trust"
+    assert kwargs["input"] == "y\n"
+    assert kwargs["env"] == {"COPILOT_GITHUB_TOKEN": "selected-secret"}
+    assert "COPILOT_MODEL" in kwargs["unset_env"]
+    assert "GH_TOKEN" in kwargs["unset_env"]
+    assert "selected-secret" not in command
+
+
+def test_agent_trust_mode_and_interactive_mode_are_distinct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "secret")
+    calls: list[tuple[list[str], dict[str, object]]] = []
+    monkeypatch.setattr(
+        "bb_remediate.adapters.yocto_security_tools.oe_patcher.subprocess.run",
+        lambda command, **kwargs: (
+            calls.append((command, kwargs)) or subprocess.CompletedProcess(command, 0)
+        ),
+    )
+    trusted = CveAgent(
+        AgentConfig(provider="openai", model="test-model"),
+        tmp_path / "metadata.json",
+        tmp_path / "meta-product",
+        trust=True,
+    )
+    assert trusted.patch("CVE-2025-1234")
+    assert calls[-1][1]["input"] == "y\n"
+
+    interactive = CveAgent(
+        AgentConfig(provider="openai", model="test-model"),
+        tmp_path / "metadata.json",
+        tmp_path / "meta-product",
+        trust=False,
+    )
+    monkeypatch.setattr(
+        "bb_remediate.adapters.yocto_security_tools.oe_patcher.sys.stdin.isatty",
+        lambda: False,
+    )
+    with pytest.raises(RuntimeError, match="requires an available terminal"):
+        interactive.patch("CVE-2025-1234")
+
+    monkeypatch.setattr(
+        "bb_remediate.adapters.yocto_security_tools.oe_patcher.sys.stdin.isatty",
+        lambda: True,
+    )
+    assert interactive.patch("CVE-2025-1234")
+    command, kwargs = calls[-1]
+    assert kwargs["input"] is None
+    assert "--trust" not in command

@@ -10,6 +10,7 @@ from bb_remediate.adapters.agents import AgentCLIType
 from bb_remediate.workflow_config import (
     AgentConfig,
     WorkflowConfig,
+    direct_openai_url,
     load_workflow_config,
 )
 
@@ -63,6 +64,29 @@ def test_example_config_loads(repository_root: Path) -> None:
     assert config.image_name == "product-image"
     assert config.max_workers == 2
     assert config.agent_cli is AgentCLIType.CODEX
+    assert config.upstream_backport_trust is True
+
+
+def test_load_config_accepts_explicit_upstream_backport_review(
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "workflow.yaml"
+    config_path.write_text(
+        """\
+image_name: product-image
+workspace_roots: [workspace]
+product_name: Example
+product_variant: example-1
+product_layer: meta-product
+sbom_path: source.spdx.json
+product_context: context.json
+bitbake_init_script: null
+upstream_backport_trust: false
+""",
+        encoding="utf-8",
+    )
+
+    assert load_workflow_config(config_path).upstream_backport_trust is False
 
 
 def test_workspace_paths_remain_relative_for_multiple_workspaces(
@@ -225,6 +249,16 @@ def test_load_config_rejects_non_mapping_yaml(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="workflow configuration"):
         load_workflow_config(config_path)
+
+
+def test_direct_openai_url_normalizes_explicit_https_port() -> None:
+    config = AgentConfig(
+        provider="openai",
+        model="gpt-common",
+        base_url="https://API.OPENAI.COM:443/v1/",
+    )
+
+    assert direct_openai_url(config) == "https://api.openai.com/v1"
 
 
 def test_load_config_reports_invalid_yaml(tmp_path: Path) -> None:

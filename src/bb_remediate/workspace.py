@@ -118,6 +118,8 @@ class Workspace:
         check: bool = False,
         capture_output: bool = False,
         text: bool = True,
+        input: str | None = None,
+        unset_env: Sequence[str] = (),
         timeout: float = 3600.0,
     ) -> subprocess.CompletedProcess[str] | subprocess.CompletedProcess[bytes]:
         """Run a command using this workspace's directory and environment.
@@ -132,6 +134,9 @@ class Workspace:
             capture_output: If ``True``, capture standard output and error.
             text: If ``True``, decode captured output as text; otherwise return
                 bytes.
+            input: Optional text sent to the process's standard input.
+            unset_env: Inherited environment names removed before applying
+                per-command overrides.
             timeout: Maximum seconds to wait for the command.
 
         Returns:
@@ -146,10 +151,15 @@ class Workspace:
         if timeout <= 0:
             raise ValueError("Workspace command timeout must be positive")
         try:
+            environment = dict(self.env)
+            for name in unset_env:
+                environment.pop(name, None)
+            environment.update(env or {})
             return subprocess.run(
                 list(command),
                 cwd=cwd or self.build_dir,
-                env={**self.env, **(env or {})},
+                env=environment,
+                input=input,
                 check=check,
                 capture_output=capture_output,
                 text=text,

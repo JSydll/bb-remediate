@@ -210,6 +210,10 @@ def create_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Workf
     monkeypatch.setattr(cli, "create_agent_cli", lambda config: env.agent_cli)
     monkeypatch.setattr(cli, "create_pullrequest_backend", lambda c: env.pull_requests)
     monkeypatch.setattr(cli, "VulnScoutAgent", lambda config: env.assessor)
-    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config: upstream_patcher)
+    monkeypatch.setattr(
+        cli,
+        "OpenEmbeddedPatcher",
+        lambda config, trust=True: upstream_patcher,
+    )
     monkeypatch.setattr(cli, "CodePatcher", lambda *args, **kwargs: env.code_patcher)
     return env

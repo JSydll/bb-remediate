@@ -59,7 +59,7 @@ def test_kas_pin_updates_only_commit_and_can_be_committed(
         Path("kas.yml")
     ]
     assert "# retain comment" in config.read_text(encoding="utf-8")
-    assert client.commit_paths(product, [Path("kas.yml")], "Update layer")
+    assert client.commit(product, "Update layer", paths=[Path("kas.yml")])
     assert setup.validate_base(product, layer) == second
 
 

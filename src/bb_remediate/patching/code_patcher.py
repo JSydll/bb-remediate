@@ -291,9 +291,10 @@ class CodePatcher:
                 record.vulnerability_id,
             )
             return False
-        if not self.git.commit_all(
+        if not self.git.commit(
             workspace.root,
             self._commit_message(record),
+            all_changes=True,
             env=workspace.env,
         ):
             self.logger.error(

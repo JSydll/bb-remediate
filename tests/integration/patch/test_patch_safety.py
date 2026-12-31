@@ -64,7 +64,7 @@ def test_local_only_patch_branch_requires_manual_resolution(
     git, root = workflow.git, workflow.workspace
     assert git.create_branch(root, _branch(RECIPE), "main")
     (root / "leftover.txt").write_text("unpushed", encoding="utf-8")
-    assert git.commit_all(root, "Unpushed work")
+    assert git.commit(root, "Unpushed work", all_changes=True)
     assert git.checkout_branch(root, "main")
 
     assert workflow.run("patch") == 1

@@ -3,7 +3,7 @@ from pathlib import Path
 import pytest
 
 from bb_remediate import cli
-from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 
 
 def test_main_runs_selected_operation(
@@ -85,3 +85,31 @@ def test_dryrun_is_passed_through_the_configuration(
     assert cli.main(["--dryrun", "assess", "-c", "workflow.yaml"]) == 0
     assert received[0].dry_run is True
     assert config.dry_run is False
+
+
+def test_remediator_configures_upstream_patcher_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    captured: list[bool] = []
+    config = WorkflowConfig(
+        image_name="image",
+        workspace_roots=[tmp_path],
+        product_layer=tmp_path / "layer",
+        sbom_path=tmp_path / "sbom.json",
+        product_context=tmp_path / "context.json",
+        product_name="test-product",
+        product_variant="test-variant",
+        agent_config=AgentConfig(provider="openai", model="test-model"),
+        upstream_backport_trust=False,
+    )
+
+    monkeypatch.setattr(
+        cli,
+        "OpenEmbeddedPatcher",
+        lambda received, *, trust: captured.append(trust) or object(),
+    )
+    monkeypatch.setattr(cli, "Remediator", lambda *args: object())
+
+    cli._create_remediator(config)
+
+    assert captured == [False]

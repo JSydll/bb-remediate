@@ -52,7 +52,7 @@ def test_failed_upstream_patch_requires_review_of_updated_strategy(
     record_path = workflow.seed_record(strategy="upstream_patch_backport")
     upstream = create_autospec(UpstreamPatcher, instance=True)
     upstream.patch.return_value = False
-    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config: upstream)
+    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config, trust=True: upstream)
 
     assert workflow.run("patch") == 1
 
@@ -105,7 +105,7 @@ def test_unrelated_package_proceeds_while_strategy_review_is_pending(
     )
     upstream = create_autospec(UpstreamPatcher, instance=True)
     upstream.patch.return_value = False
-    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config: upstream)
+    monkeypatch.setattr(cli, "OpenEmbeddedPatcher", lambda config, trust=True: upstream)
     assert workflow.run("patch") == 1
 
     assert workflow.run("patch") == 0
@@ -169,7 +169,9 @@ def test_revision_reassessment_never_overwrites_concurrent_work(
             (workspace.root / "layer-change.txt").write_text(
                 "published\n", encoding="utf-8"
             )
-            assert workflow.git.commit_all(workspace.root, "Publish concurrent work")
+            assert workflow.git.commit(
+                workspace.root, "Publish concurrent work", all_changes=True
+            )
             assert task.feature_branch is not None
             assert workflow.git.push_branch(workspace.root, task.feature_branch)
         return _fixed_version_change(task)

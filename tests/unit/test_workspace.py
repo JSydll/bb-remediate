@@ -470,7 +470,7 @@ def test_git_client_commits_only_selected_paths(repository: Path) -> None:
     target.parent.mkdir()
     target.write_text("vulnerability_id: CVE-2025-1234\n", encoding="utf-8")
 
-    assert git.commit_paths(repository, [record_path], "Add assessment record")
+    assert git.commit(repository, "Add assessment record", paths=[record_path])
     assert git.is_clean(repository)
     assert run_git(repository, "log", "-1", "--format=%s") == ("Add assessment record")
 
@@ -505,7 +505,7 @@ def test_git_client_reads_remediation_records_from_a_branch(repository: Path) ->
     record = repository / record_path
     record.parent.mkdir()
     record.write_text("vulnerability_id: CVE-2025-1234\n", encoding="utf-8")
-    assert git.commit_paths(repository, [record_path], "Add assessment record")
+    assert git.commit(repository, "Add assessment record", paths=[record_path])
 
     assert git.list_files_at_ref(repository, "main", Path("remediation-records")) == [
         record_path
@@ -774,6 +774,27 @@ def test_task_workspace_captures_bitbake_and_ai_environment(
     assert workspace.root == root.resolve()
     assert workspace.build_dir == build_dir.resolve()
     assert result.stdout == f"{build_dir}/conf|ready|secret-value"
+
+
+def test_workspace_run_supports_text_input_and_environment_removal(
+    tmp_path: Path,
+) -> None:
+    workspace = Workspace(
+        root=tmp_path,
+        build_dir=tmp_path,
+        state_dir=tmp_path / "state",
+        env={"PATH": "/usr/bin", "STALE": "old", "KEEP": "value"},
+    )
+
+    result = workspace.run(
+        ["bash", "-c", 'read value; printf "%s|%s|%s" "$value" "$STALE" "$KEEP"'],
+        input="confirmed\n",
+        env={"KEEP": "updated"},
+        unset_env=("STALE",),
+        capture_output=True,
+    )
+
+    assert result.stdout == "confirmed||updated"
 
 
 def test_worker_branch_is_pushed_and_fetched_for_integration(

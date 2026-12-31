@@ -236,6 +236,6 @@ class LayerRevisionUpdateStrategy:
             base_revision=action.base_revision,
             target_revision=action.target_revision,
         )
-        if not self.git.commit_paths(root, paths, f"Update {task.name} layer revision"):
+        if not self.git.commit(root, f"Update {task.name} layer revision", paths=paths):
             raise RuntimeError("Unable to commit the product layer pin")
         return StrategyOutcome(True, "Layer revision validated and pinned", evidence)
