@@ -8,7 +8,7 @@ from pathlib import Path
 
 from bb_remediate.adapters.agents import resolve_working_directory
 from bb_remediate.adapters.agents.result import AgentCLIResult
-from bb_remediate.workflow_config import AgentConfig
+from bb_remediate.workflow_config import AgentConfig, direct_openai_url
 from bb_remediate.workspace import Workspace
 
 _DEFAULT_TIMEOUT = 900.0
@@ -33,11 +33,7 @@ class CodexCLI:
             raise ValueError("CodexCLI supports only the openai provider")
         if not config.model or not config.model.strip():
             raise ValueError("An AI model is required for CodexCLI")
-        if config.base_url:
-            raise ValueError(
-                "CodexCLI does not support AgentConfig.base_url; configure "
-                "a Codex provider profile separately"
-            )
+        direct_openai_url(config)
         if not config.credential_env or not config.credential_env.isidentifier():
             raise ValueError(
                 "AI credential setting must be an environment variable name"
@@ -166,8 +162,15 @@ class CodexCLI:
     def _environment(self, workspace: Workspace) -> dict[str, str]:
         env = dict(workspace.env)
         credential = workspace.env.get(self.config.credential_env)
-        if credential:
-            env["OPENAI_API_KEY"] = credential
-        if self.config.credential_env not in {"OPENAI_API_KEY"}:
+        env.pop("OPENAI_API_KEY", None)
+        env.pop("OPENAI_BASE_URL", None)
+        if self.config.credential_env != "OPENAI_API_KEY":
             env.pop(self.config.credential_env, None)
+        if not credential:
+            raise RuntimeError(
+                "AI credential environment variable "
+                f"{self.config.credential_env} is unset"
+            )
+        env["OPENAI_API_KEY"] = credential
+        env["OPENAI_BASE_URL"] = direct_openai_url(self.config)
         return env

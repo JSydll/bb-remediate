@@ -56,6 +56,7 @@ def test_codex_invocation_uses_workspace_write_sandbox_and_stdin_prompt(
     assert kwargs["cwd"] == workspace.root
     assert kwargs["input"] == "Update the code safely."
     assert kwargs["env"]["OPENAI_API_KEY"] == "secret"
+    assert kwargs["env"]["OPENAI_BASE_URL"] == "https://api.openai.com/v1"
     assert "TEST_OPENAI_KEY" not in kwargs["env"]
     assert "secret" not in command
     assert "Update the code safely." not in command
@@ -132,7 +133,7 @@ def test_codex_resolves_relative_working_directory_from_workspace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    workspace = make_workspace(tmp_path)
+    workspace = make_workspace(tmp_path, OPENAI_API_KEY="secret")
     working_directory = workspace.root / "source"
     working_directory.mkdir()
     captured: dict[str, Any] = {}
@@ -205,7 +206,7 @@ def test_codex_backend_verification_is_read_only_and_surfaces_failure(
     assert kwargs["input"] == "Reply with exactly: backend verified."
 
 
-def test_codex_allows_cli_managed_authentication(
+def test_codex_rejects_missing_configured_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     workspace = make_workspace(tmp_path)
@@ -231,17 +232,23 @@ def test_codex_allows_cli_managed_authentication(
         )
     )
 
-    result = cli.invoke("Make a change.", workspace)
-
-    assert not result.succeeded
-    assert result.stderr == "not authenticated"
-    assert "OPENAI_API_KEY" not in calls[0]["env"]
+    with pytest.raises(RuntimeError, match="TEST_OPENAI_KEY is unset"):
+        cli.invoke("Make a change.", workspace)
+    assert not calls
 
 
-def test_codex_rejects_unsupported_provider_or_endpoint() -> None:
+def test_codex_accepts_only_canonical_openai_endpoint() -> None:
     with pytest.raises(ValueError, match="openai provider"):
         CodexCLI(AgentConfig(provider="local", model="local-model"))
-    with pytest.raises(ValueError, match="base_url"):
+    cli = CodexCLI(
+        AgentConfig(
+            provider="openai",
+            model="gpt-example",
+            base_url="https://api.openai.com/v1/",
+        )
+    )
+    assert cli.config.base_url == "https://api.openai.com/v1/"
+    with pytest.raises(ValueError, match="Direct OpenAI base URL"):
         CodexCLI(
             AgentConfig(
                 provider="openai",

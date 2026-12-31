@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 from bb_remediate.adapters.agents import resolve_working_directory
 from bb_remediate.adapters.agents.result import AgentCLIResult
-from bb_remediate.workflow_config import AgentConfig
+from bb_remediate.workflow_config import AgentConfig, direct_openai_url
 from bb_remediate.workspace import Workspace
 
 _DEFAULT_TIMEOUT = 900.0
@@ -252,6 +252,13 @@ class AiderCLI:
                 raise ValueError("The local provider base URL must use loopback")
         elif self.config.base_url:
             parsed = urlsplit(self.config.base_url)
+            if self.config.provider == "openai":
+                try:
+                    direct_openai_url(self.config)
+                except ValueError:
+                    pass
+                else:
+                    return
             if not parsed.scheme or not parsed.hostname:
                 raise ValueError("AI base URL must include a scheme and hostname")
             is_loopback = _is_loopback_url(self.config.base_url)

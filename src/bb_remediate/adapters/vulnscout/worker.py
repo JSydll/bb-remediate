@@ -27,7 +27,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from bb_remediate._version import __version__
-from bb_remediate.workflow_config import WorkflowConfig
+from bb_remediate.workflow_config import WorkflowConfig, direct_openai_url
 
 _IMAGE = f"bb-remediate-vulnscout:{__version__}"
 _CONTAINER_CACHE = "/cache/vulnscout"
@@ -711,6 +711,9 @@ class VulnScoutWorker:
         return str(path)
 
     def _write_config(self) -> None:
+        base_url = self.config.agent_config.base_url or ""
+        if self.config.agent_config.provider == "openai":
+            base_url = direct_openai_url(self.config.agent_config)
         values = {
             "FLASK_RUN_HOST": "127.0.0.1",
             "FLASK_RUN_PORT": "7275",
@@ -718,7 +721,7 @@ class VulnScoutWorker:
             "USER_GID": str(os.getgid()) if hasattr(os, "getgid") else "1000",
             "AI_PROVIDER": self.config.agent_config.provider,
             "AI_MODEL": self.config.agent_config.model or "",
-            "AI_BASE_URL": self.config.agent_config.base_url or "",
+            "AI_BASE_URL": base_url,
         }
         credential = os.environ.get(self.config.agent_config.credential_env)
         if credential:
