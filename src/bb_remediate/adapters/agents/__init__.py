@@ -18,6 +18,7 @@ class AgentCLIType(str, Enum):
 
     CODEX = "codex"
     AIDER = "aider"
+    COPILOT = "copilot"
     UNSUPPORTED = "unsupported"
 
     def __str__(self) -> str:
@@ -130,11 +131,15 @@ def create_agent_cli(config: WorkflowConfig) -> AgentCLI:
     """
     from bb_remediate.adapters.agents.aider import AiderCLI
     from bb_remediate.adapters.agents.codex import CodexCLI
+    from bb_remediate.adapters.agents.copilot import CopilotCLI
 
     if config.agent_cli == AgentCLIType.CODEX:
         return CodexCLI(config.agent_config)
     if config.agent_cli == AgentCLIType.AIDER:
         return AiderCLI(config.agent_config)
+    if config.agent_cli == AgentCLIType.COPILOT:
+        return CopilotCLI(config.agent_config)
     raise ValueError(
-        f"Unsupported agent CLI {config.agent_cli!r}; choose 'codex' or 'aider'"
+        f"Unsupported agent CLI {config.agent_cli!r}; choose "
+        "'codex', 'aider', or 'copilot'"
     )
