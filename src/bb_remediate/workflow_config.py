@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import yamale
 import yaml
@@ -18,6 +19,8 @@ from bb_remediate.patching.patcher_config import (
     PatcherStrategy,
     parse_patcher_config,
 )
+
+OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1"
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,46 @@ class AgentConfig:
     model: str | None = None
     base_url: str | None = None
     credential_env: str = "OPENAI_API_KEY"
+
+
+def direct_openai_url(config: AgentConfig) -> str:
+    """Resolve the canonical direct OpenAI API root.
+
+    Args:
+        config: Shared AI provider configuration.
+
+    Returns:
+        The configured URL, or the canonical OpenAI API root when omitted.
+
+    Raises:
+        ValueError: If the provider is not direct OpenAI or the configured URL
+            is not a safely normalized form of the canonical endpoint.
+    """
+    if config.provider != "openai":
+        raise ValueError("The direct OpenAI URL applies only to provider 'openai'")
+    configured = (config.base_url or OPENAI_DEFAULT_BASE_URL).strip()
+    parsed = urlsplit(configured)
+    try:
+        port = parsed.port
+    except ValueError as error:
+        raise ValueError("OpenAI base URL has an invalid port") from error
+    normalized = urlunsplit(
+        (parsed.scheme.lower(), parsed.netloc.lower(), parsed.path.rstrip("/"), "", "")
+    )
+    if (
+        parsed.scheme.lower() != "https"
+        or parsed.hostname != "api.openai.com"
+        or port not in {None, 443}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or normalized.removesuffix(":443") != OPENAI_DEFAULT_BASE_URL
+    ):
+        raise ValueError(
+            f"Direct OpenAI base URL must normalize to {OPENAI_DEFAULT_BASE_URL}"
+        )
+    return OPENAI_DEFAULT_BASE_URL
 
 
 @dataclass

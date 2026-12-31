@@ -1,0 +1,18 @@
+diff --git a/src/entrypoint.sh b/src/entrypoint.sh
+--- a/src/entrypoint.sh
++++ b/src/entrypoint.sh
+@@ -452,8 +452,10 @@ cmd_stage_report_template() {
+ cmd_scan() {
+     # Export all variables from config file
+     if [ -f "$CONFIG_FILE" ]; then
+-        while IFS='=' read -r key value; do
+-            [ -z "$key" ] || [ "${key#\#}" != "$key" ] && continue
+-            export "$key=$value"
+-        done < "$CONFIG_FILE"
++        local had_allexport=false
++        [[ $- == *a* ]] && had_allexport=true
++        set -a
++        # shellcheck disable=SC1090
++        . "$CONFIG_FILE"
++        [[ "$had_allexport" == true ]] || set +a
+     fi

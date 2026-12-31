@@ -226,6 +226,18 @@ def test_aider_requires_opt_in_for_remote_custom_endpoint() -> None:
         )
 
 
+def test_aider_accepts_canonical_openai_endpoint_without_custom_opt_in() -> None:
+    cli = AiderCLI(
+        AgentConfig(
+            provider="openai",
+            model="gpt-example",
+            base_url="https://api.openai.com/v1/",
+        )
+    )
+
+    assert cli.config.base_url == "https://api.openai.com/v1/"
+
+
 def test_aider_local_provider_uses_only_local_credential(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
