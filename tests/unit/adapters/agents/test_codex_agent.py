@@ -7,6 +7,7 @@ import pytest
 from bb_remediate.adapters.agents import AgentCLIType, create_agent_cli
 from bb_remediate.adapters.agents.aider import AiderCLI
 from bb_remediate.adapters.agents.codex import CodexCLI
+from bb_remediate.adapters.agents.copilot import CopilotCLI
 from bb_remediate.workflow_config import AgentConfig, WorkflowConfig
 from bb_remediate.workspace import Workspace
 
@@ -268,7 +269,7 @@ def test_codex_requires_model_and_non_empty_prompt(tmp_path: Path) -> None:
         cli.invoke(" \n ", workspace)
 
 
-def test_workflow_config_defaults_to_codex_agent_cli(tmp_path: Path) -> None:
+def test_workflow_config_defaults_to_copilot_agent_cli(tmp_path: Path) -> None:
     config = WorkflowConfig(
         image_name="image",
         workspace_roots=[tmp_path],
@@ -277,11 +278,11 @@ def test_workflow_config_defaults_to_codex_agent_cli(tmp_path: Path) -> None:
         product_context=tmp_path / "context.json",
         product_name="test-product",
         product_variant="test-variant",
-        agent_config=AgentConfig(provider="openai", model="gpt-example"),
+        agent_config=AgentConfig(provider="github", model="gpt-example"),
     )
 
-    assert config.agent_cli is AgentCLIType.CODEX
-    assert isinstance(create_agent_cli(config), CodexCLI)
+    assert config.agent_cli is AgentCLIType.COPILOT
+    assert isinstance(create_agent_cli(config), CopilotCLI)
 
 
 def test_workflow_config_can_select_aider_agent_cli(tmp_path: Path) -> None:

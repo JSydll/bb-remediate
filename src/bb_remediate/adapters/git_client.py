@@ -825,12 +825,15 @@ class GitClient:
         return self._succeeded(workspace, ("switch", branch))
 
     @skip_in_dry_run()
-    def cherry_pick(self, workspace: Path, commit: str) -> bool:
+    def cherry_pick(
+        self, workspace: Path, commit: str, *, record_origin: bool = False
+    ) -> bool:
         """Cherry-pick a commit or reference into the current branch.
 
         Args:
             workspace: Repository path in which to perform the cherry-pick.
             commit: Commit hash or reference to cherry-pick.
+            record_origin: Append the source commit to the resulting message.
 
         Returns:
             ``True`` if the cherry-pick succeeded.
@@ -838,7 +841,11 @@ class GitClient:
         if not self.is_clean(workspace):
             self.logger.warning("Cannot cherry-pick into dirty workspace %s", workspace)
             return False
-        return self._succeeded(workspace, ("cherry-pick", commit))
+        args = ["cherry-pick"]
+        if record_origin:
+            args.append("-x")
+        args.append(commit)
+        return self._succeeded(workspace, tuple(args))
 
     def remote_branch_exists(self, workspace: Path, branch: str) -> bool:
         """Check whether a branch exists on ``origin``.
