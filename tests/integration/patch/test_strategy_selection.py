@@ -5,7 +5,6 @@ from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.vulnscout import worker_pool
@@ -14,6 +13,7 @@ from bb_remediate.adapters.vulnscout.worker import (
     VulnScoutAssessmentResult,
     VulnScoutWorker,
 )
+from tests.helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
 
 
 @pytest.mark.case(id="STRATEGY-NO-FIX-EVIDENCE")

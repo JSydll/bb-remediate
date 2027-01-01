@@ -8,12 +8,12 @@ from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, VULNERABILITY
-from helpers.layer_revision import RevisionCase
 
 from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
 from tests.helpers import fake_git
+from tests.helpers.environment import RECIPE, VULNERABILITY
+from tests.helpers.layer_revision import RevisionCase
 
 
 @pytest.mark.case(id="LAYER-PUBLISH-APPROVED-REVISION")

@@ -1,7 +1,8 @@
 """Reject invalid workflow configuration before invoking collaborators."""
 
 import pytest
-from helpers.environment import WorkflowEnv
+
+from tests.helpers.environment import WorkflowEnv
 
 
 @pytest.mark.case(id="CLI-INVALID-WORKFLOW-CONFIG")

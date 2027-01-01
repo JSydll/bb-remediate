@@ -1,7 +1,8 @@
 """Prevent unapproved fallback for disabled or exhausted patch strategies."""
 
 import pytest
-from helpers.environment import WorkflowEnv
+
+from tests.helpers.environment import WorkflowEnv
 
 
 @pytest.mark.case(id="STRATEGY-REJECT-UNAVAILABLE-OR-EXHAUSTED")

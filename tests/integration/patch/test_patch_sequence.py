@@ -1,7 +1,8 @@
 """Order patch PRs by priority and advance safely after review or reruns."""
 
 import pytest
-from helpers.environment import WorkflowEnv
+
+from tests.helpers.environment import WorkflowEnv
 
 PATCH_PREFIX = "bb-remediate/patch/"
 ALPHA, BETA, GAMMA = "alpha", "beta", "gamma"

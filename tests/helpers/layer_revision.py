@@ -11,9 +11,9 @@ import yaml
 from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
-from helpers.environment import RECIPE, TEST_DATA, VULNERABILITY, WorkflowEnv
-from helpers.local_pull_requests import LocalPullRequests
 from tests.helpers import fake_git
+from tests.helpers.environment import RECIPE, TEST_DATA, VULNERABILITY, WorkflowEnv
+from tests.helpers.local_pull_requests import LocalPullRequests
 
 
 @dataclass

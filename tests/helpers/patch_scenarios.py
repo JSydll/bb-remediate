@@ -1,6 +1,6 @@
 """Shared patch workflow setup."""
 
-from helpers.environment import WorkflowEnv
+from tests.helpers.environment import WorkflowEnv
 
 PATCH_PREFIX = "bb-remediate/patch/"
 ALPHA, BETA = "alpha", "beta"

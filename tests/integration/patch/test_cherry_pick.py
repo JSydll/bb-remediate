@@ -8,11 +8,11 @@ from dataclasses import replace
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, VULNERABILITY
-from helpers.layer_revision import RevisionCase, _enable_cherry_pick
 
 from bb_remediate.workspace import Workspace
 from tests.helpers import fake_git
+from tests.helpers.environment import RECIPE, VULNERABILITY
+from tests.helpers.layer_revision import RevisionCase, _enable_cherry_pick
 
 
 @pytest.mark.case(id="DOWNSTREAM-REJECT-INVALID-CHERRY-PICK")
