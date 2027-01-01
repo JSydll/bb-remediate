@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bb_remediate.workspace import Workspace
-from helpers.fake_git import FakeGit
+from tests.helpers.fake_git import FakeGit
 
 
 class FakeBitbake:

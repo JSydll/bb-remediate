@@ -18,9 +18,9 @@ from bb_remediate.adapters.bitbake.devtool import Devtool
 from helpers.fake_assessment_agent import FakeAssessmentAgent
 from helpers.fake_bitbake import FakeBitbake
 from helpers.fake_code_patcher import FakeCodePatcher
-from helpers.fake_git import FakeGit
 from helpers.fake_pull_request_backend import FakePullRequestBackend
 from helpers.fake_upstream_patcher import FakeUpstreamPatcher
+from tests.helpers.fake_git import FakeGit
 
 TEST_DATA = Path(__file__).parent.parent / "test_data"
 LAYER = "core"
