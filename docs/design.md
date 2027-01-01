@@ -27,6 +27,61 @@ flowchart LR
 3. **Integration:** finished branches are applied to the staging branch in
    priority order; package and image builds must pass before a PR opens.
 
+## Architecture overview
+
+```mermaid
+flowchart TB
+  CLI["<b>CLI</b><br/>entry point, composition root"] --> REM["<b>Remediator</b><br/>orchestrates both stages"]
+  CFG[/"<b>Workflow config</b><br/>validated YAML"/] -.-> REM
+  REM --> TASKS["<b>Tasks</b><br/>package and layer work units"]
+  REM --> WS["<b>Workspaces</b><br/>isolated checkouts, branches, staging"]
+  REM --> PRB["PR backend"]
+
+  subgraph ASM["Assessment stage"]
+    AE["<b>Assessment engine</b><br/>assess findings per package"]
+    LA["<b>Layer assessor</b><br/>find upstream layer fixes"]
+    AE --> LA
+  end
+  REC[("<b>Remediation records</b><br/>reviewed via PRs")]
+  REM --> AE
+  AE --> REC
+  VS["VulnScout"]
+  AE --> VS
+  LA -.-> AG
+
+  subgraph PAT["Patching stage"]
+    PE["<b>Patch engine</b><br/>route record to patcher"]
+    RP["<b>Revision patcher</b><br/>layer and package strategies"]
+    OP["<b>Upstream patcher</b><br/>backport existing fixes"]
+    CP["<b>Code patcher</b><br/>AI-assisted custom patch"]
+    PE --> RP
+    PE --> OP
+    PE --> CP
+  end
+  REM --> PE
+  REC -->|approved on main| PE
+  YST["Yocto Security Tools"]
+  AG["AI agent"]
+  BB["BitBake / devtool"]
+  OP --> YST
+  CP --> AG
+  RP --> BB
+  CP --> BB
+
+  GIT["Git"]
+  WS --> GIT
+  LA --> GIT
+  WS --> BB
+
+  classDef ext fill:#fff3e0,stroke:#e65100,stroke-dasharray:4 3;
+  classDef key fill:#e3f2fd,stroke:#0d47a1,stroke-width:4px;
+  class AG,BB,GIT,PRB ext;
+  class VS,YST key;
+```
+
+Orange dashed boxes are external tools wrapped by adapters; the bold blue
+boxes (VulnScout, Yocto Security Tools) are the key external dependencies.
+
 ## Patch priority
 
 Patch order is derived from the `severity` in the remediation records:
