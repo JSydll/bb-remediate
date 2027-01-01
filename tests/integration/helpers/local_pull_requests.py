@@ -1,16 +1,10 @@
 """In-memory review state backed by isolated local Git repositories."""
 
-import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from bb_remediate.adapters.pullrequest_backend import PullRequest
-
-
-def _git(path: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=path, check=True, capture_output=True, text=True
-    ).stdout.strip()
+from tests.helpers import fake_git
 
 
 @dataclass
@@ -45,10 +39,12 @@ class LocalPullRequests:
             self.creation_failures -= 1
             return ""
         identifier = f"PR-{len(self.reviews) + 1}"
-        line = _git(workspace, "ls-remote", "--heads", "origin", source_branch)
+        line = fake_git.prepare(
+            workspace, "ls-remote", "--heads", "origin", source_branch
+        )
         assert line, f"Source branch {source_branch} was not published"
         self.reviews[identifier] = LocalReview(
-            _git(workspace, "remote", "get-url", "origin"),
+            fake_git.prepare(workspace, "remote", "get-url", "origin"),
             PullRequest(
                 "OPEN",
                 source_branch,
@@ -64,9 +60,11 @@ class LocalPullRequests:
     def get_pull_request(self, workspace: Path, pull_request: str) -> PullRequest:
         """Return review state and the current source branch head."""
         entry = self.reviews[pull_request]
-        assert entry.repository == _git(workspace, "remote", "get-url", "origin")
+        assert entry.repository == fake_git.prepare(
+            workspace, "remote", "get-url", "origin"
+        )
         branch = entry.review.source_branch
-        line = _git(workspace, "ls-remote", "--heads", "origin", branch)
+        line = fake_git.prepare(workspace, "ls-remote", "--heads", "origin", branch)
         if line:
             entry.review = replace(entry.review, source_revision=line.split()[0])
         return entry.review
@@ -91,7 +89,7 @@ class LocalPullRequests:
         self, workspace: Path, source_branch_prefix: str
     ) -> dict[str, tuple[str, str]]:
         """Return matching review history for the workspace origin."""
-        repository = _git(workspace, "remote", "get-url", "origin")
+        repository = fake_git.prepare(workspace, "remote", "get-url", "origin")
         return {
             identifier: (entry.review.source_branch, entry.review.state)
             for identifier, entry in reversed(list(self.reviews.items()))

@@ -7,7 +7,7 @@ workspaces.
 
 import logging
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, overload
@@ -48,6 +48,7 @@ class GitClient:
         config: "WorkflowConfig | None" = None,
         *,
         environment: Mapping[str, str] | None = None,
+        command_runner: Callable[..., subprocess.CompletedProcess[str]] | None = None,
     ) -> None:
         """Initialize the Git operations adapter and its instance logger.
 
@@ -55,9 +56,12 @@ class GitClient:
             config: Workflow settings; their ``dry_run`` flag makes
                 history-changing operations log instead of execute.
             environment: Optional fixed environment for all Git commands.
+            command_runner: Replaceable command runner; defaults to
+                :func:`subprocess.run`.
         """
         self.config = config
         self.environment = environment
+        self.command_runner = command_runner or subprocess.run
         self.logger = logging.getLogger(f"{__name__}.{type(self).__name__}")
 
     def _run(
@@ -68,7 +72,7 @@ class GitClient:
         env: Mapping[str, str] | None = None,
     ) -> subprocess.CompletedProcess[str]:
         self.logger.debug("git %s (cwd=%s)", " ".join(args), workspace)
-        result = subprocess.run(
+        result = self.command_runner(
             ["git", *args],
             cwd=workspace,
             env=env if env is not None else self.environment,
@@ -196,7 +200,7 @@ class GitClient:
             )
             if diff.returncode or not diff.stdout:
                 raise RuntimeError(f"Unable to read commit patch {commit}")
-            result = subprocess.run(
+            result = self.command_runner(
                 ["git", "patch-id", "--stable"],
                 cwd=workspace,
                 input=diff.stdout,

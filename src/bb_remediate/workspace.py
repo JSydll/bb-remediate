@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import os
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -24,12 +25,18 @@ class Workspace:
         state_dir: Workspace-specific directory for persistent task state.
         env: Captured process environment, including workspace setup and AI
             credentials.
+        command_runner: Replaceable command execution adapter.
     """
 
     root: Path
     build_dir: Path
     state_dir: Path
     env: Mapping[str, str] = field(repr=False)
+    command_runner: Callable[..., subprocess.CompletedProcess[Any]] | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+    )
 
     @classmethod
     def prepare(
@@ -40,6 +47,7 @@ class Workspace:
         init_script: Path | None = None,
         build_dir: Path | None = None,
         setup_timeout_seconds: float = 300.0,
+        command_runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
     ) -> Workspace:
         """Create a workspace context and capture its exported environment.
 
@@ -53,6 +61,8 @@ class Workspace:
             init_script: Optional Yocto environment setup script to source.
             build_dir: Optional build directory. Relative paths are resolved
                 from ``root``; defaults to ``root``.
+            setup_timeout_seconds: Maximum seconds to source ``init_script``.
+            command_runner: Replaceable command execution adapter.
 
         Returns:
             A prepared workspace context with resolved paths and environment.
@@ -68,12 +78,13 @@ class Workspace:
         configured_build_dir = configured_build_dir.resolve()
 
         env = os.environ.copy()
+        runner = command_runner or subprocess.run
         if init_script is not None:
             if setup_timeout_seconds <= 0:
                 raise ValueError("Workspace setup timeout must be positive")
             script = init_script.expanduser().resolve()
             try:
-                result = subprocess.run(
+                result = runner(
                     [
                         "bash",
                         "--noprofile",
@@ -107,6 +118,7 @@ class Workspace:
             build_dir=configured_build_dir,
             state_dir=state_dir.resolve(),
             env=MappingProxyType(env),
+            command_runner=command_runner,
         )
 
     def run(
@@ -155,7 +167,8 @@ class Workspace:
             for name in unset_env:
                 environment.pop(name, None)
             environment.update(env or {})
-            return subprocess.run(
+            runner = self.command_runner or subprocess.run
+            return runner(
                 list(command),
                 cwd=cwd or self.build_dir,
                 env=environment,

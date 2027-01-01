@@ -1,5 +1,4 @@
 import os
-import subprocess
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -9,6 +8,7 @@ from bb_remediate.patching.code_patcher import CodePatcher
 from bb_remediate.tasks import PackageRemediationTask
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
+from tests.helpers import fake_git
 
 
 def make_config(
@@ -68,29 +68,12 @@ def make_source_workspace(tmp_path: Path) -> tuple[Workspace, Path]:
     build_dir = tmp_path / "build"
     source_tree = build_dir / "workspace" / "sources" / "recipe-a"
     source_tree.mkdir(parents=True)
-    subprocess.run(["git", "init", "-q", str(source_tree)], check=True)
-    subprocess.run(
-        ["git", "-C", str(source_tree), "config", "user.name", "Test User"],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "git",
-            "-C",
-            str(source_tree),
-            "config",
-            "user.email",
-            "test@example.com",
-        ],
-        check=True,
-    )
+    fake_git.prepare(source_tree, "init", "-q")
+    fake_git.prepare(source_tree, "config", "user.name", "Test User")
+    fake_git.prepare(source_tree, "config", "user.email", "test@example.com")
     (source_tree / "source.c").write_text("int source;\n", encoding="utf-8")
-    subprocess.run(["git", "-C", str(source_tree), "add", "."], check=True)
-    subprocess.run(
-        ["git", "-C", str(source_tree), "commit", "-m", "Initial source"],
-        check=True,
-        capture_output=True,
-    )
+    fake_git.prepare(source_tree, "add", ".")
+    fake_git.prepare(source_tree, "commit", "-m", "Initial source")
     workspace = Workspace(
         root=tmp_path / "checkout",
         build_dir=build_dir,
@@ -135,10 +118,13 @@ def test_patcher_commits_and_builds_each_vulnerability_before_finishing(
         events.append("finish") or True
     )
 
-    assert CodePatcher(devtool, agent, make_config(tmp_path), bitbake=bitbake).patch(
-        make_task(),
-        workspace,
-    )
+    assert CodePatcher(
+        devtool,
+        agent,
+        make_config(tmp_path),
+        bitbake=bitbake,
+        git=fake_git.client(),
+    ).patch(make_task(), workspace)
     assert events == [
         "CVE-2025-0001",
         "build",
@@ -150,25 +136,12 @@ def test_patcher_commits_and_builds_each_vulnerability_before_finishing(
         "testimage",
         "finish",
     ]
-    messages = subprocess.run(
-        ["git", "log", "-2", "--format=%s"],
-        cwd=source_tree,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.splitlines()
+    messages = fake_git.prepare(source_tree, "log", "-2", "--format=%s").splitlines()
     assert messages == [
         "Fix CVE-2025-0002: Fix for CVE-2025-0002",
         "Fix CVE-2025-0001: Fix for CVE-2025-0001",
     ]
-    status = subprocess.run(
-        ["git", "status", "--porcelain"],
-        cwd=source_tree,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    assert not status.stdout
+    assert not fake_git.prepare(source_tree, "status", "--porcelain")
     devtool.finish.assert_called_once_with(workspace, "recipe-a")
     assert bitbake.build_image.call_count == 2
     assert bitbake.run_ptests.call_count == 2
@@ -198,6 +171,7 @@ def test_patcher_refuses_a_dirty_devtool_source_tree(tmp_path: Path) -> None:
         agent,
         make_config(tmp_path),
         bitbake=make_bitbake(),
+        git=fake_git.client(),
     ).patch(make_task(), workspace)
 
     agent.verify_backend.assert_not_called()
@@ -221,6 +195,7 @@ def test_patcher_checks_out_sources_when_recipe_is_not_in_devtool_workspace(
         agent,
         make_config(tmp_path),
         bitbake=make_bitbake(),
+        git=fake_git.client(),
     ).patch(task, workspace)
 
     devtool.modify.assert_called_once_with(workspace, "recipe-a")
@@ -244,6 +219,7 @@ def test_patcher_stops_after_failed_build_without_finishing(
         agent,
         make_config(tmp_path),
         bitbake=bitbake,
+        git=fake_git.client(),
     ).patch(task, workspace)
 
     agent.invoke.assert_called_once()
@@ -273,13 +249,8 @@ def test_patcher_requires_the_agent_to_leave_changes_uncommitted(
             prompt,
             encoding="utf-8",
         )
-        subprocess.run(["git", "add", "--all"], cwd=agent_workspace.root, check=True)
-        subprocess.run(
-            ["git", "commit", "-m", "Agent commit"],
-            cwd=agent_workspace.root,
-            check=True,
-            capture_output=True,
-        )
+        fake_git.prepare(agent_workspace.root, "add", "--all")
+        fake_git.prepare(agent_workspace.root, "commit", "-m", "Agent commit")
         return AgentCLIResult(returncode=0, stdout="", stderr="")
 
     agent.invoke.side_effect = commit_from_agent
@@ -289,6 +260,7 @@ def test_patcher_requires_the_agent_to_leave_changes_uncommitted(
         agent,
         make_config(tmp_path),
         bitbake=bitbake,
+        git=fake_git.client(),
     ).patch(task, workspace)
 
     devtool.build_recipe.assert_not_called()
@@ -323,6 +295,7 @@ def test_patcher_runs_configured_package_and_image_gates(
         make_config(tmp_path),
         package_test_task="check",
         bitbake=bitbake,
+        git=fake_git.client(),
     )
     assert patcher.patch(task, workspace)
     assert events == ["build", "package-tests", "image", "testimage", "finish"]
@@ -356,16 +329,11 @@ def test_patcher_loads_prompt_from_configured_template_directory(
         agent,
         make_config(tmp_path, templates_dir=template_dir),
         bitbake=make_bitbake(),
+        git=fake_git.client(),
     )
     assert patcher.patch(task, workspace)
     assert agent.invoke.call_args.args[0] == (
         "Address CVE-2025-0001 in recipe-a: Fix for CVE-2025-0001"
     )
-    commit_subject = subprocess.run(
-        ["git", "log", "-1", "--format=%s"],
-        cwd=source_tree,
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
+    commit_subject = fake_git.prepare(source_tree, "log", "-1", "--format=%s")
     assert commit_subject == "Remediate CVE-2025-0001: Fix for CVE-2025-0001"
