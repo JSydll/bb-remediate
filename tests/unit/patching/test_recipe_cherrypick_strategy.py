@@ -1,6 +1,5 @@
 """Tests for applying reviewed recipe commits through downstream layers."""
 
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -10,7 +9,6 @@ import pytest
 from bb_remediate import PATCH_BRANCH_PREFIX
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
-from bb_remediate.adapters.git_client import GitClient
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
 from bb_remediate.adapters.pullrequest_backend import PullRequest, PullRequestBackend
 from bb_remediate.assessment.remediation_records import RemediationRecord
@@ -23,12 +21,7 @@ from bb_remediate.patching.recipe_cherrypick_strategy import RecipeCherryPickStr
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask, PackageRemediationTask
 from bb_remediate.workspace import Workspace
-
-
-def git(path: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=path, check=True, capture_output=True, text=True
-    ).stdout.strip()
+from tests.helpers import fake_git
 
 
 @pytest.fixture
@@ -44,8 +37,8 @@ def cherry_pick_case(
 ]:
     workspace, layer, base, target = revision_repositories
     workspace = replace(workspace, state_dir=workspace.root.parent / "state")
-    git(layer, "config", "user.email", "test@example.com")
-    git(layer, "config", "user.name", "Test")
+    fake_git.prepare(layer, "config", "user.email", "test@example.com")
+    fake_git.prepare(layer, "config", "user.name", "Test")
     record = RemediationRecord(
         vulnerability_id="CVE-1",
         recipe="curl",
@@ -70,15 +63,17 @@ def cherry_pick_case(
         ],
     )
     task.feature_branch = "bb-remediate/product-fix"
-    git(workspace.root, "checkout", "-qb", task.feature_branch)
-    git(workspace.root, "remote", "add", "origin", str(workspace.root))
-    client = GitClient()
+    fake_git.prepare(workspace.root, "checkout", "-qb", task.feature_branch)
+    fake_git.prepare(workspace.root, "remote", "add", "origin", str(workspace.root))
+    client = fake_git.client()
     layers = Mock(spec=BitbakeLayers)
     layers.show_layers.return_value = [LayerInfo(task.name, layer, 5)]
     resolver = LayerSetupManager(client, layers, LayerSetupConfig())
     target_branch = "stable"
-    git(workspace.root.parent / "source", "branch", target_branch, base)
-    upstream_branch = git(workspace.root.parent / "source", "branch", "--show-current")
+    fake_git.prepare(workspace.root.parent / "source", "branch", target_branch, base)
+    upstream_branch = fake_git.prepare(
+        workspace.root.parent / "source", "branch", "--show-current"
+    )
     config = PatcherConfig(
         upstream_layers={
             task.name: UpstreamLayerPatcherConfig(
@@ -112,7 +107,7 @@ def cherry_pick_case(
             branch,
             target,
             False,
-            source_revision=git(layer, "rev-parse", "HEAD"),
+            source_revision=fake_git.prepare(layer, "rev-parse", "HEAD"),
         )
         return "layer-pr"
 
@@ -141,14 +136,14 @@ def test_reviewed_recipe_commit_is_published_and_pinned(
     candidate = strategy.evaluate(task, workspace).candidates[0]
     outcome = strategy.execute(candidate, task, workspace)
     assert outcome.succeeded, outcome.reason
-    revision = git(layer, "rev-parse", "HEAD")
+    revision = fake_git.prepare(layer, "rev-parse", "HEAD")
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == revision
     )
-    assert git(workspace.root, "status", "--porcelain") == ""
+    assert fake_git.prepare(workspace.root, "status", "--porcelain") == ""
     recipes.verify_recipe_versions.assert_called_once_with(
         workspace,
         layer,
@@ -156,10 +151,12 @@ def test_reviewed_recipe_commit_is_published_and_pinned(
         expected_versions={"curl": "2.0"},
     )
     recipes.build.assert_called_once_with(workspace, "curl")
-    assert revision in git(workspace.root.parent / "source", "show-ref")
-    branch = git(layer, "branch", "--show-current")
+    assert revision in fake_git.prepare(workspace.root.parent / "source", "show-ref")
+    branch = fake_git.prepare(layer, "branch", "--show-current")
     assert branch.startswith(PATCH_BRANCH_PREFIX)
-    assert revision == git(workspace.root.parent / "source", "rev-parse", branch)
+    assert revision == fake_git.prepare(
+        workspace.root.parent / "source", "rev-parse", branch
+    )
     strategy.pr_backend.create_pull_request.assert_called_once()
 
 
@@ -192,8 +189,8 @@ def test_recipe_commit_may_precede_the_tracked_upstream_tip(
 ) -> None:
     workspace, _, task, strategy, _, record = cherry_pick_case
     source = workspace.root.parent / "source"
-    git(source, "commit", "--allow-empty", "-qm", "later upstream work")
-    assert git(source, "rev-parse", "HEAD") != record.cherry_pick_commit
+    fake_git.prepare(source, "commit", "--allow-empty", "-qm", "later upstream work")
+    assert fake_git.prepare(source, "rev-parse", "HEAD") != record.cherry_pick_commit
 
     evaluation = strategy.evaluate(task, workspace)
 
@@ -214,7 +211,9 @@ def test_recipe_commit_must_belong_to_the_tracked_upstream_branch(
     workspace, _, task, strategy, _, _ = cherry_pick_case
     source = workspace.root.parent / "source"
     layer_config = strategy.config.upstream_layers[task.name]
-    git(source, "branch", "base-only", git(source, "rev-parse", "HEAD^"))
+    fake_git.prepare(
+        source, "branch", "base-only", fake_git.prepare(source, "rev-parse", "HEAD^")
+    )
     strategy.config = replace(
         strategy.config,
         upstream_layers={task.name: replace(layer_config, upstream_branch="base-only")},
@@ -292,13 +291,13 @@ def test_failed_recipe_build_never_publishes_or_pins(
 ) -> None:
     workspace, _, task, strategy, recipes, _ = cherry_pick_case
     candidate = strategy.evaluate(task, workspace).candidates[0]
-    before = git(workspace.root, "rev-parse", "HEAD")
+    before = fake_git.prepare(workspace.root, "rev-parse", "HEAD")
     recipes.build.return_value = False
     outcome = strategy.execute(candidate, task, workspace)
     assert not outcome.succeeded
     assert "BitBake build failed" in outcome.reason
-    assert git(workspace.root, "rev-parse", "HEAD") == before
-    assert "refs/heads/bb-remediate/" not in git(
+    assert fake_git.prepare(workspace.root, "rev-parse", "HEAD") == before
+    assert "refs/heads/bb-remediate/" not in fake_git.prepare(
         workspace.root.parent / "source", "show-ref"
     )
 
@@ -317,8 +316,8 @@ def test_review_waits_then_repins_to_merged_revision(
     candidate = strategy.evaluate(task, workspace).candidates[0]
     outcome = strategy.execute(candidate, task, workspace)
     assert outcome.succeeded, outcome.reason
-    proposed = git(layer, "rev-parse", "HEAD")
-    branch = git(layer, "branch", "--show-current")
+    proposed = fake_git.prepare(layer, "rev-parse", "HEAD")
+    branch = fake_git.prepare(layer, "branch", "--show-current")
     source = workspace.root.parent / "source"
     target_branch = "stable"
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
@@ -328,16 +327,16 @@ def test_review_waits_then_repins_to_merged_revision(
     assert not ready
     assert review.proposed_revision == proposed
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == proposed
     )
 
-    git(source, "checkout", "-q", target_branch)
-    git(source, "cherry-pick", "-n", review.upstream_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "checkout", "-q", target_branch)
+    fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     assert landed != proposed
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED", branch, target_branch, False, landed, proposed
@@ -346,7 +345,7 @@ def test_review_waits_then_repins_to_merged_revision(
     assert ready
     assert review.landed_revision == landed
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == landed
@@ -385,11 +384,11 @@ def test_revision_patcher_continues_existing_proposal_before_planning(
     branch = review.layer_branch
     proposed = review.proposed_revision
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", "stable")
+    fake_git.prepare(source, "checkout", "-q", "stable")
     assert record.cherry_pick_commit is not None
-    git(source, "cherry-pick", "-n", record.cherry_pick_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "cherry-pick", "-n", record.cherry_pick_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED", branch, "stable", False, landed, proposed
     )
@@ -398,7 +397,7 @@ def test_revision_patcher_continues_existing_proposal_before_planning(
     assert merged and merged.continued
     assert merged.precondition is not None and merged.precondition.ready
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == landed
@@ -465,8 +464,8 @@ def test_closed_downstream_pull_request_never_repins(
     workspace, layer, task, strategy, _, _ = cherry_pick_case
     candidate = strategy.evaluate(task, workspace).candidates[0]
     assert strategy.execute(candidate, task, workspace).succeeded
-    proposed = git(layer, "rev-parse", "HEAD")
-    branch = git(layer, "branch", "--show-current")
+    proposed = fake_git.prepare(layer, "rev-parse", "HEAD")
+    branch = fake_git.prepare(layer, "branch", "--show-current")
     target = "stable"
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "CLOSED", branch, target, False, source_revision=proposed
@@ -474,7 +473,7 @@ def test_closed_downstream_pull_request_never_repins(
     with pytest.raises(RuntimeError, match="closed without merging"):
         strategy.resume_downstream_pull_request(task, workspace)
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == proposed
@@ -496,9 +495,9 @@ def test_downstream_pull_request_rejects_concurrent_product_pin_change(
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
-    git(layer, "checkout", "-q", "--detach", review.base_revision)
-    git(workspace.root, "add", "layers/meta")
-    git(workspace.root, "commit", "-qm", "Change layer pin")
+    fake_git.prepare(layer, "checkout", "-q", "--detach", review.base_revision)
+    fake_git.prepare(workspace.root, "add", "layers/meta")
+    fake_git.prepare(workspace.root, "commit", "-qm", "Change layer pin")
     task.is_resumable = True
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "OPEN",
@@ -527,10 +526,10 @@ def test_failed_post_merge_build_does_not_change_product_pin(
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
-    git(source, "cherry-pick", "-n", review.upstream_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -543,7 +542,7 @@ def test_failed_post_merge_build_does_not_change_product_pin(
     with pytest.raises(RuntimeError, match="BitBake build failed"):
         strategy.resume_downstream_pull_request(task, workspace)
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == review.proposed_revision
@@ -568,13 +567,13 @@ def test_retry_recovers_published_branch_after_layer_pr_creation_fails(
     ]
     outcome = strategy.execute(candidate, task, workspace)
     assert not outcome.succeeded
-    assert git(workspace.root, "status", "--porcelain") == ""
+    assert fake_git.prepare(workspace.root, "status", "--porcelain") == ""
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     assert not review.layer_pull_request
-    assert git(workspace.root.parent / "source", "rev-parse", review.layer_branch) == (
-        review.proposed_revision
-    )
+    assert fake_git.prepare(
+        workspace.root.parent / "source", "rev-parse", review.layer_branch
+    ) == (review.proposed_revision)
     strategy.pr_backend.list_all.side_effect = None
     strategy.pr_backend.list_all.return_value = {}
 
@@ -590,7 +589,7 @@ def test_retry_recovers_published_branch_after_layer_pr_creation_fails(
     assert resumed.layer_pull_request == "layer-pr"
     assert strategy.pr_backend.create_pull_request.call_count == 2
     assert (
-        GitClient().submodule_revision(
+        fake_git.client().submodule_revision(
             workspace.root, Path("layers/meta"), staged=False
         )
         == review.proposed_revision
@@ -609,7 +608,7 @@ def test_downstream_branch_identity_is_stable_across_product_clones(
 ) -> None:
     workspace, _, task, strategy, _, record = cherry_pick_case
     clone = workspace.root.parent / "another-product"
-    git(
+    fake_git.prepare(
         workspace.root.parent,
         "clone",
         "-q",
@@ -645,11 +644,11 @@ def test_restart_discovers_merged_pr_after_source_branch_deletion(
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
-    git(source, "cherry-pick", "-n", review.upstream_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
-    git(source, "branch", "-D", review.layer_branch)
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "branch", "-D", review.layer_branch)
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -659,7 +658,11 @@ def test_restart_discovers_merged_pr_after_source_branch_deletion(
         review.proposed_revision,
     )
     restarted = RecipeCherryPickStrategy(
-        GitClient(), strategy.resolver, recipes, strategy.config, strategy.pr_backend
+        fake_git.client(),
+        strategy.resolver,
+        recipes,
+        strategy.config,
+        strategy.pr_backend,
     )
     task.is_resumable = True
 
@@ -667,7 +670,7 @@ def test_restart_discovers_merged_pr_after_source_branch_deletion(
 
     assert ready
     assert discovered.landed_revision == landed
-    assert git(layer, "rev-parse", "HEAD") == landed
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == landed
 
 
 @pytest.mark.parametrize("merge_style", ["squash", "rebase", "merge"])
@@ -683,25 +686,27 @@ def test_fresh_clone_resumes_after_source_branch_cleanup(
     merge_style: str,
 ) -> None:
     workspace, layer, task, strategy, recipes, _ = cherry_pick_case
-    git(layer, "config", "user.name", "Cherry Picker")
+    fake_git.prepare(layer, "config", "user.name", "Cherry Picker")
     candidate = strategy.evaluate(task, workspace).candidates[0]
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     assert review.proposed_revision != review.upstream_commit
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
     if merge_style == "squash":
-        git(source, "cherry-pick", "-n", review.upstream_commit)
-        git(source, "commit", "-qm", "landed")
+        fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+        fake_git.prepare(source, "commit", "-qm", "landed")
     elif merge_style == "rebase":
         (source / "other.txt").write_text("unrelated", encoding="utf-8")
-        git(source, "add", "other.txt")
-        git(source, "commit", "-qm", "advance target")
-        git(source, "cherry-pick", review.layer_branch)
+        fake_git.prepare(source, "add", "other.txt")
+        fake_git.prepare(source, "commit", "-qm", "advance target")
+        fake_git.prepare(source, "cherry-pick", review.layer_branch)
     else:
-        git(source, "merge", "-q", "--no-ff", review.layer_branch, "-m", "Merge")
-    landed = git(source, "rev-parse", "HEAD")
+        fake_git.prepare(
+            source, "merge", "-q", "--no-ff", review.layer_branch, "-m", "Merge"
+        )
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -715,11 +720,13 @@ def test_fresh_clone_resumes_after_source_branch_cleanup(
     strategy.cleanup_downstream_pull_request(task, workspace)
     assert not strategy.git.remote_branch_exists(layer, review.layer_branch)
     clone = workspace.root.parent / "fresh-product"
-    git(workspace.root.parent, "clone", "-q", str(workspace.root), str(clone))
+    fake_git.prepare(
+        workspace.root.parent, "clone", "-q", str(workspace.root), str(clone)
+    )
     fresh_layer = clone / "layers/meta"
-    git(clone, "clone", "-q", "--no-local", str(source), str(fresh_layer))
-    git(fresh_layer, "checkout", "-q", "--detach", landed)
-    missing = subprocess.run(
+    fake_git.prepare(clone, "clone", "-q", "--no-local", str(source), str(fresh_layer))
+    fake_git.prepare(fresh_layer, "checkout", "-q", "--detach", landed)
+    missing = fake_git.run(
         ["git", "cat-file", "-e", review.proposed_revision],
         cwd=fresh_layer,
         capture_output=True,
@@ -728,14 +735,14 @@ def test_fresh_clone_resumes_after_source_branch_cleanup(
     assert (missing.returncode == 0) == (merge_style == "merge")
     layers = Mock(spec=BitbakeLayers)
     layers.show_layers.return_value = [LayerInfo(task.name, fresh_layer, 5)]
-    resolver = LayerSetupManager(GitClient(), layers, LayerSetupConfig())
+    resolver = LayerSetupManager(fake_git.client(), layers, LayerSetupConfig())
     recipes.get_recipe_source_and_version.return_value = (
         fresh_layer / "curl.bb",
         "2.0",
     )
     fresh = replace(workspace, root=clone, build_dir=clone)
     restarted = RecipeCherryPickStrategy(
-        GitClient(), resolver, recipes, strategy.config, strategy.pr_backend
+        fake_git.client(), resolver, recipes, strategy.config, strategy.pr_backend
     )
 
     discovered, ready = restarted.resume_downstream_pull_request(task, fresh)
@@ -754,16 +761,16 @@ def test_cleanup_waits_for_landed_product_pin_and_deletes_remote_branch(
     ],
 ) -> None:
     workspace, layer, task, strategy, _, _ = cherry_pick_case
-    git(layer, "config", "user.name", "Cherry Picker")
+    fake_git.prepare(layer, "config", "user.name", "Cherry Picker")
     candidate = strategy.evaluate(task, workspace).candidates[0]
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
-    git(source, "cherry-pick", "-n", review.upstream_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -800,9 +807,11 @@ def test_cleanup_refuses_concurrent_downstream_branch_change(
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
-    git(source, "merge", "-q", "--no-ff", review.layer_branch, "-m", "Merge")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(
+        source, "merge", "-q", "--no-ff", review.layer_branch, "-m", "Merge"
+    )
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -816,13 +825,13 @@ def test_cleanup_refuses_concurrent_downstream_branch_change(
     delete = strategy.git.delete_remote_branch
 
     def race(repo: Path, branch: str, expected_head: str) -> bool:
-        git(source, "branch", "-f", branch, landed)
+        fake_git.prepare(source, "branch", "-f", branch, landed)
         return delete(repo, branch, expected_head)
 
     monkeypatch.setattr(strategy.git, "delete_remote_branch", race)
     with pytest.raises(RuntimeError, match="delete unchanged"):
         strategy.cleanup_downstream_pull_request(task, workspace)
-    assert git(source, "rev-parse", review.layer_branch) == landed
+    assert fake_git.prepare(source, "rev-parse", review.layer_branch) == landed
 
 
 def test_cleanup_retains_branch_when_landed_patch_cannot_prove_recovery(
@@ -836,16 +845,16 @@ def test_cleanup_retains_branch_when_landed_patch_cannot_prove_recovery(
     ],
 ) -> None:
     workspace, layer, task, strategy, _, _ = cherry_pick_case
-    git(layer, "config", "user.name", "Cherry Picker")
+    fake_git.prepare(layer, "config", "user.name", "Cherry Picker")
     candidate = strategy.evaluate(task, workspace).candidates[0]
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    git(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
     (source / "curl.bb").write_text("different", encoding="utf-8")
-    git(source, "commit", "-qam", "different landed patch")
-    landed = git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "commit", "-qam", "different landed patch")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -873,18 +882,18 @@ def test_cleanup_retains_branch_when_upstream_commit_would_be_unavailable(
     ],
 ) -> None:
     workspace, layer, task, strategy, _, _ = cherry_pick_case
-    git(layer, "config", "user.name", "Cherry Picker")
+    fake_git.prepare(layer, "config", "user.name", "Cherry Picker")
     candidate = strategy.evaluate(task, workspace).candidates[0]
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
     source = workspace.root.parent / "source"
-    old_branch = git(source, "branch", "--show-current")
-    git(source, "checkout", "-q", review.target_branch)
-    git(source, "cherry-pick", "-n", review.upstream_commit)
-    git(source, "commit", "-qm", "landed")
-    landed = git(source, "rev-parse", "HEAD")
-    git(source, "branch", "-D", old_branch)
+    old_branch = fake_git.prepare(source, "branch", "--show-current")
+    fake_git.prepare(source, "checkout", "-q", review.target_branch)
+    fake_git.prepare(source, "cherry-pick", "-n", review.upstream_commit)
+    fake_git.prepare(source, "commit", "-qm", "landed")
+    landed = fake_git.prepare(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "branch", "-D", old_branch)
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -941,7 +950,9 @@ def test_missing_deleted_proposal_commit_requires_manual_resolution(
     assert strategy.execute(candidate, task, workspace).succeeded
     review = strategy.load_downstream_pull_request(task, workspace)
     assert review is not None
-    git(workspace.root.parent / "source", "branch", "-D", review.layer_branch)
+    fake_git.prepare(
+        workspace.root.parent / "source", "branch", "-D", review.layer_branch
+    )
     strategy.pr_backend.get_pull_request.return_value = PullRequest(
         "MERGED",
         review.layer_branch,
@@ -976,8 +987,8 @@ def test_failed_retry_build_restores_checkout_before_pr_creation(
     with pytest.raises(RuntimeError, match="BitBake build failed"):
         strategy.resume_downstream_pull_request(task, workspace)
 
-    assert git(layer, "rev-parse", "HEAD") == review.base_revision
-    assert git(workspace.root, "status", "--porcelain") == ""
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == review.base_revision
+    assert fake_git.prepare(workspace.root, "status", "--porcelain") == ""
     assert strategy.pr_backend.create_pull_request.call_count == 1
 
 
@@ -1005,7 +1016,7 @@ def test_multiple_revision_actions_fail_before_publishing(
     assert not outcome.succeeded
     assert outcome.requires_manual_resolution
     strategy.pr_backend.create_pull_request.assert_not_called()
-    assert "refs/heads/bb-remediate/" not in git(
+    assert "refs/heads/bb-remediate/" not in fake_git.prepare(
         workspace.root.parent / "source", "show-ref"
     )
 
@@ -1021,7 +1032,7 @@ def test_changed_pr_head_prevents_product_pin(
     ],
 ) -> None:
     workspace, layer, task, strategy, _, _ = cherry_pick_case
-    before = git(workspace.root, "rev-parse", "HEAD")
+    before = fake_git.prepare(workspace.root, "rev-parse", "HEAD")
     candidate = strategy.evaluate(task, workspace).candidates[0]
 
     def create_pr(_repo: Path, branch: str, target: str, *_args: str) -> str:
@@ -1034,8 +1045,8 @@ def test_changed_pr_head_prevents_product_pin(
     outcome = strategy.execute(candidate, task, workspace)
     assert not outcome.succeeded
     assert "does not match" in outcome.reason
-    assert git(workspace.root, "rev-parse", "HEAD") == before
-    assert git(layer, "rev-parse", "HEAD") == git(
+    assert fake_git.prepare(workspace.root, "rev-parse", "HEAD") == before
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == fake_git.prepare(
         workspace.root, "rev-parse", "HEAD:layers/meta"
     )
 

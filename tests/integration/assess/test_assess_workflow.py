@@ -7,8 +7,6 @@ from pathlib import Path
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
-from helpers.fake_layer_history import FakeLayerHistory, FakeLayerSetupManager
 
 from bb_remediate import cli
 from bb_remediate.adapters.upstream.layer_history import (
@@ -19,6 +17,8 @@ from bb_remediate.adapters.upstream.layer_history import (
 )
 from bb_remediate.assessment.remediation_records import package_record_from_payload
 from bb_remediate.patching.patcher_config import PatcherStrategy
+from tests.helpers.environment import RECIPE, VULNERABILITY, WorkflowEnv
+from tests.helpers.fake_layer_history import FakeLayerHistory, FakeLayerSetupManager
 
 ASSESSMENT_PREFIX = "bb-remediate/assessment/"
 ASSESSMENT_BRANCH_PREFIX = "bb-remediate/assessment/"

@@ -6,8 +6,9 @@ Exercise failure handling, retries, and protection against stale or unsafe work.
 import json
 
 import pytest
-from helpers.environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
-from helpers.patch_scenarios import ALPHA, BETA, _approve_two, _branch
+
+from tests.helpers.environment import IMAGE, RECIPE, VULNERABILITY, WorkflowEnv
+from tests.helpers.patch_scenarios import ALPHA, BETA, _approve_two, _branch
 
 DEFAULT_STAGING_BRANCH = "bb-remediate/staging"
 

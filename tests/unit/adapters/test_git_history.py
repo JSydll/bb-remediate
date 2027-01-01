@@ -20,6 +20,21 @@ def completed(stdout: str = "") -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
 
 
+def test_git_client_uses_injected_command_runner(tmp_path: Path) -> None:
+    repo = tmp_path / "layer"
+    runner = Mock(return_value=completed("main\n"))
+
+    assert GitClient(command_runner=runner).current_branch(repo) == "main"
+    runner.assert_called_once_with(
+        ["git", "branch", "--show-current"],
+        cwd=repo,
+        env=None,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
 def test_search_history_builds_filters_and_parses_commits(
     tmp_path: Path,
 ) -> None:

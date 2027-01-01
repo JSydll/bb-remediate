@@ -4,7 +4,6 @@ from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from helpers.environment import WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
@@ -12,6 +11,7 @@ from bb_remediate.patching import PatchResult
 from bb_remediate.patching.revision_patcher import RevisionPatcher
 from bb_remediate.tasks import LayerRemediationTask
 from bb_remediate.workspace import Workspace
+from tests.helpers.environment import WorkflowEnv
 
 
 @pytest.mark.case(id="SCHED-LAYER-BEFORE-PACKAGE")

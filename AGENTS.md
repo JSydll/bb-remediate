@@ -9,9 +9,15 @@
 
 ## Design considerations
 
+- Prefer dependency injection so production behavior can replace external and
+  environment-dependent collaborators with deterministic test doubles.
 - Inject collaborators through constructors to make behavior replaceable in tests.
 - Add `Protocol`s only for externally supplied or intentionally extensible interfaces; mock internal collaborators instead.
 - In tests, use `Mock(spec=...)` or autospecced mocks so interface changes fail loudly. Prefer pytest fixtures, `tmp_path`, and `monkeypatch` for filesystem and environment isolation.
+- Unit and integration tests must mock or fake external tools, including Git,
+  BitBake, shells, AI CLIs, and network-backed services; never invoke them
+  through real subprocesses. Reuse test doubles across test levels from shared
+  helpers instead of duplicating them.
 
 ## Coding conventions
 

@@ -8,11 +8,12 @@ from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, VULNERABILITY
-from helpers.layer_revision import RevisionCase, _git, _remote_git
 
 from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
+from tests.helpers import fake_git
+from tests.helpers.environment import RECIPE, VULNERABILITY
+from tests.helpers.layer_revision import RevisionCase
 
 
 @pytest.mark.case(id="LAYER-PUBLISH-APPROVED-REVISION")
@@ -29,21 +30,41 @@ def test_reviewed_layer_revision_is_built_and_published(
 
     (review,) = case.workflow.pull_requests.created
     assert review.source_branch == "bb-remediate/patch/layer/core"
-    assert _remote_git(case, "rev-parse", review.source_branch) == _git(
+    assert fake_git.prepare(
+        case.workflow.workspace,
+        f"--git-dir={case.product_remote}",
+        "rev-parse",
+        review.source_branch,
+    ) == fake_git.prepare(
         case.workflow.workspace, "rev-parse", f"origin/{review.source_branch}"
     )
     assert (
-        _remote_git(case, "diff", "--name-only", "main", review.source_branch)
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "diff",
+            "--name-only",
+            "main",
+            review.source_branch,
+        )
         == case.setup_path
     )
     if case.setup_type == "submodules":
         assert (
-            _remote_git(case, "rev-parse", f"{review.source_branch}:layers/core")
+            fake_git.prepare(
+                case.workflow.workspace,
+                f"--git-dir={case.product_remote}",
+                "rev-parse",
+                f"{review.source_branch}:layers/core",
+            )
             == case.target
         )
     else:
-        contents = _remote_git(
-            case, "show", f"{review.source_branch}:{case.setup_path}"
+        contents = fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "show",
+            f"{review.source_branch}:{case.setup_path}",
         )
         if case.setup_type == "kas":
             assert yaml.safe_load(contents)["repos"]["core"]["commit"] == case.target
@@ -80,8 +101,25 @@ def test_invalid_layer_revision_is_not_published(
         for pr in case.workflow.pull_requests.created
         if pr.source_branch.startswith("bb-remediate/patch/")
     ]
-    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
-    assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "branch",
+            "--list",
+            "bb-remediate/patch/*",
+        )
+        == ""
+    )
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "rev-parse",
+            "main:layers/core",
+        )
+        == case.base
+    )
     case.bitbake.build_image.assert_not_called()
     if failure == "version":
         case.bitbake.build.assert_not_called()
@@ -96,15 +134,19 @@ def test_stale_layer_revision_is_not_published(
     case = revision_case
     if condition == "unadvertised":
         (case.source / "demo.bb").write_text("version 3.0\n", encoding="utf-8")
-        _git(case.source, "commit", "-qam", "Move advertised tip")
+        fake_git.prepare(case.source, "commit", "-qam", "Move advertised tip")
     else:
         record_path = case.workflow.records_dir / "layer-core.yaml"
         record = yaml.safe_load(record_path.read_text(encoding="utf-8"))
         record["current_revision"] = case.target
         record_path.write_text(yaml.safe_dump(record), encoding="utf-8")
-        _git(case.workflow.workspace, "add", "remediation-records/layer-core.yaml")
-        _git(case.workflow.workspace, "commit", "-qm", "Change reviewed base")
-        _git(case.workflow.workspace, "push", "-q", "origin", "main")
+        fake_git.prepare(
+            case.workflow.workspace, "add", "remediation-records/layer-core.yaml"
+        )
+        fake_git.prepare(
+            case.workflow.workspace, "commit", "-qm", "Change reviewed base"
+        )
+        fake_git.prepare(case.workflow.workspace, "push", "-q", "origin", "main")
 
     assert case.workflow.run("patch") == 1
 
@@ -113,8 +155,25 @@ def test_stale_layer_revision_is_not_published(
         for pr in case.workflow.pull_requests.created
         if pr.source_branch.startswith("bb-remediate/patch/")
     ]
-    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
-    assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "branch",
+            "--list",
+            "bb-remediate/patch/*",
+        )
+        == ""
+    )
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "rev-parse",
+            "main:layers/core",
+        )
+        == case.base
+    )
     case.bitbake.verify_recipe_versions.assert_not_called()
     case.bitbake.build.assert_not_called()
 
@@ -147,9 +206,9 @@ def test_kas_revision_updates_only_effective_included_pin(
         "repos:\n  core:\n    layers:\n      .:\n",
         encoding="utf-8",
     )
-    _git(root, "add", "kas.yml", "config")
-    _git(root, "commit", "-qm", "Configure included layer pin")
-    _git(root, "push", "-q", "origin", "main")
+    fake_git.prepare(root, "add", "kas.yml", "config")
+    fake_git.prepare(root, "commit", "-qm", "Configure included layer pin")
+    fake_git.prepare(root, "push", "-q", "origin", "main")
     old_base = base_file.read_text(encoding="utf-8")
     old_config = (root / "kas.yml").read_text(encoding="utf-8")
 
@@ -157,10 +216,41 @@ def test_kas_revision_updates_only_effective_included_pin(
 
     (review,) = case.workflow.pull_requests.created
     branch = review.source_branch
-    assert _remote_git(case, "diff", "--name-only", "main", branch) == "config/pin.yml"
-    assert _remote_git(case, "show", f"{branch}:config/base.yml") == old_base.strip()
-    assert _remote_git(case, "show", f"{branch}:kas.yml") == old_config.strip()
-    pin = _remote_git(case, "show", f"{branch}:config/pin.yml")
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "diff",
+            "--name-only",
+            "main",
+            branch,
+        )
+        == "config/pin.yml"
+    )
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "show",
+            f"{branch}:config/base.yml",
+        )
+        == old_base.strip()
+    )
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "show",
+            f"{branch}:kas.yml",
+        )
+        == old_config.strip()
+    )
+    pin = fake_git.prepare(
+        case.workflow.workspace,
+        f"--git-dir={case.product_remote}",
+        "show",
+        f"{branch}:config/pin.yml",
+    )
     assert f"'{case.target}' # effective pin" in pin
 
 
@@ -178,15 +268,32 @@ def test_kas_unsupported_include_blocks_layer_work(
         "  version: 14\n  includes:\n    - repo: other\n      file: config.yml\n",
     )
     config.write_text(original, encoding="utf-8")
-    _git(root, "add", "kas.yml")
-    _git(root, "commit", "-qm", "Add unsupported include")
-    _git(root, "push", "-q", "origin", "main")
+    fake_git.prepare(root, "add", "kas.yml")
+    fake_git.prepare(root, "commit", "-qm", "Add unsupported include")
+    fake_git.prepare(root, "push", "-q", "origin", "main")
 
     assert case.workflow.run("patch") == 1
 
     assert case.workflow.pull_requests.created == []
-    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
-    assert _remote_git(case, "show", "main:kas.yml") == original.strip()
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "branch",
+            "--list",
+            "bb-remediate/patch/*",
+        )
+        == ""
+    )
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "show",
+            "main:kas.yml",
+        )
+        == original.strip()
+    )
     assert "include" in caplog.text.lower()
     case.bitbake.verify_recipe_versions.assert_not_called()
 
@@ -217,9 +324,9 @@ def test_layer_revision_accounts_for_all_approved_findings(
     if fully_covered:
         payload["affected_vulnerabilities"].append(other_cve)
     layer_record.write_text(yaml.safe_dump(payload), encoding="utf-8")
-    _git(root, "add", "remediation-records")
-    _git(root, "commit", "-qm", "Approve additional finding")
-    _git(root, "push", "-q", "origin", "main")
+    fake_git.prepare(root, "add", "remediation-records")
+    fake_git.prepare(root, "commit", "-qm", "Approve additional finding")
+    fake_git.prepare(root, "push", "-q", "origin", "main")
 
     assert case.workflow.run("patch") == (0 if fully_covered else 1)
 
@@ -245,8 +352,25 @@ def test_layer_revision_accounts_for_all_approved_findings(
         assert [pr.source_branch for pr in case.workflow.pull_requests.created] == [
             "bb-remediate/assessment/strategy/other"
         ]
-        assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
-        assert _remote_git(case, "rev-parse", "main:layers/core") == case.base
+        assert (
+            fake_git.prepare(
+                case.workflow.workspace,
+                f"--git-dir={case.product_remote}",
+                "branch",
+                "--list",
+                "bb-remediate/patch/*",
+            )
+            == ""
+        )
+        assert (
+            fake_git.prepare(
+                case.workflow.workspace,
+                f"--git-dir={case.product_remote}",
+                "rev-parse",
+                "main:layers/core",
+            )
+            == case.base
+        )
         case.bitbake.verify_recipe_versions.assert_not_called()
         case.bitbake.build.assert_not_called()
 
@@ -260,10 +384,10 @@ def test_layer_revision_synchronizes_isolated_workspaces(
     case = revision_case
     root = case.workflow.workspace
     worker = root.parent / "layer-worker"
-    _git(root.parent, "clone", "-q", str(case.product_remote), str(worker))
-    _git(worker, "config", "user.email", "test@example.com")
-    _git(worker, "config", "user.name", "Integration Test")
-    _git(
+    fake_git.prepare(root.parent, "clone", "-q", str(case.product_remote), str(worker))
+    fake_git.prepare(worker, "config", "user.email", "test@example.com")
+    fake_git.prepare(worker, "config", "user.name", "Integration Test")
+    fake_git.prepare(
         worker,
         "-c",
         "protocol.file.allow=always",
@@ -287,11 +411,20 @@ def test_layer_revision_synchronizes_isolated_workspaces(
     if dirty:
         assert (worker_layer / "demo.bb").read_text(encoding="utf-8") == "local edits\n"
         assert case.workflow.pull_requests.created == []
-        assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+        assert (
+            fake_git.prepare(
+                case.workflow.workspace,
+                f"--git-dir={case.product_remote}",
+                "branch",
+                "--list",
+                "bb-remediate/patch/*",
+            )
+            == ""
+        )
     else:
-        assert _git(worker_layer, "rev-parse", "HEAD") == case.target
-        assert _git(case.layer, "rev-parse", "HEAD") == case.target
-        assert _git(root, "rev-parse", "HEAD:layers/core") == case.target
+        assert fake_git.prepare(worker_layer, "rev-parse", "HEAD") == case.target
+        assert fake_git.prepare(case.layer, "rev-parse", "HEAD") == case.target
+        assert fake_git.prepare(root, "rev-parse", "HEAD:layers/core") == case.target
         assert [pr.source_branch for pr in case.workflow.pull_requests.created] == [
             "bb-remediate/patch/layer/core"
         ]
@@ -309,9 +442,9 @@ def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
     case = revision_case
     root = case.workflow.workspace
     worker = root.parent / "shallow-worker"
-    _git(root.parent, "clone", "-q", str(case.product_remote), str(worker))
+    fake_git.prepare(root.parent, "clone", "-q", str(case.product_remote), str(worker))
     (worker / "layers").mkdir()
-    _git(
+    fake_git.prepare(
         worker,
         "clone",
         "-q",
@@ -321,8 +454,8 @@ def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
         str(worker / "layers/core"),
     )
     worker_layer = worker / "layers/core"
-    _git(worker_layer, "remote", "set-url", "origin", str(case.source))
-    assert _git(worker_layer, "log", "--format=%H") == case.target
+    fake_git.prepare(worker_layer, "remote", "set-url", "origin", str(case.source))
+    assert fake_git.prepare(worker_layer, "log", "--format=%H") == case.target
     layers = create_autospec(BitbakeLayers, instance=True)
     layers.show_layers.side_effect = lambda workspace: [
         LayerInfo("core", workspace.root / "layers/core", 5)
@@ -332,7 +465,16 @@ def test_missing_unadvertised_layer_commit_blocks_workspace_synchronization(
 
     assert case.workflow.run("patch") == 1
 
-    assert _git(worker_layer, "rev-parse", "HEAD") == case.target
+    assert fake_git.prepare(worker_layer, "rev-parse", "HEAD") == case.target
     assert case.workflow.pull_requests.created == []
-    assert _remote_git(case, "branch", "--list", "bb-remediate/patch/*") == ""
+    assert (
+        fake_git.prepare(
+            case.workflow.workspace,
+            f"--git-dir={case.product_remote}",
+            "branch",
+            "--list",
+            "bb-remediate/patch/*",
+        )
+        == ""
+    )
     assert "not locally available or advertised" in caplog.text.lower()

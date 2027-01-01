@@ -3,8 +3,9 @@
 import json
 
 import pytest
-from helpers.environment import RECIPE, WorkflowEnv
-from helpers.patch_scenarios import BETA, _approve_two, _branch
+
+from tests.helpers.environment import RECIPE, WorkflowEnv
+from tests.helpers.patch_scenarios import BETA, _approve_two, _branch
 
 
 @pytest.mark.case(id="SCHED-STOP-ON-REBASE-CONFLICT")

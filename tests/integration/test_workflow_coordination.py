@@ -1,7 +1,8 @@
 """Block patching while assessment review is open and resume after merge."""
 
 import pytest
-from helpers.environment import RECIPE, WorkflowEnv
+
+from tests.helpers.environment import RECIPE, WorkflowEnv
 
 CVE_APPROVED = "CVE-2025-0001"
 CVE_NEW = "CVE-2025-0002"

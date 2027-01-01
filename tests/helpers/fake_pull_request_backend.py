@@ -7,7 +7,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from helpers.fake_git import FakeGit
+from tests.helpers.fake_git import FakeGit
 
 
 @dataclass

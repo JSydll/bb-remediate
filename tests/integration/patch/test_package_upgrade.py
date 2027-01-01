@@ -5,10 +5,10 @@ from unittest.mock import create_autospec
 
 import pytest
 import yaml
-from helpers.environment import RECIPE, WorkflowEnv
 
 from bb_remediate import cli
 from bb_remediate.adapters.layer_setup.manager import LayerSetupManager
+from tests.helpers.environment import RECIPE, WorkflowEnv
 
 
 @pytest.mark.case(id="STRATEGY-UNAVAILABLE-PACKAGE-UPGRADE")

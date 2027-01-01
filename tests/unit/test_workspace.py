@@ -1,7 +1,7 @@
 """Tests for workspaces and Git operations."""
 
-import subprocess
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import Mock
 
 import pytest
@@ -33,30 +33,20 @@ from bb_remediate.tasks import (
 from bb_remediate.workflow_config import WorkflowConfig
 from bb_remediate.workspace import Workspace
 from bb_remediate.workspace_manager import WorkspaceManager
+from tests.helpers import fake_git
 
 
 @pytest.fixture
 def repository(tmp_path: Path) -> Path:
     workspace = tmp_path / "repo"
     workspace.mkdir()
-    run_git(workspace, "init", "--initial-branch=main")
-    run_git(workspace, "config", "user.name", "Test User")
-    run_git(workspace, "config", "user.email", "test@example.com")
+    fake_git.prepare(workspace, "init", "--initial-branch=main")
+    fake_git.prepare(workspace, "config", "user.name", "Test User")
+    fake_git.prepare(workspace, "config", "user.email", "test@example.com")
     (workspace / "tracked.txt").write_text("base\n", encoding="utf-8")
-    run_git(workspace, "add", "tracked.txt")
-    run_git(workspace, "commit", "-m", "initial")
+    fake_git.prepare(workspace, "add", "tracked.txt")
+    fake_git.prepare(workspace, "commit", "-m", "initial")
     return workspace
-
-
-def run_git(workspace: Path, *args: str) -> str:
-    result = subprocess.run(
-        ["git", *args],
-        cwd=workspace,
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    return result.stdout.strip()
 
 
 def make_config(*workspace_roots: Path) -> WorkflowConfig:
@@ -81,10 +71,12 @@ def make_package_task(recipe: str = "package-a") -> PackageRemediationTask:
 
 
 def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
-    git = GitClient()
+    git = fake_git.client()
 
     assert git.current_branch(repository) == "main"
-    assert git.head_commit(repository) == run_git(repository, "rev-parse", "HEAD")
+    assert git.head_commit(repository) == fake_git.prepare(
+        repository, "rev-parse", "HEAD"
+    )
     assert git.head_commit_at_ref(repository, "HEAD") == git.head_commit(repository)
     assert git.is_clean(repository)
     assert git.create_branch(repository, "feature/test", "main")
@@ -100,21 +92,23 @@ def test_git_client_branch_operations_and_clean_state(repository: Path) -> None:
 def test_origin_url_and_matching_handle_missing_and_multiple_urls(
     repository: Path, tmp_path: Path
 ) -> None:
-    client = GitClient()
+    client = fake_git.client()
     url = str(tmp_path / "source")
     with pytest.raises(RuntimeError, match="Expected one origin URL"):
         client.get_origin_url(repository)
     assert not client.origin_matches(repository, url)
 
-    run_git(repository, "remote", "add", "origin", url)
+    fake_git.prepare(repository, "remote", "add", "origin", url)
     assert client.get_origin_url(repository) == url
     assert client.origin_matches(repository, url)
 
-    run_git(repository, "remote", "set-url", "--push", "origin", str(tmp_path / "push"))
+    fake_git.prepare(
+        repository, "remote", "set-url", "--push", "origin", str(tmp_path / "push")
+    )
     assert client.origin_matches(repository, url, fetch_only=True)
     assert not client.origin_matches(repository, url)
-    run_git(repository, "remote", "set-url", "--push", "origin", url)
-    run_git(
+    fake_git.prepare(repository, "remote", "set-url", "--push", "origin", url)
+    fake_git.prepare(
         repository,
         "remote",
         "set-url",
@@ -125,7 +119,9 @@ def test_origin_url_and_matching_handle_missing_and_multiple_urls(
     )
     assert not client.origin_matches(repository, url)
 
-    run_git(repository, "config", "--add", "remote.origin.url", str(tmp_path / "other"))
+    fake_git.prepare(
+        repository, "config", "--add", "remote.origin.url", str(tmp_path / "other")
+    )
     with pytest.raises(RuntimeError, match="Expected one origin URL"):
         client.get_origin_url(repository)
     assert not client.origin_matches(repository, url, fetch_only=True)
@@ -134,9 +130,9 @@ def test_origin_url_and_matching_handle_missing_and_multiple_urls(
 def test_head_commit_at_ref_accepts_references_and_rejects_invalid_values(
     repository: Path,
 ) -> None:
-    git = GitClient()
+    git = fake_git.client()
     commit = git.head_commit(repository)
-    run_git(repository, "tag", "release")
+    fake_git.prepare(repository, "tag", "release")
 
     assert git.head_commit_at_ref(repository, "main") == commit
     assert git.head_commit_at_ref(repository, "release") == commit
@@ -149,11 +145,11 @@ def test_head_commit_at_ref_accepts_references_and_rejects_invalid_values(
 def test_discard_changes_refuses_nested_repository(repository: Path) -> None:
     nested = repository / "nested"
     nested.mkdir()
-    run_git(nested, "init")
+    fake_git.prepare(nested, "init")
     (nested / "data.txt").write_text("keep\n")
     (repository / "tracked.txt").write_text("partial patch\n")
 
-    assert not GitClient().discard_changes(repository)
+    assert not fake_git.client().discard_changes(repository)
     assert (nested / "data.txt").read_text() == "keep\n"
     assert (repository / "tracked.txt").read_text() == "partial patch\n"
 
@@ -163,14 +159,14 @@ def test_discard_unpublished_work_rejects_unsafe_branch(
     repository: Path, tmp_path: Path, reason: str
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     task = make_package_task()
     task.feature_branch = manager.create_patch_branch(task, repository)
     if reason == "published":
-        run_git(repository, "push", "origin", task.feature_branch)
+        fake_git.prepare(repository, "push", "origin", task.feature_branch)
     else:
         task.feature_branch = "bb-remediate/patch/other"
     (repository / "tracked.txt").write_text("partial patch\n")
@@ -185,33 +181,33 @@ def test_reassessment_does_not_replace_existing_branch(
     repository: Path, tmp_path: Path, location: str
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
     branch = "bb-remediate/assessment/strategy/package-a"
-    run_git(repository, "branch", branch)
+    fake_git.prepare(repository, "branch", branch)
     if location == "remote":
-        run_git(repository, "push", "origin", branch)
-        run_git(repository, "branch", "-d", branch)
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+        fake_git.prepare(repository, "push", "origin", branch)
+        fake_git.prepare(repository, "branch", "-d", branch)
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     with pytest.raises(RuntimeError, match="manual resolution"):
         manager.create_reassessment_branch(make_package_task(), repository)
     assert manager.git.current_branch(repository) == "main"
-    assert run_git(
+    assert fake_git.prepare(
         repository, "rev-parse", branch if location == "local" else f"origin/{branch}"
-    ) == (run_git(repository, "rev-parse", "HEAD"))
+    ) == (fake_git.prepare(repository, "rev-parse", "HEAD"))
 
 
 def test_local_only_assessment_branch_is_not_resumed(
     repository: Path, tmp_path: Path
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
     branch = "bb-remediate/assessment/package-a"
-    run_git(repository, "branch", branch)
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    fake_git.prepare(repository, "branch", branch)
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
 
     with pytest.raises(RuntimeError, match="manual resolution"):
         manager.create_assessment_branch(make_package_task(), repository)
@@ -222,18 +218,18 @@ def test_new_review_push_does_not_replace_racing_branch(
     repository: Path, tmp_path: Path
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
-    git = GitClient()
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
+    git = fake_git.client()
     assert git.create_branch(repository, "review", "main")
     (repository / "tracked.txt").write_text("our review\n")
-    run_git(repository, "commit", "-am", "our review")
-    run_git(repository, "push", "origin", "main:refs/heads/review")
+    fake_git.prepare(repository, "commit", "-am", "our review")
+    fake_git.prepare(repository, "push", "origin", "main:refs/heads/review")
     assert not git.push_branch(repository, "review", only_if_absent=True)
-    assert run_git(repository, "ls-remote", "origin", "refs/heads/review").split()[
-        0
-    ] == (run_git(repository, "rev-parse", "main"))
+    assert fake_git.prepare(
+        repository, "ls-remote", "origin", "refs/heads/review"
+    ).split()[0] == (fake_git.prepare(repository, "rev-parse", "main"))
 
 
 @pytest.mark.parametrize("pr_succeeds", [True, False])
@@ -246,12 +242,12 @@ def test_dirty_patch_publishes_only_reassessment(
     review_kind: str,
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
     config = make_config(repository)
     config.state_dir = tmp_path / "state"
     config.remediation_records_dir = repository / "remediation-records"
-    manager = WorkspaceManager(GitClient(), config)
+    manager = WorkspaceManager(fake_git.client(), config)
     engine = AssessmentEngine(None, config, layer_assessor=Mock(spec=LayerAssessor))
     record = RemediationRecord(
         "CVE-1",
@@ -270,22 +266,22 @@ def test_dirty_patch_publishes_only_reassessment(
     package = PackageRemediationTask("curl", "meta-product", "1.0", {"CVE-1": record})
     (repository / ".gitignore").write_text("*.cache\n")
     assert engine.persist_package_records(package, repository)
-    run_git(repository, "add", "remediation-records", ".gitignore")
-    run_git(repository, "commit", "-m", "approved record")
-    run_git(repository, "push", "-u", "origin", "main")
+    fake_git.prepare(repository, "add", "remediation-records", ".gitignore")
+    fake_git.prepare(repository, "commit", "-m", "approved record")
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
     other = tmp_path / "other"
-    run_git(tmp_path, "clone", str(remote), str(other))
-    run_git(other, "config", "user.name", "Test User")
-    run_git(other, "config", "user.email", "test@example.com")
+    fake_git.prepare(tmp_path, "clone", str(remote), str(other))
+    fake_git.prepare(other, "config", "user.name", "Test User")
+    fake_git.prepare(other, "config", "user.email", "test@example.com")
     (other / "other.txt").write_text("unrelated upstream change\n")
-    run_git(other, "add", "other.txt")
-    run_git(other, "commit", "-m", "unrelated upstream change")
-    run_git(other, "push")
+    fake_git.prepare(other, "add", "other.txt")
+    fake_git.prepare(other, "commit", "-m", "unrelated upstream change")
+    fake_git.prepare(other, "push")
     layer = LayerRemediationTask(
         name="meta-product",
         package_tasks=[package],
     )
-    layer.records_commit = run_git(repository, "rev-parse", "main")
+    layer.records_commit = fake_git.prepare(repository, "rev-parse", "main")
     candidate = RevisionCandidate(
         PatcherStrategy.PACKAGE_UPGRADE,
         PackageUpgradeAction("curl", "1.5"),
@@ -302,13 +298,13 @@ def test_dirty_patch_publishes_only_reassessment(
 
         def execute(self, candidate, task, workspace):
             (workspace.root / "tracked.txt").write_text("committed patch\n")
-            run_git(workspace.root, "add", "tracked.txt")
-            run_git(workspace.root, "commit", "-m", "incomplete patch")
+            fake_git.prepare(workspace.root, "add", "tracked.txt")
+            fake_git.prepare(workspace.root, "commit", "-m", "incomplete patch")
             (workspace.root / "tracked.txt").write_text("partial patch\n")
             (workspace.root / "untracked.txt").write_text("patch output\n")
             (workspace.root / "patch[1].txt").write_text("patch output\n")
             (workspace.root / "staged.txt").write_text("patch output\n")
-            run_git(workspace.root, "add", "staged.txt")
+            fake_git.prepare(workspace.root, "add", "staged.txt")
             (workspace.root / "build.cache").write_text("preserve build cache\n")
             if review_kind == "strategy":
                 return StrategyOutcome(False, reason="No solution")
@@ -352,7 +348,7 @@ def test_dirty_patch_publishes_only_reassessment(
         "First fixed version" if review_kind == "fixed_version" else "failed"
     ) in args[4]
     updated = yaml.safe_load(
-        run_git(repository, "show", f"origin/{args[1]}:{record.source_path}")
+        fake_git.prepare(repository, "show", f"origin/{args[1]}:{record.source_path}")
     )
     assert updated["first_fixed_version"] == (
         "1.2" if review_kind == "fixed_version" else "1.1"
@@ -363,7 +359,9 @@ def test_dirty_patch_publishes_only_reassessment(
         else "upstream_patch_backport"
     )
     assert updated["summary"] == "original"
-    assert run_git(repository, "show", f"origin/{args[1]}:tracked.txt") == "base"
+    assert (
+        fake_git.prepare(repository, "show", f"origin/{args[1]}:tracked.txt") == "base"
+    )
     assert not manager.git.remote_branch_exists(repository, layer.feature_branch)
     if not pr_succeeds:
         assert "Unable to publish reassessment" in caplog.text
@@ -376,11 +374,11 @@ def test_remote_review_recovery_and_gating(
     repository: Path, tmp_path: Path, state: str
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
     config = make_config(repository)
     config.state_dir = tmp_path / "state"
-    manager = WorkspaceManager(GitClient(), config)
+    manager = WorkspaceManager(fake_git.client(), config)
     engine = AssessmentEngine(None, config, layer_assessor=Mock(spec=LayerAssessor))
     record = RemediationRecord(
         "CVE-1",
@@ -398,11 +396,11 @@ def test_remote_review_recovery_and_gating(
     )
     package = PackageRemediationTask("curl", "meta-product", "1.0", {"CVE-1": record})
     assert engine.persist_package_records(package, repository)
-    run_git(repository, "add", "remediation-records")
-    run_git(repository, "commit", "-m", "approved record")
-    run_git(repository, "push", "-u", "origin", "main")
+    fake_git.prepare(repository, "add", "remediation-records")
+    fake_git.prepare(repository, "commit", "-m", "approved record")
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
     branch = manager.get_reassessment_branch_name(package)
-    run_git(repository, "switch", "-c", branch)
+    fake_git.prepare(repository, "switch", "-c", branch)
     assert record.source_path is not None
     path = repository / record.source_path
     payload = yaml.safe_load(path.read_text())
@@ -411,19 +409,19 @@ def test_remote_review_recovery_and_gating(
     path.write_text(yaml.safe_dump(payload))
     if state == "unsafe":
         (repository / "tracked.txt").write_text("unrelated\n")
-    run_git(repository, "add", ".")
-    run_git(repository, "commit", "-m", "review")
-    run_git(repository, "push", "origin", branch)
-    run_git(repository, "switch", "main")
+    fake_git.prepare(repository, "add", ".")
+    fake_git.prepare(repository, "commit", "-m", "review")
+    fake_git.prepare(repository, "push", "origin", branch)
+    fake_git.prepare(repository, "switch", "main")
     if state == "stale":
         payload = yaml.safe_load(path.read_text())
         payload["summary"] = "changed by reviewer"
         path.write_text(yaml.safe_dump(payload))
-        run_git(repository, "commit", "-am", "change record")
-        run_git(repository, "push", "origin", "main")
+        fake_git.prepare(repository, "commit", "-am", "change record")
+        fake_git.prepare(repository, "push", "origin", "main")
     elif state == "merged":
-        run_git(repository, "merge", "--no-ff", "--no-edit", branch)
-        run_git(repository, "push", "origin", "main")
+        fake_git.prepare(repository, "merge", "--no-ff", "--no-edit", branch)
+        fake_git.prepare(repository, "push", "origin", "main")
     assert manager.git.fetch_ref(repository, "main")
     backend = Mock(spec=PullRequestBackend)
     backend.list_open.return_value = {"pr": branch} if state == "open" else {}
@@ -446,17 +444,17 @@ def test_remote_review_recovery_and_gating(
 
 
 def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
-    git = GitClient()
+    git = fake_git.client()
     assert git.create_branch(repository, "feature/fix", "main")
     (repository / "tracked.txt").write_text("fixed\n", encoding="utf-8")
-    run_git(repository, "commit", "-am", "apply fix")
+    fake_git.prepare(repository, "commit", "-am", "apply fix")
     assert git.checkout_branch(repository, "main")
     assert git.cherry_pick(repository, "feature/fix")
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "fixed\n"
 
     assert git.create_branch(repository, "staging", "main")
     (repository / "tracked.txt").write_text("staging-only\n", encoding="utf-8")
-    run_git(repository, "commit", "-am", "temporary staging change")
+    fake_git.prepare(repository, "commit", "-am", "temporary staging change")
     assert git.checkout_branch(repository, "main")
     assert git.synchronize_branch(repository, "staging", "main")
     assert git.current_branch(repository) == "staging"
@@ -464,7 +462,7 @@ def test_git_client_cherry_pick_and_recreate_branch(repository: Path) -> None:
 
 
 def test_git_client_commits_only_selected_paths(repository: Path) -> None:
-    git = GitClient()
+    git = fake_git.client()
     record_path = Path("remediation-records/CVE-2025-1234.yaml")
     target = repository / record_path
     target.parent.mkdir()
@@ -472,11 +470,13 @@ def test_git_client_commits_only_selected_paths(repository: Path) -> None:
 
     assert git.commit(repository, "Add assessment record", paths=[record_path])
     assert git.is_clean(repository)
-    assert run_git(repository, "log", "-1", "--format=%s") == ("Add assessment record")
+    assert fake_git.prepare(repository, "log", "-1", "--format=%s") == (
+        "Add assessment record"
+    )
 
 
 def test_git_client_is_clean_can_allow_selected_paths(repository: Path) -> None:
-    git = GitClient()
+    git = fake_git.client()
     (repository / "tracked.txt").write_text("changed\n", encoding="utf-8")
     (repository / "untracked.txt").write_text("new\n", encoding="utf-8")
 
@@ -490,7 +490,7 @@ def test_git_client_is_clean_can_allow_selected_paths(repository: Path) -> None:
         require_clean_index=True,
     )
     assert not git.is_clean(repository, allowed_paths=[Path("tracked.txt")])
-    run_git(repository, "add", "tracked.txt")
+    fake_git.prepare(repository, "add", "tracked.txt")
     assert not git.is_clean(
         repository,
         allowed_paths=[Path("tracked.txt"), Path("untracked.txt")],
@@ -500,7 +500,7 @@ def test_git_client_is_clean_can_allow_selected_paths(repository: Path) -> None:
 
 
 def test_git_client_reads_remediation_records_from_a_branch(repository: Path) -> None:
-    git = GitClient()
+    git = fake_git.client()
     record_path = Path("remediation-records/CVE-2025-1234.yaml")
     record = repository / record_path
     record.parent.mkdir()
@@ -607,7 +607,7 @@ def test_workspace_manager_creates_layer_assessment_branch(
 
 def test_workspace_manager_requires_a_workspace_root() -> None:
     with pytest.raises(ValueError, match="At least one workspace"):
-        WorkspaceManager(GitClient(), make_config())
+        WorkspaceManager(fake_git.client(), make_config())
 
 
 def test_task_branch_names_do_not_collide_after_slug_normalization() -> None:
@@ -623,12 +623,12 @@ def test_workspace_manager_rejects_shared_build_directory(tmp_path: Path) -> Non
     config.bitbake_build_dir = tmp_path / "shared-build"
 
     with pytest.raises(ValueError, match="must not share a build directory"):
-        WorkspaceManager(GitClient(), config)
+        WorkspaceManager(fake_git.client(), config)
 
 
 def test_workspace_manager_rejects_duplicate_roots(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="roots must be distinct"):
-        WorkspaceManager(GitClient(), make_config(tmp_path, tmp_path / "."))
+        WorkspaceManager(fake_git.client(), make_config(tmp_path, tmp_path / "."))
 
 
 def test_workspace_manager_requires_synchronizer_for_layer_tasks(
@@ -646,17 +646,17 @@ def test_workspace_collects_multiple_layer_pins_and_restores_both_checkouts(
     root = workspace.root
     second_source = root.parent / "second-source"
     second_source.mkdir()
-    run_git(second_source, "init", "-q")
-    run_git(second_source, "config", "user.email", "test@example.com")
-    run_git(second_source, "config", "user.name", "Test")
+    fake_git.prepare(second_source, "init", "-q")
+    fake_git.prepare(second_source, "config", "user.email", "test@example.com")
+    fake_git.prepare(second_source, "config", "user.name", "Test")
     (second_source / "recipe.bb").write_text("old", encoding="utf-8")
-    run_git(second_source, "add", "recipe.bb")
-    run_git(second_source, "commit", "-qm", "old")
-    second_old = run_git(second_source, "rev-parse", "HEAD")
+    fake_git.prepare(second_source, "add", "recipe.bb")
+    fake_git.prepare(second_source, "commit", "-qm", "old")
+    second_old = fake_git.prepare(second_source, "rev-parse", "HEAD")
     (second_source / "recipe.bb").write_text("new", encoding="utf-8")
-    run_git(second_source, "commit", "-qam", "new")
-    second_new = run_git(second_source, "rev-parse", "HEAD")
-    run_git(
+    fake_git.prepare(second_source, "commit", "-qam", "new")
+    second_new = fake_git.prepare(second_source, "rev-parse", "HEAD")
+    fake_git.prepare(
         root,
         "-c",
         "protocol.file.allow=always",
@@ -667,46 +667,46 @@ def test_workspace_collects_multiple_layer_pins_and_restores_both_checkouts(
         "layers/second",
     )
     second_layer = root / "layers/second"
-    run_git(second_layer, "checkout", "-q", "--detach", second_old)
-    run_git(root, "add", ".gitmodules", "layers/second")
-    run_git(root, "commit", "-qm", "add second layer")
+    fake_git.prepare(second_layer, "checkout", "-q", "--detach", second_old)
+    fake_git.prepare(root, "add", ".gitmodules", "layers/second")
+    fake_git.prepare(root, "commit", "-qm", "add second layer")
     resolver.bitbake_layers.show_layers.return_value = [
         LayerInfo("meta-example", layer, 5),
         LayerInfo("second", second_layer, 5),
     ]
     config = make_config(root)
-    config.main_branch = run_git(root, "branch", "--show-current")
+    config.main_branch = fake_git.prepare(root, "branch", "--show-current")
     remote = root.parent / "product-remote.git"
-    run_git(root.parent, "init", "--bare", str(remote))
-    run_git(root, "remote", "add", "origin", str(remote))
-    run_git(root, "push", "-u", "origin", config.main_branch)
-    manager = WorkspaceManager(GitClient(), config, resolver)
+    fake_git.prepare(root.parent, "init", "--bare", str(remote))
+    fake_git.prepare(root, "remote", "add", "origin", str(remote))
+    fake_git.prepare(root, "push", "-u", "origin", config.main_branch)
+    manager = WorkspaceManager(fake_git.client(), config, resolver)
     assert manager.recreate_staging_branch()
     manager.enable_layer_synchronization()
     task = LayerRemediationTask(name="meta-example")
     task.feature_branch = manager.create_layer_patch_branch(task)
 
-    run_git(layer, "checkout", "-q", "--detach", second)
-    run_git(root, "add", "layers/meta")
-    run_git(root, "commit", "-qm", "first pin")
-    run_git(second_layer, "checkout", "-q", "--detach", second_new)
-    run_git(root, "add", "layers/second")
-    run_git(root, "commit", "-qm", "second pin")
+    fake_git.prepare(layer, "checkout", "-q", "--detach", second)
+    fake_git.prepare(root, "add", "layers/meta")
+    fake_git.prepare(root, "commit", "-qm", "first pin")
+    fake_git.prepare(second_layer, "checkout", "-q", "--detach", second_new)
+    fake_git.prepare(root, "add", "layers/second")
+    fake_git.prepare(root, "commit", "-qm", "second pin")
 
-    feature_head = run_git(root, "rev-parse", "HEAD")
-    run_git(root, "push", "origin", task.feature_branch)
+    feature_head = fake_git.prepare(root, "rev-parse", "HEAD")
+    fake_git.prepare(root, "push", "origin", task.feature_branch)
     assert manager.collect_layer_on_staging(task, feature_head=feature_head)
-    run_git(root, "merge-base", "--is-ancestor", feature_head, "HEAD")
-    log = run_git(root, "log", "--format=%s").splitlines()
+    fake_git.prepare(root, "merge-base", "--is-ancestor", feature_head, "HEAD")
+    log = fake_git.prepare(root, "log", "--format=%s").splitlines()
     assert "first pin" in log and "second pin" in log
-    assert run_git(layer, "rev-parse", "HEAD") == second
-    assert run_git(second_layer, "rev-parse", "HEAD") == second_new
-    assert run_git(root, "status", "--porcelain") == ""
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == second
+    assert fake_git.prepare(second_layer, "rev-parse", "HEAD") == second_new
+    assert fake_git.prepare(root, "status", "--porcelain") == ""
 
     manager.create_layer_patch_branch(LayerRemediationTask(name="next"))
-    assert run_git(layer, "rev-parse", "HEAD") == first
-    assert run_git(second_layer, "rev-parse", "HEAD") == second_old
-    assert run_git(root, "status", "--porcelain") == ""
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == first
+    assert fake_git.prepare(second_layer, "rev-parse", "HEAD") == second_old
+    assert fake_git.prepare(root, "status", "--porcelain") == ""
 
 
 def test_resumed_patch_synchronizes_layer_after_rebase(
@@ -714,32 +714,32 @@ def test_resumed_patch_synchronizes_layer_after_rebase(
 ) -> None:
     workspace, layer, first, second, resolver = sync_case
     root = workspace.root
-    main = run_git(root, "branch", "--show-current")
+    main = fake_git.prepare(root, "branch", "--show-current")
     remote = root.parent / "product-remote.git"
-    run_git(root.parent, "init", "--bare", str(remote))
-    run_git(root, "remote", "add", "origin", str(remote))
-    run_git(root, "push", "-u", "origin", main)
+    fake_git.prepare(root.parent, "init", "--bare", str(remote))
+    fake_git.prepare(root, "remote", "add", "origin", str(remote))
+    fake_git.prepare(root, "push", "-u", "origin", main)
     config = make_config(root)
     config.main_branch = main
-    manager = WorkspaceManager(GitClient(), config, resolver)
+    manager = WorkspaceManager(fake_git.client(), config, resolver)
     manager.enable_layer_synchronization()
     task = LayerRemediationTask(name="meta-example")
     task.feature_branch = manager.create_layer_patch_branch(task)
     (root / "patch.txt").write_text("patch", encoding="utf-8")
     assert manager.publish_branch(task, workspace)
 
-    run_git(root, "switch", "-q", main)
-    run_git(layer, "checkout", "-q", "--detach", second)
-    run_git(root, "add", "layers/meta")
-    run_git(root, "commit", "-qm", "update layer on main")
-    run_git(root, "push", "origin", main)
+    fake_git.prepare(root, "switch", "-q", main)
+    fake_git.prepare(layer, "checkout", "-q", "--detach", second)
+    fake_git.prepare(root, "add", "layers/meta")
+    fake_git.prepare(root, "commit", "-qm", "update layer on main")
+    fake_git.prepare(root, "push", "origin", main)
 
     task.feature_branch = manager.create_layer_patch_branch(task)
     assert task.is_resumable
-    assert run_git(layer, "rev-parse", "HEAD") == first
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == first
     assert manager.rebase_patch_branch(task, workspace)
-    assert run_git(layer, "rev-parse", "HEAD") == second
-    assert run_git(root, "status", "--porcelain") == ""
+    assert fake_git.prepare(layer, "rev-parse", "HEAD") == second
+    assert fake_git.prepare(root, "status", "--porcelain") == ""
 
 
 def test_task_workspace_captures_bitbake_and_ai_environment(
@@ -755,12 +755,24 @@ def test_task_workspace_captures_bitbake_and_ai_environment(
         encoding="utf-8",
     )
     monkeypatch.setenv("TEST_AI_KEY", "secret-value")
-
+    run = Mock(
+        return_value=CompletedProcess(
+            [],
+            0,
+            f"BBPATH={build_dir}/conf\0TASK_ENV_MARKER=ready\0"
+            "TEST_AI_KEY=secret-value\0".encode(),
+            b"",
+        )
+    )
     workspace = Workspace.prepare(
         root,
         tmp_path / "state",
         init_script=init_script,
         build_dir=Path("build"),
+        command_runner=run,
+    )
+    run.return_value = CompletedProcess(
+        [], 0, f"{build_dir}/conf|ready|secret-value", ""
     )
     result = workspace.run(
         [
@@ -779,11 +791,13 @@ def test_task_workspace_captures_bitbake_and_ai_environment(
 def test_workspace_run_supports_text_input_and_environment_removal(
     tmp_path: Path,
 ) -> None:
+    run = Mock(return_value=CompletedProcess([], 0, "confirmed||updated", ""))
     workspace = Workspace(
         root=tmp_path,
         build_dir=tmp_path,
         state_dir=tmp_path / "state",
         env={"PATH": "/usr/bin", "STALE": "old", "KEEP": "value"},
+        command_runner=run,
     )
 
     result = workspace.run(
@@ -802,22 +816,17 @@ def test_worker_branch_is_pushed_and_fetched_for_integration(
     repository: Path,
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "--set-upstream", "origin", "main")
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "--set-upstream", "origin", "main")
 
     worker = tmp_path / "worker"
-    subprocess.run(
-        ["git", "clone", str(remote), str(worker)],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    run_git(worker, "config", "user.name", "Test User")
-    run_git(worker, "config", "user.email", "test@example.com")
+    fake_git.prepare(tmp_path, "clone", str(remote), str(worker))
+    fake_git.prepare(worker, "config", "user.name", "Test User")
+    fake_git.prepare(worker, "config", "user.email", "test@example.com")
 
     manager = WorkspaceManager(
-        GitClient(),
+        fake_git.client(),
         make_config(repository, worker),
     )
     task = make_package_task()
@@ -828,7 +837,7 @@ def test_worker_branch_is_pushed_and_fetched_for_integration(
     assert manager.publish_branch(task, workspace)
     assert manager.recreate_staging_branch()
     assert manager.collect_on_staging(
-        task, workspace, feature_head=run_git(worker, "rev-parse", "HEAD")
+        task, workspace, feature_head=fake_git.prepare(worker, "rev-parse", "HEAD")
     )
     assert (repository / "tracked.txt").read_text(encoding="utf-8") == "patched\n"
 
@@ -838,49 +847,49 @@ def test_conflicting_local_patch_branch_is_preserved(
     tmp_path: Path, repository: Path, published: bool
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
     branch = "bb-remediate/patch/package-a"
-    run_git(repository, "switch", "-c", branch)
+    fake_git.prepare(repository, "switch", "-c", branch)
     if published:
-        run_git(repository, "push", "origin", branch)
+        fake_git.prepare(repository, "push", "origin", branch)
     (repository / "local.txt").write_text("keep\n")
-    run_git(repository, "add", "local.txt")
-    run_git(repository, "commit", "-m", "local work")
-    local_head = run_git(repository, "rev-parse", "HEAD")
-    run_git(repository, "switch", "main")
+    fake_git.prepare(repository, "add", "local.txt")
+    fake_git.prepare(repository, "commit", "-m", "local work")
+    local_head = fake_git.prepare(repository, "rev-parse", "HEAD")
+    fake_git.prepare(repository, "switch", "main")
 
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     with pytest.raises(RuntimeError, match="manual resolution"):
         manager.create_patch_branch(make_package_task(), repository)
-    assert run_git(repository, "rev-parse", branch) == local_head
+    assert fake_git.prepare(repository, "rev-parse", branch) == local_head
 
 
 def test_resumed_branch_rebases_and_staging_merges_all_commits(
     tmp_path: Path, repository: Path
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     task = make_package_task()
     task.feature_branch = manager.create_patch_branch(task, repository)
     for name in ("first", "second"):
         (repository / f"{name}.txt").write_text(name)
-        run_git(repository, "add", f"{name}.txt")
-        run_git(repository, "commit", "-m", name)
+        fake_git.prepare(repository, "add", f"{name}.txt")
+        fake_git.prepare(repository, "commit", "-m", name)
     assert manager.publish_branch(task, repository)
-    run_git(repository, "switch", "main")
+    fake_git.prepare(repository, "switch", "main")
     (repository / "upstream.txt").write_text("upstream")
-    run_git(repository, "add", "upstream.txt")
-    run_git(repository, "commit", "-m", "upstream")
-    run_git(repository, "push", "origin", "main")
+    fake_git.prepare(repository, "add", "upstream.txt")
+    fake_git.prepare(repository, "commit", "-m", "upstream")
+    fake_git.prepare(repository, "push", "origin", "main")
     task.feature_branch = manager.create_patch_branch(task, repository)
     assert task.is_resumable
     assert manager.rebase_patch_branch(task, repository)
-    feature_head = run_git(repository, "rev-parse", "HEAD")
+    feature_head = fake_git.prepare(repository, "rev-parse", "HEAD")
     assert manager.recreate_staging_branch()
     assert manager.collect_on_staging(task, repository, feature_head=feature_head)
     assert (repository / "first.txt").read_text() == "first"
@@ -892,44 +901,46 @@ def test_rebase_does_not_overwrite_concurrent_remote_change(
     tmp_path: Path, repository: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "-u", "origin", "main")
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "-u", "origin", "main")
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     task = make_package_task()
     task.feature_branch = manager.create_patch_branch(task, repository)
     (repository / "patch.txt").write_text("patch")
     assert manager.publish_branch(task, repository)
     other = tmp_path / "other"
-    run_git(tmp_path, "clone", "--branch", task.feature_branch, str(remote), str(other))
-    run_git(other, "config", "user.name", "Test User")
-    run_git(other, "config", "user.email", "test@example.com")
+    fake_git.prepare(
+        tmp_path, "clone", "--branch", task.feature_branch, str(remote), str(other)
+    )
+    fake_git.prepare(other, "config", "user.name", "Test User")
+    fake_git.prepare(other, "config", "user.email", "test@example.com")
     original_rebase = manager.git.rebase_branch
 
     def concurrent_update(workspace: Path, upstream: str) -> bool:
         (other / "concurrent.txt").write_text("concurrent")
-        run_git(other, "add", "concurrent.txt")
-        run_git(other, "commit", "-m", "concurrent")
-        run_git(other, "push")
+        fake_git.prepare(other, "add", "concurrent.txt")
+        fake_git.prepare(other, "commit", "-m", "concurrent")
+        fake_git.prepare(other, "push")
         assert manager.git.fetch_ref(workspace, task.feature_branch)
         return original_rebase(workspace, upstream)
 
     monkeypatch.setattr(manager.git, "rebase_branch", concurrent_update)
     assert not manager.rebase_patch_branch(task, repository)
-    remote_head = run_git(
+    remote_head = fake_git.prepare(
         repository, "ls-remote", "origin", task.feature_branch
     ).split()[0]
-    assert remote_head == run_git(other, "rev-parse", "HEAD")
+    assert remote_head == fake_git.prepare(other, "rev-parse", "HEAD")
 
 
 def test_scheduler_publishes_before_reassigning_workspace(
     tmp_path: Path, repository: Path
 ) -> None:
     remote = tmp_path / "remote.git"
-    run_git(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
-    run_git(repository, "remote", "add", "origin", str(remote))
-    run_git(repository, "push", "--set-upstream", "origin", "main")
-    manager = WorkspaceManager(GitClient(), make_config(repository))
+    fake_git.prepare(tmp_path, "init", "--bare", "--initial-branch=main", str(remote))
+    fake_git.prepare(repository, "remote", "add", "origin", str(remote))
+    fake_git.prepare(repository, "push", "--set-upstream", "origin", "main")
+    manager = WorkspaceManager(fake_git.client(), make_config(repository))
     tasks = [make_package_task("first"), make_package_task("second")]
     published: list[str] = []
 
@@ -943,7 +954,8 @@ def test_scheduler_publishes_before_reassigning_workspace(
 
     def publish(task: PackageRemediationTask, workspace: Workspace) -> bool:
         assert (
-            run_git(workspace.root, "branch", "--show-current") == task.feature_branch
+            fake_git.prepare(workspace.root, "branch", "--show-current")
+            == task.feature_branch
         )
         published.append(task.name)
         return manager.publish_branch(task, workspace)
@@ -953,7 +965,7 @@ def test_scheduler_publishes_before_reassigning_workspace(
     assert published == ["first", "second"]
     for task in tasks:
         assert (
-            run_git(
+            fake_git.prepare(
                 tmp_path,
                 f"--git-dir={remote}",
                 "show",

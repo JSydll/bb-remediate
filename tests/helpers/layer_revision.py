@@ -1,7 +1,6 @@
 """Shared local Git layer revision test setup."""
 
 import json
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import Mock, create_autospec
@@ -12,15 +11,9 @@ import yaml
 from bb_remediate import cli
 from bb_remediate.adapters.bitbake.bitbake import Bitbake
 from bb_remediate.adapters.bitbake.bitbake_layers import BitbakeLayers, LayerInfo
-from bb_remediate.adapters.git_client import GitClient
-from helpers.environment import RECIPE, TEST_DATA, VULNERABILITY, WorkflowEnv
-from helpers.local_pull_requests import LocalPullRequests
-
-
-def _git(path: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", *args], cwd=path, check=True, capture_output=True, text=True
-    ).stdout.strip()
+from tests.helpers import fake_git
+from tests.helpers.environment import RECIPE, TEST_DATA, VULNERABILITY, WorkflowEnv
+from tests.helpers.local_pull_requests import LocalPullRequests
 
 
 @dataclass
@@ -36,10 +29,6 @@ class RevisionCase:
     setup_path: str
 
 
-def _remote_git(case: RevisionCase, *args: str) -> str:
-    return _git(case.workflow.workspace, f"--git-dir={case.product_remote}", *args)
-
-
 def create_revision_case(
     workflow: WorkflowEnv,
     monkeypatch: pytest.MonkeyPatch,
@@ -50,27 +39,29 @@ def create_revision_case(
     parent = root.parent
     source = parent / "layer-source"
     source.mkdir()
-    _git(source, "init", "-q", "--initial-branch=main")
-    _git(source, "config", "user.email", "test@example.com")
-    _git(source, "config", "user.name", "Integration Test")
+    fake_git.prepare(source, "init", "-q", "--initial-branch=main")
+    fake_git.prepare(source, "config", "user.email", "test@example.com")
+    fake_git.prepare(source, "config", "user.name", "Integration Test")
     (source / "demo.bb").write_text("version 1.2\n", encoding="utf-8")
-    _git(source, "add", "demo.bb")
-    _git(source, "commit", "-qm", "Initial recipe")
-    base = _git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "add", "demo.bb")
+    fake_git.prepare(source, "commit", "-qm", "Initial recipe")
+    base = fake_git.prepare(source, "rev-parse", "HEAD")
     (source / "demo.bb").write_text("version 2.0\n", encoding="utf-8")
-    _git(source, "commit", "-qam", "Update recipe")
-    target = _git(source, "rev-parse", "HEAD")
+    fake_git.prepare(source, "commit", "-qam", "Update recipe")
+    target = fake_git.prepare(source, "rev-parse", "HEAD")
 
     product_remote = parent / "product.git"
-    _git(parent, "init", "-q", "--bare", "--initial-branch=main", str(product_remote))
-    _git(root, "init", "-q", "--initial-branch=main")
-    _git(root, "config", "user.email", "test@example.com")
-    _git(root, "config", "user.name", "Integration Test")
-    _git(root, "remote", "add", "origin", str(product_remote))
+    fake_git.prepare(
+        parent, "init", "-q", "--bare", "--initial-branch=main", str(product_remote)
+    )
+    fake_git.prepare(root, "init", "-q", "--initial-branch=main")
+    fake_git.prepare(root, "config", "user.email", "test@example.com")
+    fake_git.prepare(root, "config", "user.name", "Integration Test")
+    fake_git.prepare(root, "remote", "add", "origin", str(product_remote))
     setup_type = getattr(request, "param", "submodules")
     layer = root / "layers/core"
     if setup_type == "submodules":
-        _git(
+        fake_git.prepare(
             root,
             "-c",
             "protocol.file.allow=always",
@@ -84,7 +75,7 @@ def create_revision_case(
         setup_config = {"type": "submodules"}
     else:
         layer.parent.mkdir()
-        _git(root, "clone", "-q", str(source), str(layer))
+        fake_git.prepare(root, "clone", "-q", str(source), str(layer))
         (root / ".gitignore").write_text("layers/\n", encoding="utf-8")
         if setup_type == "kas":
             setup_path = "kas.yml"
@@ -112,10 +103,10 @@ def create_revision_case(
             "path": setup_path,
             "work_dir": "layers",
         }
-        _git(root, "add", ".gitignore", setup_path)
-    _git(layer, "checkout", "-q", "--detach", base)
+        fake_git.prepare(root, "add", ".gitignore", setup_path)
+    fake_git.prepare(layer, "checkout", "-q", "--detach", base)
     if setup_type == "submodules":
-        _git(root, "add", ".gitmodules", setup_path)
+        fake_git.prepare(root, "add", ".gitmodules", setup_path)
 
     package_record = yaml.safe_load(
         (TEST_DATA / "package-record.yaml").read_text(encoding="utf-8")
@@ -138,9 +129,9 @@ def create_revision_case(
         ),
         encoding="utf-8",
     )
-    _git(root, "add", "remediation-records")
-    _git(root, "commit", "-qm", "Approve layer revision")
-    _git(root, "push", "-q", "-u", "origin", "main")
+    fake_git.prepare(root, "add", "remediation-records")
+    fake_git.prepare(root, "commit", "-qm", "Approve layer revision")
+    fake_git.prepare(root, "push", "-q", "-u", "origin", "main")
 
     bitbake = create_autospec(Bitbake, instance=True)
     bitbake.verify_recipe_versions.return_value = ("demo: 2.0",)
@@ -148,7 +139,7 @@ def create_revision_case(
     bitbake.build_image.return_value = True
     layers = create_autospec(BitbakeLayers, instance=True)
     layers.show_layers.return_value = [LayerInfo("core", layer, 5)]
-    monkeypatch.setattr(cli, "GitClient", GitClient)
+    monkeypatch.setattr(cli, "GitClient", fake_git.client)
     monkeypatch.setattr(cli, "Bitbake", lambda: bitbake)
     monkeypatch.setattr(cli, "BitbakeLayers", lambda: layers)
     workflow.configure(patching={"layer_setup": setup_config})
@@ -169,9 +160,9 @@ def _enable_cherry_pick(
     case: RevisionCase, monkeypatch: pytest.MonkeyPatch
 ) -> LocalPullRequests:
     root = case.workflow.workspace
-    _git(case.source, "branch", "stable", case.base)
-    _git(case.layer, "config", "user.email", "test@example.com")
-    _git(case.layer, "config", "user.name", "Integration Test")
+    fake_git.prepare(case.source, "branch", "stable", case.base)
+    fake_git.prepare(case.layer, "config", "user.email", "test@example.com")
+    fake_git.prepare(case.layer, "config", "user.name", "Integration Test")
     record_path = case.workflow.records_dir / f"{RECIPE}-{VULNERABILITY}.yaml"
     record = yaml.safe_load(record_path.read_text(encoding="utf-8"))
     record.update(
@@ -181,9 +172,9 @@ def _enable_cherry_pick(
         cherry_pick_target_version="2.0",
     )
     record_path.write_text(yaml.safe_dump(record), encoding="utf-8")
-    _git(root, "add", "remediation-records")
-    _git(root, "commit", "-qm", "Approve recipe cherry-pick")
-    _git(root, "push", "-q", "origin", "main")
+    fake_git.prepare(root, "add", "remediation-records")
+    fake_git.prepare(root, "commit", "-qm", "Approve recipe cherry-pick")
+    fake_git.prepare(root, "push", "-q", "origin", "main")
     case.workflow.configure(
         patching={
             "layer_setup": {"type": "submodules"},

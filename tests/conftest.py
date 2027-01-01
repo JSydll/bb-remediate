@@ -4,6 +4,14 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers import fake_git
+
+
+@pytest.fixture(autouse=True)
+def reset_fake_git() -> None:
+    """Reset shared fake repository state between tests."""
+    fake_git.reset()
+
 
 @pytest.fixture
 def repository_root(pytestconfig: pytest.Config) -> Path:
